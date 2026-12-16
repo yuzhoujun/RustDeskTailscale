@@ -1,0 +1,24 @@
+# Node / Frontend
+node_modules/
+dist/
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
+
+# Legacy / Build outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.exe
+*.bak
+
+# Local runtime & OS files
+runtime/
+*.lnk
+Thumbs.db
+desktop.ini
+.DS_Store

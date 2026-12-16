@@ -1,0 +1,644 @@
+use crate::models::{
+    ActionResult, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+};
+use crate::rustdesk_toml;
+use crate::tailscale::configure_hidden_command;
+use chrono::Local;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const FW_RULE_TCP: &str = "RustDeskTailscale - Direct IP (Tailscale Only)";
+const FW_RULE_UDP: &str = "RustDeskTailscale - Direct IP UDP (Tailscale Only)";
+
+pub fn is_admin() -> bool {
+    let mut cmd = Command::new("net");
+    cmd.args(["session"]);
+    configure_hidden_command(&mut cmd);
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn find_via_where(exe: &str) -> Option<String> {
+    let mut cmd = Command::new("where.exe");
+    cmd.arg(exe);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && Path::new(line).exists())
+        .map(|s| s.to_string())
+}
+
+pub fn find_tailscale_binary() -> Option<String> {
+    let candidates = [
+        r"C:\Program Files\Tailscale\tailscale.exe",
+        r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+    ];
+    for p in candidates {
+        if Path::new(p).exists() {
+            return Some(p.to_string());
+        }
+    }
+    find_via_where("tailscale.exe")
+}
+
+pub fn find_rustdesk_binary() -> Option<String> {
+    let candidates = [
+        r"C:\Program Files\RustDesk\RustDesk.exe",
+        r"C:\Program Files (x86)\RustDesk\RustDesk.exe",
+    ];
+    for p in candidates {
+        if Path::new(p).exists() {
+            return Some(p.to_string());
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let p = PathBuf::from(local_app)
+            .join("Programs")
+            .join("RustDesk")
+            .join("RustDesk.exe");
+        if p.exists() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    find_via_where("RustDesk.exe")
+}
+
+fn user_rustdesk_toml_path() -> Option<PathBuf> {
+    dirs::config_dir()
+        .map(|d| d.join("RustDesk").join("config").join("RustDesk2.toml"))
+        .or_else(|| {
+            std::env::var("APPDATA")
+                .ok()
+                .map(|a| PathBuf::from(a).join("RustDesk").join("config").join("RustDesk2.toml"))
+        })
+}
+
+fn service_rustdesk_toml_path() -> PathBuf {
+    PathBuf::from(
+        r"C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk2.toml",
+    )
+}
+
+fn is_rustdesk_service_running() -> bool {
+    let mut cmd = Command::new("sc");
+    cmd.args(["query", "RustDesk"]);
+    configure_hidden_command(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.contains("RUNNING")
+}
+
+fn is_tcp_port_listening(port: u16) -> bool {
+    let mut cmd = Command::new("netstat");
+    cmd.args(["-ano", "-p", "tcp"]);
+    configure_hidden_command(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    let needle = format!(":{}", port);
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+        let upper = line.to_uppercase();
+        upper.contains("LISTENING") && line.split_whitespace().nth(1).map_or(false, |addr| addr.ends_with(&needle))
+    })
+}
+
+pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
+    let binary_path = find_rustdesk_binary();
+    let installed = binary_path.is_some();
+    let service_running = if installed {
+        is_rustdesk_service_running()
+    } else {
+        false
+    };
+
+    let user_path = user_rustdesk_toml_path();
+    let svc_path = service_rustdesk_toml_path();
+
+    let mut parsed = rustdesk_toml::ParsedRustDeskToml::default();
+    let mut read_ok = false;
+
+    if svc_path.exists() {
+        if let Ok(raw) = fs::read_to_string(&svc_path) {
+            parsed = rustdesk_toml::inspect_toml(&raw);
+            read_ok = true;
+        }
+    }
+    if !read_ok {
+        if let Some(ref up) = user_path {
+            if let Ok(raw) = fs::read_to_string(up) {
+                parsed = rustdesk_toml::inspect_toml(&raw);
+            }
+        }
+    }
+
+    let check_port = parsed.direct_access_port.unwrap_or(fallback_port);
+    let port_listening = if installed && parsed.direct_ip_enabled {
+        is_tcp_port_listening(check_port)
+    } else {
+        false
+    };
+
+    RustDeskStatus {
+        installed,
+        binary_path,
+        service_running,
+        direct_ip_enabled: parsed.direct_ip_enabled,
+        direct_access_port: parsed.direct_access_port,
+        port_listening,
+        user_config_path: user_path.map(|p| p.to_string_lossy().to_string()),
+        service_config_path: Some(svc_path.to_string_lossy().to_string()),
+        server_config: parsed.server_config,
+    }
+}
+
+pub fn get_firewall_status(port: u16) -> FirewallStatus {
+    let ps = format!(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$rule = Get-NetFirewallRule -DisplayName '{rule}' | Select-Object -First 1
+$present = $null -ne $rule -and "$($rule.Enabled)" -eq 'True'
+$rulePort = $null
+$strict = $false
+if ($present) {{
+    $pf = $rule | Get-NetFirewallPortFilter | Select-Object -First 1
+    if ($pf) {{
+        $lp = @($pf.LocalPort) | Select-Object -First 1
+        if ("$lp" -match '^\d+$') {{ $rulePort = [int]"$lp" }}
+    }}
+    $af = $rule | Get-NetFirewallAddressFilter | Select-Object -First 1
+    if ($af) {{
+        $addrs = @($af.RemoteAddress)
+        if ($addrs -contains '100.64.0.0/10' -or $addrs -contains '100.64.0.0/255.192.0.0') {{ $strict = $true }}
+    }}
+}}
+$broadCount = 0
+$appFilters = Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -like '*RustDesk.exe' }}
+foreach ($f in $appFilters) {{
+    $r = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $f | Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.DisplayName -notlike 'RustDeskTailscale*' }}
+    foreach ($item in $r) {{
+        $addr = ($item | Get-NetFirewallAddressFilter | Select-Object -First 1).RemoteAddress
+        if (-not $addr -or $addr -contains 'Any' -or $addr -contains '*') {{ $broadCount++ }}
+    }}
+}}
+[pscustomobject]@{{
+    present = $present
+    rulePort = $rulePort
+    strict = $strict
+    broadCount = $broadCount
+    requestedPort = {port}
+}} | ConvertTo-Json -Compress
+"#,
+        rule = FW_RULE_TCP,
+        port = port
+    );
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
+    configure_hidden_command(&mut cmd);
+
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let present = v.get("present").and_then(|x| x.as_bool()).unwrap_or(false);
+                let rule_port = v
+                    .get("rulePort")
+                    .and_then(|x| x.as_u64())
+                    .map(|p| p as u16);
+                let strict = v.get("strict").and_then(|x| x.as_bool()).unwrap_or(false);
+                let broad = v.get("broadCount").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                let details = if present && strict {
+                    format!(
+                        "Tailscale-only rule active on port {} (broad RustDesk inbound rules: {}).",
+                        rule_port.unwrap_or(port),
+                        broad
+                    )
+                } else {
+                    format!(
+                        "Tailscale-only rule not configured (broad RustDesk inbound rules: {}).",
+                        broad
+                    )
+                };
+                return FirewallStatus {
+                    supported: true,
+                    tailscale_rule_present: present,
+                    tailscale_rule_port: rule_port,
+                    strict_mode_active: present && strict && rule_port == Some(port),
+                    broad_rustdesk_rules_count: broad,
+                    details,
+                };
+            }
+            FirewallStatus {
+                supported: true,
+                details: "Could not parse firewall status.".to_string(),
+                ..Default::default()
+            }
+        }
+        _ => FirewallStatus {
+            supported: true,
+            details: "Firewall status check unavailable.".to_string(),
+            ..Default::default()
+        },
+    }
+}
+
+fn parse_powercfg_ac_minutes(guid_alias: &str) -> Option<u32> {
+    let mut cmd = Command::new("powercfg");
+    cmd.args(["/q", "SCHEME_CURRENT", "SUB_SLEEP", guid_alias]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        if lower.contains("ac") && lower.contains("0x") {
+            if let Some(idx) = lower.rfind("0x") {
+                let hex_part = lower[idx + 2..].trim();
+                if let Ok(secs) = u32::from_str_radix(hex_part, 16) {
+                    return Some(secs / 60);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn get_power_health() -> PowerHealthStatus {
+    let sleep_min = parse_powercfg_ac_minutes("STANDBYIDLE");
+    let hibernate_min = parse_powercfg_ac_minutes("HIBERNATEIDLE");
+
+    let mut warnings = Vec::new();
+    if let Some(m) = sleep_min {
+        if m > 0 {
+            warnings.push(format!("AC Sleep: {}m", m));
+        }
+    }
+    if let Some(m) = hibernate_min {
+        if m > 0 {
+            warnings.push(format!("AC Hibernate: {}m", m));
+        }
+    }
+
+    PowerHealthStatus {
+        checked: sleep_min.is_some() || hibernate_min.is_some(),
+        ac_sleep_minutes: sleep_min,
+        ac_hibernate_minutes: hibernate_min,
+        warning: if warnings.is_empty() {
+            None
+        } else {
+            Some(warnings.join(", "))
+        },
+    }
+}
+
+fn run_elevated_powershell(script_body: &str) -> ActionResult {
+    let stamp = format!(
+        "{}_{}",
+        std::process::id(),
+        Local::now().format("%Y%m%d%H%M%S%3f")
+    );
+    let temp_dir = std::env::temp_dir();
+    let ps_path = temp_dir.join(format!("rdts_elev_{}.ps1", stamp));
+    let res_path = temp_dir.join(format!("rdts_res_{}.json", stamp));
+
+    let full_script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$resultPath = '{res_path}'
+function Write-Result([bool]$ok, [string]$msg, [string]$details) {{
+    [pscustomobject]@{{ success = $ok; message = $msg; details = $details }} |
+        ConvertTo-Json -Compress |
+        Set-Content -Path $resultPath -Encoding UTF8
+}}
+try {{
+{body}
+}} catch {{
+    Write-Result $false $_.Exception.Message ($_ | Out-String)
+    exit 1
+}}
+"#,
+        res_path = res_path.to_string_lossy().replace('\'', "''"),
+        body = script_body
+    );
+
+    if let Err(e) = fs::write(&ps_path, full_script.as_bytes()) {
+        return ActionResult::err(
+            "Failed to create temporary elevation script.",
+            Some(e.to_string()),
+        );
+    }
+
+    let launcher = format!(
+        r#"
+try {{
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{ps}') -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+    exit $p.ExitCode
+}} catch {{
+    if ($_.Exception.Message -match 'canceled|cancelled|1223') {{
+        exit 1223
+    }}
+    Write-Error $_.Exception.Message
+    exit 1
+}}
+"#,
+        ps = ps_path.to_string_lossy().replace('\'', "''")
+    );
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &launcher]);
+    configure_hidden_command(&mut cmd);
+
+    let out = cmd.output();
+    let result_json = fs::read_to_string(&res_path).ok();
+    let _ = fs::remove_file(&ps_path);
+    let _ = fs::remove_file(&res_path);
+
+    match out {
+        Ok(o) if o.status.code() == Some(1223) => ActionResult {
+            success: false,
+            message: "Administrator permission prompt (UAC) was cancelled.".to_string(),
+            details: None,
+            needs_elevation_cancelled: true,
+        },
+        Ok(o) => {
+            if let Some(raw) = result_json {
+                let clean = raw.trim_start_matches('\u{feff}').trim();
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(clean) {
+                    let ok = v.get("success").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let msg = v
+                        .get("message")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Completed")
+                        .to_string();
+                    let det = v
+                        .get("details")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string());
+                    return if ok {
+                        ActionResult::ok(msg, det)
+                    } else {
+                        ActionResult::err(msg, det)
+                    };
+                }
+            }
+            if o.status.success() {
+                ActionResult::ok("Elevated task completed.", None)
+            } else {
+                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                ActionResult::err("Elevated task failed.", Some(err))
+            }
+        }
+        Err(e) => ActionResult::err("Failed to launch elevated PowerShell.", Some(e.to_string())),
+    }
+}
+
+pub fn install_tailscale() -> ActionResult {
+    let script = r#"
+$winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+if (-not $winget) {
+    Start-Process 'https://tailscale.com/download/windows'
+    Write-Result $false 'winget not found; opened official Tailscale download page in browser.' $null
+    exit 0
+}
+$out = & winget.exe install --id Tailscale.Tailscale -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $out -notmatch 'already installed') {
+    Start-Process 'https://tailscale.com/download/windows'
+    Write-Result $false 'winget installation failed; opened official Tailscale download page.' $out
+    exit 1
+}
+Write-Result $true 'Official Tailscale installation completed.' $out
+"#;
+    run_elevated_powershell(script)
+}
+
+pub fn start_tailscale_login() -> ActionResult {
+    let Some(bin) = find_tailscale_binary() else {
+        return ActionResult::err(
+            "Tailscale is not installed yet.",
+            Some("Install Tailscale first in Step 1.".to_string()),
+        );
+    };
+
+    // Start `tailscale up` detached/hidden so it opens the browser login flow without blocking the UI
+    let mut cmd = Command::new(&bin);
+    cmd.arg("up");
+    configure_hidden_command(&mut cmd);
+    match cmd.spawn() {
+        Ok(_) => ActionResult::ok(
+            "Tailscale login started. Complete authentication in your browser.",
+            None,
+        ),
+        Err(e) => ActionResult::err("Failed to start `tailscale up`.", Some(e.to_string())),
+    }
+}
+
+pub fn set_tailscale_unattended(enabled: bool) -> ActionResult {
+    let Some(bin) = find_tailscale_binary() else {
+        return ActionResult::err("Tailscale is not installed.", None);
+    };
+    let flag = if enabled {
+        "--unattended"
+    } else {
+        "--unattended=false"
+    };
+    let script = format!(
+        r#"
+$out = & '{bin}' set {flag} 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) {{
+    Write-Result $false 'Failed to update Tailscale unattended mode.' $out
+    exit 1
+}}
+Write-Result $true 'Tailscale unattended mode updated.' $out
+"#,
+        bin = bin.replace('\'', "''"),
+        flag = flag
+    );
+    run_elevated_powershell(&script)
+}
+
+pub fn install_rustdesk() -> ActionResult {
+    let script = r#"
+$winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+if (-not $winget) {
+    Start-Process 'https://github.com/rustdesk/rustdesk/releases/latest'
+    Write-Result $false 'winget not found; opened official RustDesk releases page in browser.' $null
+    exit 0
+}
+$out = & winget.exe install --id RustDesk.RustDesk -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $out -notmatch 'already installed') {
+    Start-Process 'https://github.com/rustdesk/rustdesk/releases/latest'
+    Write-Result $false 'winget installation failed; opened official RustDesk releases page.' $out
+    exit 1
+}
+Write-Result $true 'Official RustDesk installation completed.' $out
+"#;
+    run_elevated_powershell(script)
+}
+
+pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
+    if opts.direct_port == 0 {
+        return ActionResult::err("Port must be between 1 and 65535.", None);
+    }
+
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return ActionResult::err("Failed to resolve executable path.", Some(e.to_string())),
+    };
+
+    let stamp = format!(
+        "{}_{}",
+        std::process::id(),
+        Local::now().format("%Y%m%d%H%M%S%3f")
+    );
+    let opts_path = std::env::temp_dir().join(format!("rdts_opts_{}.json", stamp));
+    let opts_json = match serde_json::to_string_pretty(opts) {
+        Ok(j) => j,
+        Err(e) => return ActionResult::err("Failed to serialize options.", Some(e.to_string())),
+    };
+    if let Err(e) = fs::write(&opts_path, opts_json.as_bytes()) {
+        return ActionResult::err("Failed to write temporary options file.", Some(e.to_string()));
+    }
+
+    let user_toml = user_rustdesk_toml_path()
+        .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Roaming\RustDesk\config\RustDesk2.toml"));
+    let svc_toml = service_rustdesk_toml_path();
+
+    let script = format!(
+        r#"
+$exe = '{exe}'
+$optsFile = '{opts_file}'
+$userToml = '{user_toml}'
+$svcToml = '{svc_toml}'
+$tsStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+
+$targets = @($userToml, $svcToml) | Select-Object -Unique
+foreach ($target in $targets) {{
+    $parent = Split-Path -Parent $target
+    if (-not (Test-Path $parent)) {{ New-Item -ItemType Directory -Force $parent | Out-Null }}
+    if (Test-Path $target) {{
+        Copy-Item -Path $target -Destination "$target.bak_$tsStamp" -Force
+    }}
+    $p = Start-Process -FilePath $exe -ArgumentList @('--apply-toml', $target, $optsFile) -Wait -PassThru -NoNewWindow
+    if ($p.ExitCode -ne 0) {{
+        throw "Failed to patch $target (exit $($p.ExitCode))"
+    }}
+}}
+
+$fwDetails = @()
+if ({apply_fw}) {{
+    $tailscaleCidrs = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
+    Get-NetFirewallRule -DisplayName '{fw_tcp}', '{fw_udp}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    New-NetFirewallRule -DisplayName '{fw_tcp}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
+    New-NetFirewallRule -DisplayName '{fw_udp}' -Direction Inbound -Action Allow -Protocol UDP -LocalPort {port} -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
+    $fwDetails += "Created Tailscale-only firewall rules on port {port}."
+}}
+
+if ({disable_broad}) {{
+    $disabledCount = 0
+    $appFilters = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object {{ $_.Program -like '*RustDesk.exe' }}
+    foreach ($f in $appFilters) {{
+        $rules = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $f -ErrorAction SilentlyContinue |
+            Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.DisplayName -notlike 'RustDeskTailscale*' }}
+        foreach ($r in $rules) {{
+            $addr = ($r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue | Select-Object -First 1).RemoteAddress
+            if (-not $addr -or $addr -contains 'Any' -or $addr -contains '*') {{
+                Disable-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+                $disabledCount++
+            }}
+        }}
+    }}
+    $fwDetails += "Disabled $disabledCount broad RustDesk inbound rule(s)."
+}}
+
+$svc = Get-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+if ($svc) {{
+    Restart-Service -Name 'RustDesk' -Force
+    $fwDetails += 'Restarted RustDesk service.'
+}} else {{
+    $fwDetails += 'RustDesk service not found; skipped restart.'
+}}
+
+Write-Result $true 'RustDesk configuration deployed successfully.' ($fwDetails -join ' ')
+"#,
+        exe = exe_path.to_string_lossy().replace('\'', "''"),
+        opts_file = opts_path.to_string_lossy().replace('\'', "''"),
+        user_toml = user_toml.to_string_lossy().replace('\'', "''"),
+        svc_toml = svc_toml.to_string_lossy().replace('\'', "''"),
+        apply_fw = if opts.apply_tailscale_firewall { "$true" } else { "$false" },
+        disable_broad = if opts.disable_broad_firewall_rules { "$true" } else { "$false" },
+        fw_tcp = FW_RULE_TCP,
+        fw_udp = FW_RULE_UDP,
+        port = opts.direct_port,
+    );
+
+    let res = run_elevated_powershell(&script);
+    let _ = fs::remove_file(&opts_path);
+    res
+}
+
+pub fn restart_rustdesk_service() -> ActionResult {
+    let script = r#"
+$svc = Get-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+if (-not $svc) {
+    Write-Result $false 'RustDesk Windows service is not installed.' $null
+    exit 1
+}
+Restart-Service -Name 'RustDesk' -Force
+Write-Result $true 'RustDesk service restarted.' $null
+"#;
+    run_elevated_powershell(script)
+}
+
+pub fn connect_rustdesk_target(target: &str) -> ActionResult {
+    let Some(bin) = find_rustdesk_binary() else {
+        return ActionResult::err(
+            "RustDesk is not installed.",
+            Some("Install RustDesk via Setup Wizard first.".to_string()),
+        );
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.args(["--connect", target]);
+    match cmd.spawn() {
+        Ok(_) => ActionResult::ok(format!("Launched RustDesk to {}", target), None),
+        Err(e) => ActionResult::err("Failed to launch RustDesk.", Some(e.to_string())),
+    }
+}
+
+pub fn open_rustdesk_app() -> ActionResult {
+    let Some(bin) = find_rustdesk_binary() else {
+        return ActionResult::err("RustDesk is not installed.", None);
+    };
+    match Command::new(&bin).spawn() {
+        Ok(_) => ActionResult::ok("Opened RustDesk.", None),
+        Err(e) => ActionResult::err("Failed to open RustDesk.", Some(e.to_string())),
+    }
+}
+
+pub fn open_power_settings() -> ActionResult {
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/C", "start", "", "ms-settings:powersleep"]);
+    configure_hidden_command(&mut cmd);
+    match cmd.spawn() {
+        Ok(_) => ActionResult::ok("Opened Windows Power & Sleep Settings.", None),
+        Err(e) => ActionResult::err("Failed to open Power Settings.", Some(e.to_string())),
+    }
+}
+
+pub fn open_folder(path: &Path) -> ActionResult {
+    if let Err(e) = fs::create_dir_all(path) {
+        return ActionResult::err("Failed to create directory.", Some(e.to_string()));
+    }
+    match Command::new("explorer.exe").arg(path).spawn() {
+        Ok(_) => ActionResult::ok("Opened folder.", None),
+        Err(e) => ActionResult::err("Failed to open Explorer.", Some(e.to_string())),
+    }
+}

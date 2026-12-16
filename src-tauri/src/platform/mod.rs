@@ -1,0 +1,82 @@
+use crate::models::{
+    ActionResult, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+};
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows as imp;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as imp;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as imp;
+
+pub fn os_name() -> String {
+    std::env::consts::OS.to_string()
+}
+
+pub fn is_admin() -> bool {
+    imp::is_admin()
+}
+
+pub fn find_tailscale_binary() -> Option<String> {
+    imp::find_tailscale_binary()
+}
+
+pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
+    imp::get_rustdesk_status(fallback_port)
+}
+
+pub fn get_firewall_status(port: u16) -> FirewallStatus {
+    imp::get_firewall_status(port)
+}
+
+pub fn get_power_health() -> PowerHealthStatus {
+    imp::get_power_health()
+}
+
+pub fn install_tailscale() -> ActionResult {
+    imp::install_tailscale()
+}
+
+pub fn start_tailscale_login() -> ActionResult {
+    imp::start_tailscale_login()
+}
+
+pub fn set_tailscale_unattended(enabled: bool) -> ActionResult {
+    imp::set_tailscale_unattended(enabled)
+}
+
+pub fn install_rustdesk() -> ActionResult {
+    imp::install_rustdesk()
+}
+
+pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
+    imp::deploy_rustdesk_config(opts)
+}
+
+pub fn restart_rustdesk_service() -> ActionResult {
+    imp::restart_rustdesk_service()
+}
+
+pub fn connect_rustdesk_target(target: &str) -> ActionResult {
+    imp::connect_rustdesk_target(target)
+}
+
+pub fn open_rustdesk_app() -> ActionResult {
+    imp::open_rustdesk_app()
+}
+
+pub fn open_power_settings() -> ActionResult {
+    imp::open_power_settings()
+}
+
+pub fn open_folder(path: &std::path::Path) -> ActionResult {
+    imp::open_folder(path)
+}

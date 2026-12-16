@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14b8a6"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bgGrad)" stroke="#334155" stroke-width="4"/>
+  <path d="M128 46 L196 76 V128 C196 172 164 202 128 214 C92 202 60 172 60 128 V76 Z"
+        fill="none" stroke="url(#shieldGrad)" stroke-width="12" stroke-linejoin="round"/>
+  <line x1="94" y1="112" x2="162" y2="112" stroke="#5eead4" stroke-width="8" stroke-linecap="round"/>
+  <line x1="94" y1="112" x2="128" y2="162" stroke="#818cf8" stroke-width="8" stroke-linecap="round"/>
+  <line x1="162" y1="112" x2="128" y2="162" stroke="#818cf8" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="94" cy="112" r="14" fill="#14b8a6" stroke="#f8fafc" stroke-width="4"/>
+  <circle cx="162" cy="112" r="14" fill="#14b8a6" stroke="#f8fafc" stroke-width="4"/>
+  <circle cx="128" cy="162" r="15" fill="#6366f1" stroke="#f8fafc" stroke-width="4"/>
+</svg>

@@ -1,0 +1,218 @@
+use crate::models::{RustDeskDeployOptions, RustDeskServerConfig, ServerConfigAction};
+use toml_edit::{value, DocumentMut, Item, Table};
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedRustDeskToml {
+    pub direct_ip_enabled: bool,
+    pub direct_access_port: Option<u16>,
+    pub server_config: RustDeskServerConfig,
+}
+
+fn get_option_str(doc: &DocumentMut, key: &str) -> Option<String> {
+    doc.get("options")
+        .and_then(|item| item.as_table())
+        .and_then(|tbl| tbl.get(key))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn get_root_str(doc: &DocumentMut, key: &str) -> Option<String> {
+    doc.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
+    let Ok(doc) = content.parse::<DocumentMut>() else {
+        return ParsedRustDeskToml::default();
+    };
+
+    let direct_server = get_option_str(&doc, "direct-server");
+    let direct_ip_enabled = matches!(
+        direct_server.as_deref(),
+        Some("Y") | Some("y") | Some("true") | Some("1")
+    );
+
+    let direct_access_port = get_option_str(&doc, "direct-access-port")
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|&p| p > 0);
+
+    let rendezvous_server = get_root_str(&doc, "rendezvous_server");
+    let custom_rendezvous_server = get_option_str(&doc, "custom-rendezvous-server");
+    let relay_server = get_option_str(&doc, "relay-server");
+    let api_server = get_option_str(&doc, "api-server");
+    let key = get_option_str(&doc, "key");
+
+    let has_self_hosted = custom_rendezvous_server.is_some()
+        || relay_server.is_some()
+        || api_server.is_some()
+        || key.is_some();
+
+    ParsedRustDeskToml {
+        direct_ip_enabled,
+        direct_access_port,
+        server_config: RustDeskServerConfig {
+            rendezvous_server,
+            custom_rendezvous_server,
+            relay_server,
+            api_server,
+            key,
+            has_self_hosted,
+        },
+    }
+}
+
+fn set_or_remove_option(tbl: &mut Table, key: &str, val: &str) {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        tbl.remove(key);
+    } else {
+        tbl.insert(key, value(trimmed));
+    }
+}
+
+pub fn patch_toml(existing: &str, opts: &RustDeskDeployOptions) -> Result<String, String> {
+    if opts.direct_port == 0 {
+        return Err("Direct access port must be between 1 and 65535.".to_string());
+    }
+
+    let mut doc = if existing.trim().is_empty() {
+        DocumentMut::new()
+    } else {
+        existing
+            .parse::<DocumentMut>()
+            .map_err(|e| format!("Failed to parse RustDesk2.toml: {}", e))?
+    };
+
+    if !doc.contains_key("options") || !doc["options"].is_table() {
+        doc.insert("options", Item::Table(Table::new()));
+    }
+
+    {
+        let options = doc["options"]
+            .as_table_mut()
+            .ok_or_else(|| "Invalid [options] table in RustDesk2.toml".to_string())?;
+
+        options.insert(
+            "direct-server",
+            value(if opts.enable_direct_ip { "Y" } else { "N" }),
+        );
+        options.insert("direct-access-port", value(opts.direct_port.to_string()));
+
+        match &opts.server_config_action {
+            ServerConfigAction::Preserve => {}
+            ServerConfigAction::Update(input) => {
+                set_or_remove_option(
+                    options,
+                    "custom-rendezvous-server",
+                    &input.custom_rendezvous_server,
+                );
+                set_or_remove_option(options, "relay-server", &input.relay_server);
+                set_or_remove_option(options, "api-server", &input.api_server);
+                set_or_remove_option(options, "key", &input.key);
+            }
+            ServerConfigAction::ClearToDefault => {
+                options.remove("custom-rendezvous-server");
+                options.remove("relay-server");
+                options.remove("api-server");
+                options.remove("key");
+            }
+        }
+    }
+
+    if matches!(opts.server_config_action, ServerConfigAction::ClearToDefault) {
+        doc.remove("rendezvous_server");
+    }
+
+    Ok(doc.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::SelfHostedServerInput;
+
+    const SAMPLE_TOML: &str = r#"# User RustDesk Config
+rendezvous_server = 'id.example.com:21116'
+nat_type = 1
+serial = 42
+
+[options]
+av1-test = 'Y'
+custom-rendezvous-server = 'id.example.com'
+relay-server = 'relay.example.com'
+key = 'my-public-key=='
+direct-server = 'N'
+direct-access-port = '21118'
+"#;
+
+    #[test]
+    fn preserve_keeps_self_hosted_and_comments_intact() {
+        let opts = RustDeskDeployOptions {
+            enable_direct_ip: true,
+            direct_port: 22118,
+            apply_tailscale_firewall: true,
+            disable_broad_firewall_rules: true,
+            server_config_action: ServerConfigAction::Preserve,
+        };
+        let updated = patch_toml(SAMPLE_TOML, &opts).unwrap();
+        assert!(updated.contains("# User RustDesk Config"));
+        assert!(updated.contains("nat_type = 1"));
+        assert!(updated.contains("av1-test = 'Y'"));
+
+        let parsed = inspect_toml(&updated);
+        assert!(parsed.direct_ip_enabled);
+        assert_eq!(parsed.direct_access_port, Some(22118));
+        assert!(parsed.server_config.has_self_hosted);
+        assert_eq!(
+            parsed.server_config.custom_rendezvous_server.as_deref(),
+            Some("id.example.com")
+        );
+        assert_eq!(
+            parsed.server_config.relay_server.as_deref(),
+            Some("relay.example.com")
+        );
+        assert_eq!(
+            parsed.server_config.key.as_deref(),
+            Some("my-public-key==")
+        );
+    }
+
+    #[test]
+    fn update_and_clear_server_config_work() {
+        let opts_update = RustDeskDeployOptions {
+            enable_direct_ip: true,
+            direct_port: 21118,
+            apply_tailscale_firewall: false,
+            disable_broad_firewall_rules: false,
+            server_config_action: ServerConfigAction::Update(SelfHostedServerInput {
+                custom_rendezvous_server: "new-id.myhost.net".to_string(),
+                relay_server: "new-relay.myhost.net".to_string(),
+                api_server: "".to_string(),
+                key: "new-key=".to_string(),
+            }),
+        };
+        let updated = patch_toml("", &opts_update).unwrap();
+        let parsed = inspect_toml(&updated);
+        assert_eq!(
+            parsed.server_config.custom_rendezvous_server.as_deref(),
+            Some("new-id.myhost.net")
+        );
+        assert_eq!(parsed.server_config.api_server, None);
+
+        let opts_clear = RustDeskDeployOptions {
+            enable_direct_ip: true,
+            direct_port: 21118,
+            apply_tailscale_firewall: false,
+            disable_broad_firewall_rules: false,
+            server_config_action: ServerConfigAction::ClearToDefault,
+        };
+        let cleared = patch_toml(&updated, &opts_clear).unwrap();
+        let parsed_cleared = inspect_toml(&cleared);
+        assert!(!parsed_cleared.server_config.has_self_hosted);
+        assert!(parsed_cleared.direct_ip_enabled);
+        assert_eq!(parsed_cleared.direct_access_port, Some(21118));
+    }
+}

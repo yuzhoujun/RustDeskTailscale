@@ -1,0 +1,315 @@
+mod commands;
+mod config;
+mod i18n;
+mod models;
+mod platform;
+mod rustdesk_toml;
+mod tailscale;
+
+use commands::AppState;
+use models::{PeerInfo, RustDeskDeployOptions};
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+pub mod tray_helper {
+    use super::*;
+
+    pub static TRAY_PEERS: once_cell_shim::PeerMap = once_cell_shim::PeerMap::new();
+
+    pub fn refresh_tray_menu(app: &AppHandle, peers: &[PeerInfo]) -> Result<(), String> {
+        let Some(tray) = app.tray_by_id("main-tray") else {
+            return Ok(());
+        };
+
+        let menu = Menu::new(app).map_err(|e| e.to_string())?;
+        let open_item = MenuItem::with_id(app, "open_dashboard", "Open RustDeskTailscale", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+        menu.append(&open_item).map_err(|e| e.to_string())?;
+        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+        let mut targets = Vec::new();
+        let online_peers: Vec<&PeerInfo> = peers.iter().filter(|p| p.online).take(12).collect();
+        if online_peers.is_empty() {
+            let empty_item = MenuItem::with_id(app, "no_peers", "No online peers", false, None::<&str>)
+                .map_err(|e| e.to_string())?;
+            menu.append(&empty_item).map_err(|e| e.to_string())?;
+        } else {
+            for (idx, p) in online_peers.iter().enumerate() {
+                let id = format!("peer_{}", idx);
+                let target = format!("{}:{}", p.tailscale_ip, p.effective_port);
+                let label = format!("{}  ({})", p.hostname, target);
+                let item = MenuItem::with_id(app, &id, label, true, None::<&str>)
+                    .map_err(|e| e.to_string())?;
+                menu.append(&item).map_err(|e| e.to_string())?;
+                targets.push((id, target));
+            }
+        }
+        TRAY_PEERS.replace(targets);
+
+        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+        let restart_item = MenuItem::with_id(
+            app,
+            "restart_rustdesk",
+            "Restart RustDesk Service",
+            true,
+            None::<&str>,
+        )
+        .map_err(|e| e.to_string())?;
+        menu.append(&restart_item).map_err(|e| e.to_string())?;
+
+        let auto_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+        let auto_item = CheckMenuItem::with_id(
+            app,
+            "toggle_autostart",
+            "Start with Windows (--tray)",
+            true,
+            auto_enabled,
+            None::<&str>,
+        )
+        .map_err(|e| e.to_string())?;
+        menu.append(&auto_item).map_err(|e| e.to_string())?;
+
+        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+        let exit_item = MenuItem::with_id(app, "exit_app", "Exit", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+        menu.append(&exit_item).map_err(|e| e.to_string())?;
+
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+mod once_cell_shim {
+    use super::Mutex;
+
+    pub struct PeerMap {
+        inner: Mutex<Vec<(String, String)>>,
+    }
+
+    impl PeerMap {
+        pub const fn new() -> Self {
+            Self {
+                inner: Mutex::new(Vec::new()),
+            }
+        }
+
+        pub fn replace(&self, items: Vec<(String, String)>) {
+            if let Ok(mut guard) = self.inner.lock() {
+                *guard = items;
+            }
+        }
+
+        pub fn lookup(&self, id: &str) -> Option<String> {
+            self.inner
+                .lock()
+                .ok()
+                .and_then(|g| g.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone()))
+        }
+    }
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn maybe_handle_cli_helper() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--apply-toml") {
+        let Some(toml_path) = args.get(pos + 1) else {
+            eprintln!("Missing <toml_path> argument.");
+            return Some(2);
+        };
+        let Some(opts_path) = args.get(pos + 2) else {
+            eprintln!("Missing <options_json_path> argument.");
+            return Some(2);
+        };
+        let target = Path::new(toml_path);
+        if target.file_name().and_then(|n| n.to_str()) != Some("RustDesk2.toml") {
+            eprintln!("Refusing to patch non-RustDesk2.toml target: {}", toml_path);
+            return Some(3);
+        }
+        let opts_raw = match fs::read_to_string(opts_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to read options JSON: {}", e);
+                return Some(4);
+            }
+        };
+        let opts: RustDeskDeployOptions = match serde_json::from_str(&opts_raw) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("Invalid options JSON: {}", e);
+                return Some(5);
+            }
+        };
+        let existing = fs::read_to_string(target).unwrap_or_default();
+        match rustdesk_toml::patch_toml(&existing, &opts) {
+            Ok(patched) => {
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Err(e) = fs::write(target, patched) {
+                    eprintln!("Failed to write {}: {}", toml_path, e);
+                    return Some(6);
+                }
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("Failed to patch TOML: {}", e);
+                return Some(7);
+            }
+        }
+    }
+    None
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    if let Some(exit_code) = maybe_handle_cli_helper() {
+        std::process::exit(exit_code);
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let start_in_tray = args.iter().any(|a| a == "--tray");
+
+    tauri::Builder::default()
+        .manage(AppState {
+            exiting: AtomicBool::new(false),
+        })
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--tray"]),
+        ))
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !argv.iter().any(|a| a == "--tray") {
+                show_main_window(app);
+            }
+        }))
+        .setup(move |app| {
+            let handle = app.handle().clone();
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .tooltip("RustDeskTailscale")
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        show_main_window(tray.app_handle());
+                    }
+                    _ => {}
+                })
+                .on_menu_event(|app, event| {
+                    let id = event.id().as_ref();
+                    match id {
+                        "open_dashboard" => show_main_window(app),
+                        "restart_rustdesk" => {
+                            let _ = std::thread::spawn(platform::restart_rustdesk_service);
+                        }
+                        "toggle_autostart" => {
+                            let mgr = app.autolaunch();
+                            let enabled = mgr.is_enabled().unwrap_or(false);
+                            let _ = if enabled {
+                                mgr.disable()
+                            } else {
+                                mgr.enable()
+                            };
+                            let cfg = config::load_config();
+                            let peers = tailscale::get_status(&cfg).peers;
+                            let _ = tray_helper::refresh_tray_menu(app, &peers);
+                        }
+                        "exit_app" => {
+                            let state = app.state::<AppState>();
+                            state.exiting.store(true, Ordering::SeqCst);
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.destroy();
+                            }
+                            app.exit(0);
+                        }
+                        other => {
+                            if let Some(target) = tray_helper::TRAY_PEERS.lookup(other) {
+                                let _ = platform::connect_rustdesk_target(&target);
+                            }
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder.build(app)?;
+
+            let cfg = config::load_config();
+            let handle_for_peers = handle.clone();
+            std::thread::spawn(move || {
+                let peers = tailscale::get_status(&cfg).peers;
+                let _ = tray_helper::refresh_tray_menu(&handle_for_peers, &peers);
+            });
+
+            if !start_in_tray {
+                show_main_window(&handle);
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let state = app.state::<AppState>();
+                if !state.exiting.load(Ordering::SeqCst) {
+                    let cfg = config::load_config();
+                    if cfg.close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_env_overview,
+            commands::refresh_peers,
+            commands::get_app_config,
+            commands::save_app_config,
+            commands::list_locales,
+            commands::get_locale_pack,
+            commands::open_locales_dir,
+            commands::install_tailscale,
+            commands::start_tailscale_login,
+            commands::set_tailscale_unattended,
+            commands::install_rustdesk,
+            commands::deploy_rustdesk_config,
+            commands::restart_rustdesk_service,
+            commands::connect_peer,
+            commands::connect_rustdesk_id,
+            commands::open_rustdesk_app,
+            commands::open_power_settings,
+            commands::open_external_url,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
+            commands::exit_application,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
