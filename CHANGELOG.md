@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+### Added
+- **Collapsible Sidebar & Compact Nav Badges**: Added expandable (`212px`) / icon-only (`64px`) sidebar with persisted state, `TS`/`RD` ring status chips (green when healthy, red when offline/stopped), and localized compact language switcher code (`_meta.shortCode`: `简` / `En`, truncated to 2 display units).
+- **Tray Localization & Real-Time Autostart Sync**: Localized all system tray menu items (`tray.*` keys in `en-US.json` and `zh-CN.json`) and synchronized the `"Start at Login"` state bidirectionally in real time between the tray menu and Settings via the `autostart-changed` event.
+- **Stacked IPv4/IPv6 Click-to-Copy & Auto-Ping on Launch**: Displayed both IPv4 and IPv6 addresses stacked in the Dashboard `Tailscale IP` cell with direct click-to-copy (replacing the standalone Copy IP button), and added an automatic startup latency probe for online peers (`autoPingOnOpen`, default `true`).
+- **Bottom-Right Soft Startup Tips**: Replaced static inline hints with rotating soft tips (`tip.1`..`tip.5`) featuring a 6-second auto-dismiss timer that pauses and resets on hover, toggleable via `showStartupTips` in Settings.
+- **Smart Auto-Best Mirror & Ubuntu/Linux One-Click Deployment**: Added an `"auto"` mirror preset (default) that races direct GitHub and configured mirrors in parallel (`HEAD`, 3s timeout) for faster RustDesk/updater downloads, plus real Ubuntu/Linux Tailscale (`pkexec curl | sh`), RustDesk `.deb` (`pkexec apt-get install`), and `ufw`/`systemctl` deployment in `platform/linux.rs`.
+- **Locale README Auto-Initialization**: Opening the external `locales/` directory now automatically generates a concise bilingual `README.md` explaining zero-recompile JSON language packs and `_meta.shortCode`.
+
+### Changed
+- **Instant Auto-Save Settings & Compact Locale Actions**: Removed the manual Save Settings button so all configuration changes save immediately; placed compact Folder and Reload icon buttons beside the Display Language selector.
+- **Network Optimization Redesign**: Renamed **P2P & Proxy** to **Network Optimization** (`网络优化`), moved live `tailscale ping` probing above Proxy / TUN Detection, and replaced multi-client forms with interactive right-aligned client bubbles (sorted `running` > `installed`) showing rules and concise 3-step guides only for the selected client.
+- **Native Desktop Feel & Narrow-Window Responsiveness**: Disabled browser text selection, image/link dragging, default browser context menu, and reload/find shortcuts; trimmed redundant subtitles across all views and improved narrow-window layout responsiveness.
+
 ## [0.2.1] - 2026-12-17
 
 ### Added
@@ -66,7 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.1.0

@@ -49,6 +49,51 @@ pub fn apply_mirror(url: &str, preset: &str, custom_prefix: &str) -> String {
     }
 }
 
+pub fn resolve_best_mirror_url(url: &str, cfg: &AppConfig) -> String {
+    if cfg.mirror_preset != "auto" {
+        return apply_mirror(url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+    }
+
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://github.com/")
+        || trimmed.starts_with("https://objects.githubusercontent.com/")
+        || trimmed.starts_with("https://raw.githubusercontent.com/"))
+    {
+        return trimmed.to_string();
+    }
+
+    let mut candidates = vec![
+        apply_mirror(trimmed, "github_direct", ""),
+        apply_mirror(trimmed, "ghfast", ""),
+        apply_mirror(trimmed, "gh_proxy", ""),
+    ];
+    if !cfg.custom_mirror_prefix.trim().is_empty() {
+        candidates.push(apply_mirror(trimmed, "custom", &cfg.custom_mirror_prefix));
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    for cand in candidates {
+        let tx_c = tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(client) = Client::builder()
+                .timeout(Duration::from_secs(3))
+                .user_agent("RustDeskTailscale")
+                .build()
+            {
+                if let Ok(resp) = client.head(&cand).send() {
+                    if resp.status().is_success() || resp.status().is_redirection() {
+                        let _ = tx_c.send(cand);
+                    }
+                }
+            }
+        });
+    }
+    drop(tx);
+
+    rx.recv_timeout(Duration::from_secs(4))
+        .unwrap_or_else(|_| apply_mirror(trimmed, "ghfast", ""))
+}
+
 pub fn emit_progress(app: Option<&AppHandle>, ev: DownloadProgressEvent) {
     if let Some(handle) = app {
         let _ = handle.emit("download-progress", ev);
@@ -494,7 +539,7 @@ pub fn download_and_apply_update(
         Err(e) => return ActionResult::err("Failed to initialize downloader.", Some(e)),
     };
 
-    let dl_url = apply_mirror(asset_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+    let dl_url = resolve_best_mirror_url(asset_url, cfg);
     let temp_dir = std::env::temp_dir().join("RustDeskTailscaleUpdate");
     let _ = fs::create_dir_all(&temp_dir);
     let dest_path = temp_dir.join(asset_name);
@@ -533,7 +578,7 @@ pub fn download_and_apply_update(
     );
 
     if let Some(sha_url) = sha256sums_url {
-        let mirror_sha = apply_mirror(sha_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+        let mirror_sha = resolve_best_mirror_url(sha_url, cfg);
         if let Ok(resp) = client.get(&mirror_sha).send() {
             if resp.status().is_success() {
                 if let Ok(txt) = resp.text() {
@@ -650,24 +695,11 @@ Start-Process -FilePath '{exe}'
     }
 }
 
-pub fn download_rustdesk_win_installer(
-    app: Option<&AppHandle>,
+fn resolve_rustdesk_asset(
     cfg: &AppConfig,
-) -> Result<PathBuf, String> {
-    emit_progress(
-        app,
-        DownloadProgressEvent {
-            task_id: "install-rd".to_string(),
-            filename: "RustDesk".to_string(),
-            downloaded_bytes: 0,
-            total_bytes: None,
-            percent: None,
-            speed_bps: 0.0,
-            stage: "resolving".to_string(),
-            message: None,
-        },
-    );
-
+    preferred_exts: &[&str],
+    fallback_suffix: &str,
+) -> Result<(String, String), String> {
     let meta_client = http_client(12)?;
     let api_url = format!("https://api.github.com/repos/{}/releases/latest", RUSTDESK_REPO);
     let mut chosen_url: Option<String> = None;
@@ -677,7 +709,7 @@ pub fn download_rustdesk_win_installer(
         if resp.status().is_success() {
             if let Ok(rel) = resp.json::<Value>() {
                 if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
-                    for ext in ["x86_64.exe", "x86_64.msi"] {
+                    for ext in preferred_exts {
                         for a in assets {
                             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
                             if name.ends_with(ext) && !name.contains("sciter") {
@@ -698,19 +730,15 @@ pub fn download_rustdesk_win_installer(
         }
     }
 
-    // Fallback to releases.atom when GitHub API is rate-limited or slow
     if chosen_url.is_none() {
-        let atom_url = apply_mirror(
-            &format!("https://github.com/{}/releases.atom", RUSTDESK_REPO),
-            &cfg.mirror_preset,
-            &cfg.custom_mirror_prefix,
-        );
+        let atom_raw = format!("https://github.com/{}/releases.atom", RUSTDESK_REPO);
+        let atom_url = resolve_best_mirror_url(&atom_raw, cfg);
         if let Ok(resp) = meta_client.get(&atom_url).send() {
             if resp.status().is_success() {
                 if let Ok(xml) = resp.text() {
                     if let Some(atom) = parse_atom_releases(&xml, false) {
                         let ver = atom.tag.trim_start_matches('v');
-                        let name = format!("rustdesk-{}-x86_64.exe", ver);
+                        let name = format!("rustdesk-{}-{}", ver, fallback_suffix);
                         chosen_url = Some(format!(
                             "https://github.com/{}/releases/download/{}/{}",
                             RUSTDESK_REPO, atom.tag, name
@@ -723,15 +751,70 @@ pub fn download_rustdesk_win_installer(
     }
 
     let raw_url = chosen_url.ok_or_else(|| "Could not resolve RustDesk release asset.".to_string())?;
-    let name = chosen_name.unwrap_or_else(|| "rustdesk-x86_64.exe".to_string());
-    let mirrored = apply_mirror(&raw_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+    let name = chosen_name.unwrap_or_else(|| format!("rustdesk-{}", fallback_suffix));
+    Ok((raw_url, name))
+}
 
+#[allow(dead_code)]
+pub fn download_rustdesk_win_installer(
+    app: Option<&AppHandle>,
+    cfg: &AppConfig,
+) -> Result<PathBuf, String> {
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-rd".to_string(),
+            filename: "RustDesk".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            speed_bps: 0.0,
+            stage: "resolving".to_string(),
+            message: None,
+        },
+    );
+
+    let (raw_url, name) = resolve_rustdesk_asset(cfg, &["x86_64.exe", "x86_64.msi"], "x86_64.exe")?;
+    let mirrored = resolve_best_mirror_url(&raw_url, cfg);
     let dl_client = http_client(240)?;
     let dest = std::env::temp_dir().join(&name);
     download_to_file_with_progress(app, "install-rd", &name, &dl_client, &mirrored, &dest)?;
     Ok(dest)
 }
 
+#[allow(dead_code)]
+pub fn download_rustdesk_linux_deb(
+    app: Option<&AppHandle>,
+    cfg: &AppConfig,
+) -> Result<PathBuf, String> {
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-rd".to_string(),
+            filename: "RustDesk".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            speed_bps: 0.0,
+            stage: "resolving".to_string(),
+            message: None,
+        },
+    );
+
+    let (exts, fallback): (&[&str], &str) = if std::env::consts::ARCH == "aarch64" {
+        (&["aarch64.deb"], "aarch64.deb")
+    } else {
+        (&["x86_64.deb"], "x86_64.deb")
+    };
+    let (raw_url, name) = resolve_rustdesk_asset(cfg, exts, fallback)?;
+    let mirrored = resolve_best_mirror_url(&raw_url, cfg);
+    let dl_client = http_client(240)?;
+    let dest = std::env::temp_dir().join(&name);
+    download_to_file_with_progress(app, "install-rd", &name, &dl_client, &mirrored, &dest)?;
+    Ok(dest)
+}
+
+#[allow(dead_code)]
 pub fn download_tailscale_win_installer(app: Option<&AppHandle>) -> Result<PathBuf, String> {
     let url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi";
     let name = "tailscale-setup-latest-amd64.msi";

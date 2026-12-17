@@ -1,53 +1,148 @@
-use crate::models::ClashBypassSnippets;
+use crate::models::{ClashBypassSnippets, DetectedProxyClient};
 use crate::tailscale::configure_hidden_command;
+use std::collections::BTreeMap;
 use std::process::Command;
 
-pub fn detect_proxy_apps() -> Vec<String> {
+struct ClientAcc {
+    id: &'static str,
+    label: &'static str,
+    running: bool,
+    installed: bool,
+    matched_names: Vec<String>,
+}
+
+fn push_unique(vec: &mut Vec<String>, val: String) {
+    if !vec.iter().any(|x| x.eq_ignore_ascii_case(&val)) {
+        vec.push(val);
+    }
+}
+
+pub fn detect_proxy_clients() -> Vec<DetectedProxyClient> {
+    let mut map: BTreeMap<&'static str, ClientAcc> = BTreeMap::new();
+    let mut register = |id: &'static str, label: &'static str, name: String, is_running: bool| {
+        let entry = map.entry(id).or_insert_with(|| ClientAcc {
+            id,
+            label,
+            running: false,
+            installed: false,
+            matched_names: Vec::new(),
+        });
+        if is_running {
+            entry.running = true;
+        } else {
+            entry.installed = true;
+        }
+        push_unique(&mut entry.matched_names, name);
+    };
+
     #[cfg(target_os = "windows")]
     {
-        let known = [
-            "clash-verge.exe",
-            "Clash Verge.exe",
-            "mihomo.exe",
-            "mihomo-party.exe",
-            "verge-mihomo.exe",
-            "Clash Nyanpasu.exe",
-            "clash-meta.exe",
-            "Clash for Windows.exe",
-            "flclash.exe",
-            "sing-box.exe",
-            "v2rayN.exe",
+        let running_rules: &[(&str, &str, &str)] = &[
+            ("clash-verge.exe", "clash_verge", "Clash Verge / Mihomo"),
+            ("Clash Verge.exe", "clash_verge", "Clash Verge / Mihomo"),
+            ("verge-mihomo.exe", "clash_verge", "Clash Verge / Mihomo"),
+            ("mihomo-party.exe", "clash_verge", "Clash Verge / Mihomo"),
+            ("Clash Nyanpasu.exe", "clash_verge", "Clash Verge / Mihomo"),
+            ("flclash.exe", "clash_verge", "Clash Verge / Mihomo"),
+            ("mihomo.exe", "clash_yaml", "Clash / Mihomo YAML"),
+            ("clash-meta.exe", "clash_yaml", "Clash / Mihomo YAML"),
+            ("Clash for Windows.exe", "clash_yaml", "Clash / Mihomo YAML"),
+            ("v2rayN.exe", "v2rayn", "v2rayN"),
+            ("sing-box.exe", "singbox", "sing-box"),
         ];
+
         let mut cmd = Command::new("tasklist");
         cmd.args(["/FO", "CSV", "/NH"]);
         configure_hidden_command(&mut cmd);
-        let Ok(out) = cmd.output() else {
-            return Vec::new();
-        };
-        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        let mut found = Vec::new();
-        for proc_name in known {
-            let needle = format!("\"{}\"", proc_name.to_lowercase());
-            if text.contains(&needle) {
-                found.push(proc_name.to_string());
+        if let Ok(out) = cmd.output() {
+            let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            for (proc_name, id, label) in running_rules {
+                let needle = format!("\"{}\"", proc_name.to_lowercase());
+                if text.contains(&needle) {
+                    register(id, label, (*proc_name).to_string(), true);
+                }
             }
         }
-        found
+
+        // Also check Windows Uninstall registry for installed (not currently running) proxy clients
+        let ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$roots = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+Get-ItemProperty $roots | Where-Object {
+  $_.DisplayName -match 'Clash|Mihomo|v2rayN|sing-box|FlClash'
+} | Select-Object -ExpandProperty DisplayName | Sort-Object -Unique
+"#;
+        let mut rcmd = Command::new("powershell.exe");
+        rcmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+        configure_hidden_command(&mut rcmd);
+        if let Ok(out) = rcmd.output() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let name = line.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let lower = name.to_lowercase();
+                if lower.contains("verge")
+                    || lower.contains("party")
+                    || lower.contains("nyanpasu")
+                    || lower.contains("flclash")
+                {
+                    register("clash_verge", "Clash Verge / Mihomo", name.to_string(), false);
+                } else if lower.contains("clash") || lower.contains("mihomo") {
+                    register("clash_yaml", "Clash / Mihomo YAML", name.to_string(), false);
+                } else if lower.contains("v2rayn") {
+                    register("v2rayn", "v2rayN", name.to_string(), false);
+                } else if lower.contains("sing-box") {
+                    register("singbox", "sing-box", name.to_string(), false);
+                }
+            }
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let known = ["mihomo", "clash-verge", "sing-box"];
-        let Ok(out) = Command::new("ps").args(["-eo", "comm"]).output() else {
-            return Vec::new();
-        };
-        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        known
-            .iter()
-            .filter(|name| text.contains(*name))
-            .map(|s| (*s).to_string())
-            .collect()
+        let running_rules: &[(&str, &str, &str)] = &[
+            ("clash-verge", "clash_verge", "Clash Verge / Mihomo"),
+            ("mihomo-party", "clash_verge", "Clash Verge / Mihomo"),
+            ("mihomo", "clash_yaml", "Clash / Mihomo YAML"),
+            ("sing-box", "singbox", "sing-box"),
+            ("v2ray", "v2rayn", "v2rayN"),
+        ];
+        if let Ok(out) = Command::new("ps").args(["-eo", "comm"]).output() {
+            let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            for (proc_name, id, label) in running_rules {
+                if text.contains(proc_name) {
+                    register(id, label, (*proc_name).to_string(), true);
+                }
+            }
+        }
     }
+
+    let mut list: Vec<DetectedProxyClient> = map
+        .into_values()
+        .map(|acc| DetectedProxyClient {
+            id: acc.id.to_string(),
+            label: acc.label.to_string(),
+            matched_names: acc.matched_names,
+            status: if acc.running {
+                "running".to_string()
+            } else {
+                "installed".to_string()
+            },
+        })
+        .collect();
+
+    list.sort_by(|a, b| {
+        let rank = |s: &str| if s == "running" { 0 } else { 1 };
+        rank(&a.status)
+            .cmp(&rank(&b.status))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    list
 }
 
 fn bypass_rules_list(direct_port: u16) -> Vec<String> {
@@ -68,7 +163,12 @@ fn bypass_rules_list(direct_port: u16) -> Vec<String> {
 }
 
 pub fn generate_clash_bypass_snippets(direct_port: u16) -> ClashBypassSnippets {
-    let detected_proxies = detect_proxy_apps();
+    let detected_clients = detect_proxy_clients();
+    let detected_proxies: Vec<String> = detected_clients
+        .iter()
+        .filter(|c| c.status == "running")
+        .flat_map(|c| c.matched_names.clone())
+        .collect();
     let rules = bypass_rules_list(direct_port);
 
     let yaml_rules = rules
@@ -78,8 +178,7 @@ pub fn generate_clash_bypass_snippets(direct_port: u16) -> ClashBypassSnippets {
         .join("\n");
 
     let yaml_snippet = format!(
-        r#"# All-in-one Clash / Mihomo bypass rules (Tailscale UDP traversal + RustDesk Direct IP)
-tun:
+        r#"tun:
   route-exclude-address:
     - 100.64.0.0/10
     - fd7a:115c:a1e0::/48
@@ -116,8 +215,7 @@ rules:
     );
 
     let js_override_snippet = format!(
-        r#"// Clash Verge / Mihomo Party Global Script (All-in-One)
-// Replace the entire default script (do NOT keep a second empty main() below)
+        r#"// Replace the entire default script in Clash Verge / Mihomo Party
 function main(config, profileName) {{
   return applyTailscaleBypass(config);
 }}
@@ -128,34 +226,29 @@ function main(config, profileName) {{
     );
 
     let js_merge_snippet = format!(
-        r#"// Merge into an existing Clash Verge / Mihomo Party Global Script:
-// 1) Paste `applyTailscaleBypass` at the bottom of your existing script.
-// 2) Add `config = applyTailscaleBypass(config);` right before `return config;` inside your existing `main(config, profileName)`.
-
+        r#"// Call `config = applyTailscaleBypass(config);` right before `return config;` in your existing main()
 {helper_body}
 "#,
         helper_body = helper_body
     );
 
     let v2rayn_snippet = format!(
-        r#"# v2rayN -> Settings -> Routing Settings -> Custom Rules (Action: DIRECT)
-
-[IP / CIDR] (Match Direct):
+        r#"[IP / CIDR] (DIRECT):
 100.64.0.0/10
 fd7a:115c:a1e0::/48
 
-[Domain] (Match Direct):
+[Domain] (DIRECT):
 domain:ts.net
 domain:tailscale.com
 domain:tailscale.io
 
-[Process] (When TUN / sing-box core is enabled):
+[Process] (TUN / sing-box core):
 tailscaled.exe
 tailscale-ipn.exe
 RustDesk.exe
 rustdesk.exe
 
-[Port] (Optional direct port):
+[Port] (Optional):
 {port}
 "#,
         port = direct_port
@@ -204,6 +297,7 @@ rustdesk.exe
 
     ClashBypassSnippets {
         detected_proxies,
+        detected_clients,
         yaml_snippet,
         js_override_snippet,
         js_merge_snippet,

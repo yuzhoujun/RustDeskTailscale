@@ -60,7 +60,7 @@ pub fn load_config() -> AppConfig {
                 cfg.default_port = 21118;
             }
             if cfg.mirror_preset.trim().is_empty() {
-                cfg.mirror_preset = "github_direct".to_string();
+                cfg.mirror_preset = "auto".to_string();
             }
             return cfg;
         }

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 pub mod tray_helper {
@@ -24,14 +24,39 @@ pub mod tray_helper {
 
     pub static TRAY_PEERS: once_cell_shim::PeerMap = once_cell_shim::PeerMap::new();
 
+    fn tr(pack: &crate::models::LocalePack, key: &str, fallback: &str) -> String {
+        pack.messages
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
     pub fn refresh_tray_menu(app: &AppHandle, peers: &[PeerInfo]) -> Result<(), String> {
         let Some(tray) = app.tray_by_id("main-tray") else {
             return Ok(());
         };
 
+        let state = app.state::<AppState>();
+        if let Ok(mut guard) = state.cached_peers.lock() {
+            *guard = peers.to_vec();
+        }
+        let hint = state
+            .ui_locale_hint
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let cfg = config::load_config();
+        let pack = i18n::get_locale_pack(&cfg.language, hint.as_deref());
+
         let menu = Menu::new(app).map_err(|e| e.to_string())?;
-        let open_item = MenuItem::with_id(app, "open_dashboard", "Open RustDeskTailscale", true, None::<&str>)
-            .map_err(|e| e.to_string())?;
+        let open_item = MenuItem::with_id(
+            app,
+            "open_dashboard",
+            tr(&pack, "tray.open", "Open RustDeskTailscale"),
+            true,
+            None::<&str>,
+        )
+        .map_err(|e| e.to_string())?;
         menu.append(&open_item).map_err(|e| e.to_string())?;
         menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -39,8 +64,14 @@ pub mod tray_helper {
         let mut targets = Vec::new();
         let online_peers: Vec<&PeerInfo> = peers.iter().filter(|p| p.online).take(12).collect();
         if online_peers.is_empty() {
-            let empty_item = MenuItem::with_id(app, "no_peers", "No online peers", false, None::<&str>)
-                .map_err(|e| e.to_string())?;
+            let empty_item = MenuItem::with_id(
+                app,
+                "no_peers",
+                tr(&pack, "tray.no_peers", "No online peers"),
+                false,
+                None::<&str>,
+            )
+            .map_err(|e| e.to_string())?;
             menu.append(&empty_item).map_err(|e| e.to_string())?;
         } else {
             for (idx, p) in online_peers.iter().enumerate() {
@@ -61,7 +92,7 @@ pub mod tray_helper {
         let restart_item = MenuItem::with_id(
             app,
             "restart_rustdesk",
-            "Restart RustDesk Service",
+            tr(&pack, "tray.restart_rustdesk", "Restart RustDesk Service"),
             true,
             None::<&str>,
         )
@@ -72,7 +103,7 @@ pub mod tray_helper {
         let auto_item = CheckMenuItem::with_id(
             app,
             "toggle_autostart",
-            "Start with Windows (--tray)",
+            tr(&pack, "tray.autostart", "Start at Login"),
             true,
             auto_enabled,
             None::<&str>,
@@ -83,8 +114,14 @@ pub mod tray_helper {
         menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
 
-        let exit_item = MenuItem::with_id(app, "exit_app", "Exit", true, None::<&str>)
-            .map_err(|e| e.to_string())?;
+        let exit_item = MenuItem::with_id(
+            app,
+            "exit_app",
+            tr(&pack, "tray.exit", "Exit"),
+            true,
+            None::<&str>,
+        )
+        .map_err(|e| e.to_string())?;
         menu.append(&exit_item).map_err(|e| e.to_string())?;
 
         tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
@@ -194,6 +231,8 @@ pub fn run() {
             exiting: AtomicBool::new(false),
             start_in_tray: AtomicBool::new(start_in_tray),
             revealed: AtomicBool::new(false),
+            ui_locale_hint: Mutex::new(None),
+            cached_peers: Mutex::new(Vec::new()),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
@@ -240,8 +279,14 @@ pub fn run() {
                             } else {
                                 mgr.enable()
                             };
-                            let cfg = config::load_config();
-                            let peers = tailscale::get_status(&cfg).peers;
+                            let new_state = mgr.is_enabled().unwrap_or(!enabled);
+                            let _ = app.emit("autostart-changed", new_state);
+                            let state = app.state::<AppState>();
+                            let peers = state
+                                .cached_peers
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
                             let _ = tray_helper::refresh_tray_menu(app, &peers);
                         }
                         "exit_app" => {

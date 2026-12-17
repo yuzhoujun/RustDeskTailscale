@@ -8,6 +8,62 @@ use std::path::{Path, PathBuf};
 const BUILTIN_EN_US: &str = include_str!("../../locales/en-US.json");
 const BUILTIN_ZH_CN: &str = include_str!("../../locales/zh-CN.json");
 
+const EXTERNAL_LOCALES_README: &str = r#"# External Language Packs / 外置语言包目录
+
+Drop `<locale>.json` files (e.g. `ja-JP.json`, `ko-KR.json`) into this folder to add or override UI translations without recompiling.
+将 `<locale>.json` 文件（如 `ja-JP.json`）放入此目录即可免编译新增或覆盖界面翻译。
+
+## Example `_meta` header / 示例头部
+
+```json
+{
+  "_meta": {
+    "code": "ja-JP",
+    "name": "Japanese",
+    "nativeName": "日本語",
+    "shortCode": "日",
+    "version": "0.3.0",
+    "author": "Community"
+  },
+  "nav.dashboard": "ダッシュボード"
+}
+```
+
+- `shortCode`: Compact label (max 1 CJK char or 2 ASCII chars, e.g. `简`, `En`, `日`) shown when the sidebar is collapsed; auto-truncated if longer.
+- Missing keys automatically fall back to `en-US`.
+"#;
+
+pub fn ensure_external_locales_readme(dir: &Path) {
+    if fs::create_dir_all(dir).is_ok() {
+        let readme = dir.join("README.md");
+        if !readme.exists() {
+            let _ = fs::write(readme, EXTERNAL_LOCALES_README);
+        }
+    }
+}
+
+pub fn truncate_short_code(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "??".to_string();
+    }
+    let mut out = String::new();
+    let mut width = 0usize;
+    for ch in trimmed.chars() {
+        let ch_w = if ch.is_ascii() { 1 } else { 2 };
+        if width + ch_w > 2 {
+            break;
+        }
+        out.push(ch);
+        width += ch_w;
+    }
+    if out.is_empty() {
+        trimmed.chars().take(1).collect()
+    } else {
+        out
+    }
+}
+
 pub fn user_locales_dir() -> PathBuf {
     if detect_runtime_mode() == RuntimeMode::Portable {
         exe_dir().join("locales")
@@ -40,7 +96,9 @@ fn parse_locale_json(raw: &str, fallback_code: &str, source: &str) -> Result<Loc
     let code = str_field("code", fallback_code);
     let name = str_field("name", &code);
     let native_name = str_field("nativeName", &name);
-    let version = str_field("version", "0.1.0");
+    let raw_short = str_field("shortCode", &native_name);
+    let short_code = truncate_short_code(&raw_short);
+    let version = str_field("version", "0.3.0");
     let author = str_field("author", "Community");
 
     let mut messages = HashMap::new();
@@ -58,6 +116,7 @@ fn parse_locale_json(raw: &str, fallback_code: &str, source: &str) -> Result<Loc
             code,
             name,
             native_name,
+            short_code,
             version,
             author,
         },
@@ -118,6 +177,7 @@ pub fn list_locales() -> Vec<LocaleSummary> {
             code: p.meta.code,
             name: p.meta.name,
             native_name: p.meta.native_name,
+            short_code: p.meta.short_code,
             version: p.meta.version,
             source: p.source,
         })
@@ -208,11 +268,20 @@ mod tests {
 
         let pack = get_locale_pack_from_dirs("ja-JP", None, &[tmp.clone()]);
         assert_eq!(pack.meta.code, "ja-JP");
+        assert_eq!(pack.meta.short_code, "日");
         assert_eq!(pack.source, "external");
         assert_eq!(pack.messages.get("nav.dashboard").unwrap(), "ダッシュボード");
         // Missing key falls back to en-US
         assert_eq!(pack.messages.get("nav.settings").unwrap(), "Settings");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn truncates_short_codes_to_compact_width() {
+        assert_eq!(truncate_short_code("English"), "En");
+        assert_eq!(truncate_short_code("简体中文"), "简");
+        assert_eq!(truncate_short_code("日本語"), "日");
+        assert_eq!(truncate_short_code("Français"), "Fr");
     }
 }

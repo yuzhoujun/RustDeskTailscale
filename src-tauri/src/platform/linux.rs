@@ -1,8 +1,11 @@
+use crate::config;
 use crate::models::{
-    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
-    RustDeskStatus,
+    ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, PowerHealthStatus,
+    RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
+use crate::updater;
+use chrono::Local;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,6 +41,11 @@ pub fn find_tailscale_binary() -> Option<String> {
 }
 
 pub fn find_rustdesk_binary() -> Option<String> {
+    let cfg = config::load_config();
+    let custom = cfg.custom_rustdesk_path.trim();
+    if !custom.is_empty() && Path::new(custom).exists() {
+        return Some(custom.to_string());
+    }
     for p in ["/usr/bin/rustdesk", "/usr/local/bin/rustdesk"] {
         if Path::new(p).exists() {
             return Some(p.to_string());
@@ -125,11 +133,59 @@ pub fn get_power_health() -> PowerHealthStatus {
     }
 }
 
-pub fn install_tailscale(_app: Option<&AppHandle>) -> ActionResult {
-    ActionResult::err(
-        "Linux guided installation: run `curl -fsSL https://tailscale.com/install.sh | sh`.",
-        Some("https://tailscale.com/download/linux".to_string()),
-    )
+pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
+    updater::emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-ts".to_string(),
+            filename: "Tailscale".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            speed_bps: 0.0,
+            stage: "installing".to_string(),
+            message: Some("curl -fsSL https://tailscale.com/install.sh | sh".to_string()),
+        },
+    );
+    let out = Command::new("pkexec")
+        .args(["sh", "-c", "curl -fsSL https://tailscale.com/install.sh | sh"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-ts".to_string(),
+                    filename: "Tailscale".to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "done".to_string(),
+                    message: None,
+                },
+            );
+            ActionResult::ok("Official Tailscale installed.", None)
+        }
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-ts".to_string(),
+                    filename: "Tailscale".to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: None,
+                    speed_bps: 0.0,
+                    stage: "error".to_string(),
+                    message: Some(err.clone()),
+                },
+            );
+            ActionResult::err("Failed to install Tailscale.", Some(err))
+        }
+        Err(e) => ActionResult::err("Failed to run pkexec.", Some(e.to_string())),
+    }
 }
 
 pub fn start_tailscale_login() -> ActionResult {
@@ -144,11 +200,88 @@ pub fn set_tailscale_unattended(_enabled: bool) -> ActionResult {
     ActionResult::ok("Linux tailscaled runs as a systemd daemon by default.", None)
 }
 
-pub fn install_rustdesk(_app: Option<&AppHandle>, _cfg: &AppConfig) -> ActionResult {
-    ActionResult::err(
-        "Install the official .deb package from RustDesk GitHub Releases.",
-        Some("https://github.com/rustdesk/rustdesk/releases/latest".to_string()),
-    )
+pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResult {
+    let deb_path = match updater::download_rustdesk_linux_deb(app, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-rd".to_string(),
+                    filename: "RustDesk".to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: None,
+                    speed_bps: 0.0,
+                    stage: "error".to_string(),
+                    message: Some(e.clone()),
+                },
+            );
+            return ActionResult::err("Failed to download RustDesk .deb package.", Some(e));
+        }
+    };
+
+    let fname = deb_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("rustdesk.deb")
+        .to_string();
+
+    updater::emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-rd".to_string(),
+            filename: fname.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: Some(100.0),
+            speed_bps: 0.0,
+            stage: "installing".to_string(),
+            message: None,
+        },
+    );
+
+    let escaped = deb_path.to_string_lossy().replace('\'', "'\\''");
+    let install_cmd = format!("apt-get update && apt-get install -y '{}'", escaped);
+    let out = Command::new("pkexec").args(["sh", "-c", &install_cmd]).output();
+    let _ = fs::remove_file(&deb_path);
+
+    match out {
+        Ok(o) if o.status.success() => {
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-rd".to_string(),
+                    filename: fname,
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "done".to_string(),
+                    message: None,
+                },
+            );
+            ActionResult::ok("Official RustDesk installed.", None)
+        }
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-rd".to_string(),
+                    filename: fname,
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: None,
+                    speed_bps: 0.0,
+                    stage: "error".to_string(),
+                    message: Some(err.clone()),
+                },
+            );
+            ActionResult::err("Failed to install RustDesk .deb package.", Some(err))
+        }
+        Err(e) => ActionResult::err("Failed to run pkexec.", Some(e.to_string())),
+    }
 }
 
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
@@ -156,6 +289,14 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
         return ActionResult::err("Could not determine RustDesk config directory.", None);
     };
     let existing = fs::read_to_string(&path).unwrap_or_default();
+    if path.exists() {
+        let bak = format!(
+            "{}.bak_{}",
+            path.display(),
+            Local::now().format("%Y%m%d-%H%M%S")
+        );
+        let _ = fs::copy(&path, bak);
+    }
     match rustdesk_toml::patch_toml(&existing, opts) {
         Ok(patched) => {
             if let Some(parent) = path.parent() {
@@ -164,18 +305,17 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
             if let Err(e) = fs::write(&path, patched) {
                 return ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string()));
             }
-            let fw_note = if opts.apply_tailscale_firewall {
-                format!(
-                    " To restrict UFW to Tailscale only, run: `sudo ufw allow in on tailscale0 to any port {}`.",
-                    opts.direct_port
-                )
-            } else {
-                String::new()
-            };
-            ActionResult::ok(
-                format!("Updated {}.{}", path.display(), fw_note),
-                None,
-            )
+            let mut script_parts = vec!["systemctl restart rustdesk || true".to_string()];
+            if opts.apply_tailscale_firewall && find_in_path("ufw").is_some() {
+                script_parts.insert(
+                    0,
+                    format!("ufw allow in on tailscale0 to any port {}", opts.direct_port),
+                );
+            }
+            let _ = Command::new("pkexec")
+                .args(["sh", "-c", &script_parts.join(" && ")])
+                .status();
+            ActionResult::ok(format!("Updated {}", path.display()), None)
         }
         Err(e) => ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
     }

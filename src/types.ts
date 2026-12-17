@@ -23,6 +23,9 @@ export interface AppConfig {
   autoCheckUpdates: boolean;
   includePrerelease: boolean;
   customRustdeskPath: string;
+  autoPingOnOpen: boolean;
+  showStartupTips: boolean;
+  sidebarCollapsed: boolean;
 }
 
 export interface PeerInfo {
@@ -47,8 +50,16 @@ export interface PingResult {
   rawOutput: string;
 }
 
+export interface DetectedProxyClient {
+  id: string;
+  label: string;
+  matchedNames: string[];
+  status: "running" | "installed";
+}
+
 export interface ClashBypassSnippets {
   detectedProxies: string[];
+  detectedClients: DetectedProxyClient[];
   yamlSnippet: string;
   jsOverrideSnippet: string;
   jsMergeSnippet: string;
@@ -176,6 +187,7 @@ export interface LocaleSummary {
   code: string;
   name: string;
   nativeName: string;
+  shortCode: string;
   version: string;
   source: string;
 }
@@ -185,6 +197,7 @@ export interface LocalePack {
     code: string;
     name: string;
     nativeName: string;
+    shortCode: string;
     version: string;
     author: string;
   };

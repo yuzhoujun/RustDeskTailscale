@@ -7,6 +7,7 @@ import type {
   AppConfig,
   ClashBypassSnippets,
   ConnectionMode,
+  DetectedProxyClient,
   DownloadProgressEvent,
   EnvOverview,
   LocaleSummary,
@@ -26,6 +27,8 @@ interface UiState {
   runtime: RuntimeInfo | null;
   overview: EnvOverview | null;
   diagnostics: ClashBypassSnippets | null;
+  selectedProxyId: string | null;
+  showGenericRules: boolean;
   diagJsMode: "new" | "merge";
   pingMap: Record<string, PingResult>;
   updateResult: UpdateCheckResult | null;
@@ -55,6 +58,8 @@ const state: UiState = {
   runtime: null,
   overview: null,
   diagnostics: null,
+  selectedProxyId: null,
+  showGenericRules: false,
   diagJsMode: "new",
   pingMap: {},
   updateResult: null,
@@ -66,11 +71,14 @@ const state: UiState = {
     connectionMode: "tailscaleDirect",
     closeToTray: true,
     theme: "system",
-    mirrorPreset: "github_direct",
+    mirrorPreset: "auto",
     customMirrorPrefix: "",
     autoCheckUpdates: false,
     includePrerelease: false,
     customRustdeskPath: "",
+    autoPingOnOpen: true,
+    showStartupTips: true,
+    sidebarCollapsed: false,
   },
   locales: [],
   autostart: false,
@@ -91,9 +99,45 @@ const state: UiState = {
   wizardInitializedFromEnv: false,
 };
 
+// Crisp 15px SVG icons
+const ICONS = {
+  dashboard: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+  wizard: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6l2.1 2.1M5.6 18.4l2.1-2.1m8.6-8.6l2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg>`,
+  network: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
+  settings: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.86 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+  collapse: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+  expand: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+  folder: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+  reload: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
+};
+
 let toastTimer: number | undefined;
 let progressHideTimer: number | undefined;
+let tipTimer: number | undefined;
 let loginPollTimer: number | undefined;
+
+function installNativeDesktopGuards() {
+  document.addEventListener("contextmenu", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      return;
+    }
+    e.preventDefault();
+  });
+
+  document.addEventListener("dragstart", (e) => e.preventDefault());
+
+  document.addEventListener("keydown", (e) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (
+      e.key === "F5" ||
+      (ctrl && ["r", "R", "p", "P", "s", "S"].includes(e.key)) ||
+      (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"))
+    ) {
+      e.preventDefault();
+    }
+  });
+}
 
 function btnContent(spinning: boolean, label: string): string {
   return spinning ? `<span class="spinner"></span><span>${escapeHtml(label)}</span>` : escapeHtml(label);
@@ -108,8 +152,7 @@ function renderDownloadProgress(ev: DownloadProgressEvent) {
   if (!root) return;
   window.clearTimeout(progressHideTimer);
 
-  const stageKey = `progress.${ev.stage}`;
-  const stageText = t(stageKey);
+  const stageText = t(`progress.${ev.stage}`);
   const pct = ev.percent !== null ? Math.max(0, Math.min(100, ev.percent)) : null;
   const pctText = pct !== null ? `${pct.toFixed(0)}%` : "";
 
@@ -153,6 +196,38 @@ function renderDownloadProgress(ev: DownloadProgressEvent) {
   }
 }
 
+function showStartupTip() {
+  if (!state.config.showStartupTips) return;
+  const tipRoot = document.getElementById("tip-root");
+  if (!tipRoot) return;
+  const idx = Math.floor(Math.random() * 5) + 1;
+  const text = t(`tip.${idx}`);
+
+  tipRoot.innerHTML = `
+    <div class="tip-card" id="startup-tip-card">
+      <span>${escapeHtml(text)}</span>
+      <button class="tip-close" id="startup-tip-close" aria-label="Close">×</button>
+    </div>
+  `;
+
+  const dismiss = () => {
+    window.clearTimeout(tipTimer);
+    const el = document.getElementById("tip-root");
+    if (el) el.innerHTML = "";
+  };
+
+  const scheduleHide = () => {
+    window.clearTimeout(tipTimer);
+    tipTimer = window.setTimeout(dismiss, 6000);
+  };
+
+  const card = document.getElementById("startup-tip-card");
+  card?.addEventListener("mouseenter", () => window.clearTimeout(tipTimer));
+  card?.addEventListener("mouseleave", scheduleHide);
+  document.getElementById("startup-tip-close")?.addEventListener("click", dismiss);
+  scheduleHide();
+}
+
 function showToast(text: string, isError = false) {
   const toastRoot = document.getElementById("toast-root");
   if (!toastRoot) return;
@@ -161,7 +236,7 @@ function showToast(text: string, isError = false) {
   toastTimer = window.setTimeout(() => {
     const el = document.getElementById("toast-root");
     if (el) el.innerHTML = "";
-  }, 5000);
+  }, 4500);
 }
 
 function escapeHtml(raw: string): string {
@@ -176,16 +251,13 @@ function applyTheme(theme: string) {
   document.documentElement.setAttribute("data-theme", theme || "system");
 }
 
-function mirrorDisplayName(preset: string): string {
-  switch (preset) {
-    case "ghfast":
-      return t("settings.updates.mirror_ghfast");
-    case "gh_proxy":
-      return t("settings.updates.mirror_ghproxy");
-    case "custom":
-      return state.config.customMirrorPrefix || t("settings.updates.mirror_custom");
-    default:
-      return t("settings.updates.mirror_direct");
+function syncDiagnosticsSelection(diag: ClashBypassSnippets) {
+  state.diagnostics = diag;
+  const clients = diag.detectedClients ?? [];
+  if (clients.length === 0) {
+    state.selectedProxyId = null;
+  } else if (!state.selectedProxyId || !clients.some((c) => c.id === state.selectedProxyId)) {
+    state.selectedProxyId = clients[0].id;
   }
 }
 
@@ -200,11 +272,32 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardKey = env.rustdesk.serverConfig.key ?? "";
 }
 
+async function autoPingOnlinePeers(peers: PeerInfo[]) {
+  const online = peers.filter((p) => p.online);
+  if (online.length === 0) return;
+  await Promise.all(
+    online.map(async (p) => {
+      try {
+        const res = await invoke<PingResult>("ping_peer", { ip: p.tailscaleIp });
+        state.pingMap[p.tailscaleIp] = res;
+        if (res.reachable && res.mode === "direct") {
+          p.connectionType = "direct";
+          if (res.endpoint) p.curAddr = res.endpoint;
+        }
+      } catch {
+        // Silent background probe
+      }
+    })
+  );
+  render();
+}
+
 async function refreshDiagnostics() {
   state.refreshing = true;
   render();
   try {
-    state.diagnostics = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+    const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+    syncDiagnosticsSelection(diag);
   } catch (err) {
     showToast(String(err), true);
   } finally {
@@ -237,7 +330,8 @@ async function refreshAll(showWizardIfIncomplete = false) {
       loginPollTimer = undefined;
     }
     if (state.tab === "diagnostics" || !state.diagnostics) {
-      state.diagnostics = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+      const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+      syncDiagnosticsSelection(diag);
     }
   } catch (err) {
     showToast(String(err), true);
@@ -247,10 +341,11 @@ async function refreshAll(showWizardIfIncomplete = false) {
   }
 }
 
-async function saveConfig(next: AppConfig) {
+async function saveConfig(next: AppConfig, notify = false) {
   state.config = next;
   applyTheme(next.theme);
   await invoke<ActionResult>("save_app_config", { cfg: next });
+  if (notify) showToast(t("msg.saved"));
 }
 
 async function connectPeer(peer: PeerInfo) {
@@ -355,7 +450,7 @@ function renderRouteBadge(peer: PeerInfo): string {
   if (peer.connectionType === "relay") {
     return `<span class="badge badge-warn">${escapeHtml(peer.relay ? `DERP(${peer.relay})` : t("status.derp_relay"))}</span>`;
   }
-  return `<span class="badge badge-muted">-</span>`;
+  return `<span class="badge badge-ok">${escapeHtml(t("status.online"))}</span>`;
 }
 
 function renderStatusCards(env: EnvOverview): string {
@@ -438,7 +533,7 @@ function renderDashboard(env: EnvOverview): string {
            )}</span>
          </div>
          <div class="toolbar">
-           <input id="self-hosted-id" type="text" placeholder="${escapeHtml(t("dashboard.self_hosted.placeholder"))}" value="${escapeHtml(state.selfHostedIdInput)}" style="min-width:260px" />
+           <input id="self-hosted-id" type="text" placeholder="${escapeHtml(t("dashboard.self_hosted.placeholder"))}" value="${escapeHtml(state.selfHostedIdInput)}" style="min-width:220px" />
            <button class="btn btn-primary" data-action="connect-id">${escapeHtml(t("dashboard.self_hosted.connect"))}</button>
          </div>
        </div>`
@@ -446,29 +541,36 @@ function renderDashboard(env: EnvOverview): string {
 
   const rowsHtml =
     peers.length === 0
-      ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:26px">${escapeHtml(t("dashboard.empty"))}</td></tr>`
+      ? `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:26px">${escapeHtml(t("dashboard.empty"))}</td></tr>`
       : peers
           .map((p, idx) => {
             const port = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
-            const statusBadge = p.online
-              ? `<span class="badge badge-ok">${escapeHtml(t("status.online"))}</span>`
-              : `<span class="badge badge-muted">${escapeHtml(t("status.offline"))}</span>`;
+            const ipv6Line = p.ipv6
+              ? `<span class="ip-copy-chip ipv6" data-copy-ip="${escapeHtml(p.ipv6)}" title="${escapeHtml(p.ipv6)}">${escapeHtml(p.ipv6)}</span>`
+              : "";
             return `
               <tr data-peer-idx="${idx}">
-                <td><strong>${escapeHtml(p.hostname)}</strong></td>
-                <td>${escapeHtml(p.os)}</td>
-                <td>${statusBadge}</td>
+                <td>
+                  <div class="peer-name" title="${escapeHtml(p.hostname)}">${escapeHtml(p.hostname)}</div>
+                  <div class="peer-sub">
+                    <span>${escapeHtml(p.os)}</span>
+                    ${p.dnsName ? `<span class="peer-dns mono" title="${escapeHtml(p.dnsName)}">${escapeHtml(p.dnsName)}</span>` : ""}
+                  </div>
+                </td>
                 <td>${renderRouteBadge(p)}</td>
-                <td class="mono">${escapeHtml(p.tailscaleIp)}</td>
+                <td>
+                  <div class="ip-stack">
+                    <span class="ip-copy-chip" data-copy-ip="${escapeHtml(p.tailscaleIp)}" title="${escapeHtml(p.tailscaleIp)}">${escapeHtml(p.tailscaleIp)}</span>
+                    ${ipv6Line}
+                  </div>
+                </td>
                 <td>
                   <input class="port-input mono" type="number" min="1" max="65535" value="${port}" data-port-host="${escapeHtml(p.hostname)}" />
                 </td>
-                <td class="mono" style="color:var(--text-muted)">${escapeHtml(p.dnsName)}</td>
                 <td>
-                  <div class="toolbar" style="gap:6px">
+                  <div class="toolbar" style="gap:6px;flex-wrap:nowrap">
                     <button class="btn btn-primary btn-sm" data-connect-idx="${idx}" ${p.online ? "" : "disabled"}>${escapeHtml(t("dashboard.btn.connect"))}</button>
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
-                    <button class="btn btn-sm" data-copy-ip="${escapeHtml(p.tailscaleIp)}">${escapeHtml(t("dashboard.btn.copy_ip"))}</button>
                   </div>
                 </td>
               </tr>
@@ -478,10 +580,7 @@ function renderDashboard(env: EnvOverview): string {
 
   return `
     <div class="page-header">
-      <div>
-        <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
-        <p class="page-desc">${escapeHtml(t("dashboard.description"))}</p>
-      </div>
+      <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
       <div class="toolbar">
         <button class="btn" data-action="refresh" ${state.busy || state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("dashboard.btn.refresh"))}</button>
         <button class="btn" data-action="restart-rustdesk" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "restart-rustdesk", t("dashboard.btn.restart_service"))}</button>
@@ -496,19 +595,15 @@ function renderDashboard(env: EnvOverview): string {
         <thead>
           <tr>
             <th>${escapeHtml(t("dashboard.table.device"))}</th>
-            <th>${escapeHtml(t("dashboard.table.os"))}</th>
-            <th>${escapeHtml(t("dashboard.table.status"))}</th>
             <th>${escapeHtml(t("dashboard.table.route"))}</th>
             <th>${escapeHtml(t("dashboard.table.ip"))}</th>
             <th>${escapeHtml(t("dashboard.table.port"))}</th>
-            <th>${escapeHtml(t("dashboard.table.dns"))}</th>
             <th>${escapeHtml(t("dashboard.table.actions"))}</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
     </div>
-    <div style="color:var(--text-muted);font-size:12.5px">${escapeHtml(t("dashboard.hint"))}</div>
   `;
 }
 
@@ -532,25 +627,22 @@ function renderWizard(env: EnvOverview): string {
 
   return `
     <div class="page-header">
-      <div>
-        <h1 class="page-title">${escapeHtml(t("wizard.title"))}</h1>
-        <p class="page-desc">${escapeHtml(t("wizard.description"))}</p>
-      </div>
+      <h1 class="page-title">${escapeHtml(t("wizard.title"))}</h1>
       <button class="btn" data-action="refresh" ${state.busy || state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("wizard.step4.btn_recheck"))}</button>
     </div>
 
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("wizard.step1.title"))}</h2>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("wizard.step1.title"))}</h2>
         ${
           tsOk
-            ? `<span class="badge badge-ok">${escapeHtml(t("status.logged_in"))} (${escapeHtml(env.tailscale.localIp ?? "")})</span>`
+            ? `<span class="badge badge-ok">${escapeHtml(env.tailscale.localIp ?? t("status.logged_in"))}</span>`
             : env.tailscale.installed
             ? `<span class="badge badge-warn">${escapeHtml(t("status.needs_login"))}</span>`
             : `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
         }
       </div>
-      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("wizard.step1.desc"))}</div>
+      <p class="panel-desc">${escapeHtml(t("wizard.step1.desc"))}</p>
       <div class="guide-box">
         <strong>${escapeHtml(t("wizard.step1.guide_title"))}</strong>
         <p>${escapeHtml(t("wizard.step1.guide_1"))}</p>
@@ -562,13 +654,12 @@ function renderWizard(env: EnvOverview): string {
         <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
         <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
         <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
-        <button class="btn" data-open-url="https://tailscale.com/kb/1017/install">${escapeHtml(t("wizard.step1.btn_signup"))}</button>
       </div>
     </div>
 
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("wizard.step2.title"))}</h2>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("wizard.step2.title"))}</h2>
         ${
           rdOk
             ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
@@ -577,8 +668,7 @@ function renderWizard(env: EnvOverview): string {
             : `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
         }
       </div>
-      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("wizard.step2.desc"))}</div>
-      <div class="guide-box">${escapeHtml(t("wizard.step2.mirror_hint", { mirror: mirrorDisplayName(state.config.mirrorPreset) }))}</div>
+      <p class="panel-desc">${escapeHtml(t("wizard.step2.desc"))}</p>
       <div class="toolbar">
         <button class="btn ${env.rustdesk.installed ? "" : "btn-primary"}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "install-rd", t("wizard.step2.btn_install"))}</button>
         <button class="btn" data-action="restart-rustdesk" ${state.busy || !env.rustdesk.installed ? "disabled" : ""}>${btnContent(state.activeAction === "restart-rustdesk", t("wizard.step2.btn_restart"))}</button>
@@ -586,23 +676,23 @@ function renderWizard(env: EnvOverview): string {
       </div>
     </div>
 
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("wizard.step3.title"))}</h2>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("wizard.step3.title"))}</h2>
         ${
           env.rustdesk.directIpEnabled && fwOk
             ? `<span class="badge badge-ok">${escapeHtml(t("status.strict_active"))}</span>`
             : `<span class="badge badge-warn">${escapeHtml(t("status.strict_missing"))}</span>`
         }
       </div>
-      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("wizard.step3.desc"))}</div>
+      <p class="panel-desc">${escapeHtml(t("wizard.step3.desc"))}</p>
 
       <label class="check-row">
         <input type="checkbox" id="wiz-enable-direct" ${state.wizardEnableDirect ? "checked" : ""} />
         <span>${escapeHtml(t("wizard.step3.enable_direct_ip"))}</span>
       </label>
 
-      <div class="field" style="max-width:240px">
+      <div class="field" style="max-width:200px">
         <label for="wiz-port">${escapeHtml(t("wizard.step3.port_label"))}</label>
         <input id="wiz-port" type="number" min="1" max="65535" value="${state.wizardPort}" />
       </div>
@@ -617,10 +707,10 @@ function renderWizard(env: EnvOverview): string {
         <span>${escapeHtml(t("wizard.step3.disable_broad_fw"))}</span>
       </label>
 
-      <div class="guide-box" style="display:flex;flex-direction:column;gap:10px">
-        <div>
+      <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <strong>${escapeHtml(t("wizard.step3.self_hosted_title"))}</strong>
-          <div style="margin-top:4px">${escapeHtml(serverInfoText)}</div>
+          <span class="mono" style="font-size:11.5px">${escapeHtml(serverInfoText)}</span>
         </div>
         <div class="radio-group">
           <label class="check-row">
@@ -661,11 +751,10 @@ function renderWizard(env: EnvOverview): string {
       </div>
     </div>
 
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("wizard.step4.title"))}</h2>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("wizard.step4.title"))}</h2>
       </div>
-      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("wizard.step4.desc"))}</div>
       <div class="checklist">
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_ts"))}</span>
@@ -688,7 +777,6 @@ function renderWizard(env: EnvOverview): string {
           <span class="badge ${env.power.warning ? "badge-warn" : "badge-ok"}">${escapeHtml(env.power.warning ?? t("wizard.step4.power_ok"))}</span>
         </div>
       </div>
-      <div class="guide-box">${escapeHtml(t("wizard.step4.power_tip"))}</div>
       <div class="toolbar">
         <button class="btn" data-action="open-power">${escapeHtml(t("wizard.step4.btn_power_settings"))}</button>
         <button class="btn btn-primary" data-nav="dashboard">${escapeHtml(t("wizard.step4.btn_finish"))}</button>
@@ -697,14 +785,71 @@ function renderWizard(env: EnvOverview): string {
   `;
 }
 
+function renderProxyRulePanel(clientId: string, diag: ClashBypassSnippets): string {
+  if (clientId === "clash_verge") {
+    const jsCode =
+      state.diagJsMode === "merge" ? diag.jsMergeSnippet : diag.jsOverrideSnippet;
+    return `
+      <div class="panel-head">
+        <strong>${escapeHtml(t("diag.clash_js_title"))}</strong>
+        <div class="toolbar">
+          <button class="btn btn-sm ${state.diagJsMode === "new" ? "btn-primary" : ""}" data-js-mode="new">${escapeHtml(t("diag.js_mode_new"))}</button>
+          <button class="btn btn-sm ${state.diagJsMode === "merge" ? "btn-primary" : ""}" data-js-mode="merge">${escapeHtml(t("diag.js_mode_merge"))}</button>
+          <button class="btn btn-sm btn-primary" data-copy-snippet="js">${escapeHtml(t("diag.btn_copy"))}</button>
+        </div>
+      </div>
+      <div class="guide-box">
+        <p>${escapeHtml(t("diag.clash_guide_1"))}</p>
+        <p>${escapeHtml(t("diag.clash_guide_2"))}</p>
+        <p>${escapeHtml(t("diag.clash_guide_3"))}</p>
+      </div>
+      <pre class="code-block">${escapeHtml(jsCode)}</pre>
+    `;
+  }
+  if (clientId === "v2rayn") {
+    return `
+      <div class="panel-head">
+        <strong>${escapeHtml(t("diag.v2rayn_title"))}</strong>
+        <button class="btn btn-sm btn-primary" data-copy-snippet="v2rayn">${escapeHtml(t("diag.btn_copy"))}</button>
+      </div>
+      <div class="guide-box">
+        <p>${escapeHtml(t("diag.v2rayn_guide_1"))}</p>
+        <p>${escapeHtml(t("diag.v2rayn_guide_2"))}</p>
+        <p>${escapeHtml(t("diag.v2rayn_guide_3"))}</p>
+      </div>
+      <pre class="code-block">${escapeHtml(diag.v2raynSnippet)}</pre>
+    `;
+  }
+  if (clientId === "singbox") {
+    return `
+      <div class="panel-head">
+        <strong>${escapeHtml(t("diag.singbox_title"))}</strong>
+        <button class="btn btn-sm btn-primary" data-copy-snippet="singbox">${escapeHtml(t("diag.btn_copy"))}</button>
+      </div>
+      <div class="guide-box">
+        <p>${escapeHtml(t("diag.singbox_guide_1"))}</p>
+        <p>${escapeHtml(t("diag.singbox_guide_2"))}</p>
+        <p>${escapeHtml(t("diag.singbox_guide_3"))}</p>
+      </div>
+      <pre class="code-block">${escapeHtml(diag.singboxSnippet)}</pre>
+    `;
+  }
+  return `
+    <div class="panel-head">
+      <strong>${escapeHtml(t("diag.clash_yaml_title"))}</strong>
+      <button class="btn btn-sm btn-primary" data-copy-snippet="yaml">${escapeHtml(t("diag.btn_copy"))}</button>
+    </div>
+    <div class="guide-box">
+      <p>${escapeHtml(t("diag.yaml_guide_1"))}</p>
+      <p>${escapeHtml(t("diag.yaml_guide_2"))}</p>
+      <p>${escapeHtml(t("diag.yaml_guide_3"))}</p>
+    </div>
+    <pre class="code-block">${escapeHtml(diag.yamlSnippet)}</pre>
+  `;
+}
+
 function renderDiagnostics(env: EnvOverview): string {
   const diag = state.diagnostics;
-  const proxies = diag?.detectedProxies ?? [];
-  const proxyBanner =
-    proxies.length > 0
-      ? `<div class="banner banner-warn"><span>${escapeHtml(t("diag.proxy_detected", { apps: proxies.join(", ") }))}</span></div>`
-      : `<div class="banner banner-info"><span>${escapeHtml(t("diag.proxy_none"))}</span></div>`;
-
   const onlinePeers = env.tailscale.peers.filter((p) => p.online);
   const peerRows =
     onlinePeers.length === 0
@@ -717,12 +862,12 @@ function renderDiagnostics(env: EnvOverview): string {
               const endpoint = ping?.endpoint ?? p.curAddr ?? (p.relay ? `DERP(${p.relay})` : "-");
               return `
                 <div class="check-item">
-                  <div>
+                  <div style="min-width:0">
                     <strong>${escapeHtml(p.hostname)}</strong>
                     <span class="mono" style="color:var(--text-muted);margin-left:8px">${escapeHtml(p.tailscaleIp)}</span>
                     <span class="mono" style="color:var(--text-muted);margin-left:8px">${escapeHtml(endpoint)}</span>
                   </div>
-                  <div class="toolbar" style="gap:8px">
+                  <div class="toolbar" style="gap:8px;flex-wrap:nowrap">
                     ${renderRouteBadge(p)}
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${state.pingingIps[p.tailscaleIp] ? "disabled" : ""}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
@@ -732,71 +877,78 @@ function renderDiagnostics(env: EnvOverview): string {
             .join("")}
          </div>`;
 
-  const jsCode =
-    state.diagJsMode === "merge"
-      ? diag?.jsMergeSnippet ?? ""
-      : diag?.jsOverrideSnippet ?? "";
+  const clients: DetectedProxyClient[] = diag?.detectedClients ?? [];
+  let proxyHeaderRight = "";
+  let proxyBody = "";
+
+  if (clients.length > 0) {
+    const activeId = state.selectedProxyId ?? clients[0].id;
+    proxyHeaderRight = `
+      <div class="proxy-bubbles">
+        ${clients
+          .map((c) => {
+            const isActive = c.id === activeId;
+            const statusText =
+              c.status === "running" ? t("diag.proxy_running") : t("diag.proxy_installed");
+            const namesTip = c.matchedNames.join(", ");
+            return `<button class="proxy-bubble ${c.status} ${isActive ? "active" : ""}" data-proxy-id="${escapeHtml(c.id)}" title="${escapeHtml(namesTip)}">
+              <span>${escapeHtml(c.label)}</span>
+              <span style="opacity:0.75;font-size:11px">${escapeHtml(statusText)}</span>
+            </button>`;
+          })
+          .join("")}
+      </div>
+    `;
+    if (diag) {
+      proxyBody = renderProxyRulePanel(activeId, diag);
+    }
+  } else {
+    proxyHeaderRight = `
+      <div class="toolbar">
+        <span class="badge badge-muted">${escapeHtml(t("diag.proxy_none"))}</span>
+        <button class="btn btn-sm" data-action="toggle-generic-rules">${escapeHtml(state.showGenericRules ? t("diag.hide_generic") : t("diag.show_generic"))}</button>
+      </div>
+    `;
+    if (state.showGenericRules && diag) {
+      const fallbackId = state.selectedProxyId ?? "clash_verge";
+      proxyBody = `
+        <div class="proxy-bubbles">
+          ${[
+            { id: "clash_verge", label: "Clash Verge / Mihomo" },
+            { id: "clash_yaml", label: "Clash YAML" },
+            { id: "v2rayn", label: "v2rayN" },
+            { id: "singbox", label: "sing-box" },
+          ]
+            .map(
+              (item) =>
+                `<button class="proxy-bubble ${fallbackId === item.id ? "active" : ""}" data-proxy-id="${item.id}">${item.label}</button>`
+            )
+            .join("")}
+        </div>
+        ${renderProxyRulePanel(fallbackId, diag)}
+      `;
+    }
+  }
 
   return `
     <div class="page-header">
-      <div>
-        <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
-        <p class="page-desc">${escapeHtml(t("diag.description"))}</p>
-      </div>
+      <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
       <button class="btn" data-action="refresh-diag" ${state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("diag.btn_refresh"))}</button>
     </div>
 
-    <div class="wizard-step">
-      <h2 class="wizard-step-title">${escapeHtml(t("diag.proxy_title"))}</h2>
-      ${proxyBanner}
-      <div class="guide-box">${escapeHtml(t("diag.clash_hint"))}</div>
-    </div>
-
-    <div class="wizard-step">
-      <h2 class="wizard-step-title">${escapeHtml(t("diag.peers_title"))}</h2>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("diag.peers_title"))}</h2>
+      </div>
       ${peerRows}
     </div>
 
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("diag.clash_js_title"))}</h2>
-        <button class="btn btn-sm btn-primary" data-copy-snippet="js">${escapeHtml(t("diag.btn_copy_js"))}</button>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("diag.proxy_title"))}</h2>
+        ${proxyHeaderRight}
       </div>
-      <div class="guide-box">
-        <strong>${escapeHtml(t("diag.clash_guide_title"))}</strong>
-        <p>${escapeHtml(t("diag.clash_guide_1"))}</p>
-        <p>${escapeHtml(t("diag.clash_guide_2"))}</p>
-        <p>${escapeHtml(t("diag.clash_guide_3"))}</p>
-      </div>
-      <div class="toolbar">
-        <button class="btn btn-sm ${state.diagJsMode === "new" ? "btn-primary" : ""}" data-js-mode="new">${escapeHtml(t("diag.js_mode_new"))}</button>
-        <button class="btn btn-sm ${state.diagJsMode === "merge" ? "btn-primary" : ""}" data-js-mode="merge">${escapeHtml(t("diag.js_mode_merge"))}</button>
-      </div>
-      <pre class="code-block">${escapeHtml(jsCode)}</pre>
-    </div>
-
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("diag.clash_yaml_title"))}</h2>
-        <button class="btn btn-sm btn-primary" data-copy-snippet="yaml">${escapeHtml(t("diag.btn_copy_yaml"))}</button>
-      </div>
-      <pre class="code-block">${escapeHtml(diag?.yamlSnippet ?? "")}</pre>
-    </div>
-
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("diag.v2rayn_title"))}</h2>
-        <button class="btn btn-sm btn-primary" data-copy-snippet="v2rayn">${escapeHtml(t("diag.btn_copy_v2rayn"))}</button>
-      </div>
-      <pre class="code-block">${escapeHtml(diag?.v2raynSnippet ?? "")}</pre>
-    </div>
-
-    <div class="wizard-step">
-      <div class="wizard-step-head">
-        <h2 class="wizard-step-title">${escapeHtml(t("diag.singbox_title"))}</h2>
-        <button class="btn btn-sm btn-primary" data-copy-snippet="singbox">${escapeHtml(t("diag.btn_copy_singbox"))}</button>
-      </div>
-      <pre class="code-block">${escapeHtml(diag?.singboxSnippet ?? "")}</pre>
+      ${proxyBody}
     </div>
   `;
 }
@@ -827,7 +979,7 @@ function renderUpdatesCard(): string {
         : "";
     updateBox = `
       <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
-        <div class="wizard-step-head">
+        <div class="panel-head">
           ${statusBadge}
           <span class="mono" style="font-size:11.5px">${escapeHtml(t("settings.updates.source", { source: up.source }))}</span>
         </div>
@@ -840,22 +992,22 @@ function renderUpdatesCard(): string {
   const customClass = state.config.mirrorPreset === "custom" ? "field" : "field hidden";
 
   return `
-    <div class="wizard-step">
-      <h2 class="wizard-step-title">${escapeHtml(t("settings.updates.title"))}</h2>
-      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("settings.updates.desc"))}</div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("settings.updates.title"))}</h2>
+        ${modePill}
+      </div>
 
       <div class="runtime-pill">
-        <div>
-          <span style="color:var(--text-muted);font-size:12px">${escapeHtml(t("settings.updates.runtime_mode"))}:</span>
-          <span class="mono" style="margin-left:8px">${escapeHtml(rt?.exeDir ?? "")}</span>
-        </div>
-        ${modePill}
+        <span style="color:var(--text-muted)">${escapeHtml(t("settings.updates.runtime_mode"))}</span>
+        <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(rt?.exeDir ?? "")}</span>
       </div>
 
       <div class="form-grid">
         <div class="field">
           <label for="set-mirror">${escapeHtml(t("settings.updates.mirror_label"))}</label>
           <select id="set-mirror">
+            <option value="auto" ${state.config.mirrorPreset === "auto" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_auto"))}</option>
             <option value="github_direct" ${state.config.mirrorPreset === "github_direct" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_direct"))}</option>
             <option value="ghfast" ${state.config.mirrorPreset === "ghfast" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_ghfast"))}</option>
             <option value="gh_proxy" ${state.config.mirrorPreset === "gh_proxy" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_ghproxy"))}</option>
@@ -900,17 +1052,18 @@ function renderSettings(): string {
 
   return `
     <div class="page-header">
-      <div>
-        <h1 class="page-title">${escapeHtml(t("settings.title"))}</h1>
-        <p class="page-desc">${escapeHtml(t("settings.description"))}</p>
-      </div>
+      <h1 class="page-title">${escapeHtml(t("settings.title"))}</h1>
     </div>
 
-    <div class="wizard-step">
+    <div class="panel-card">
       <div class="form-grid">
         <div class="field">
           <label for="set-lang">${escapeHtml(t("settings.language"))}</label>
-          <select id="set-lang">${localeOptions}</select>
+          <div class="input-with-actions">
+            <select id="set-lang">${localeOptions}</select>
+            <button class="icon-btn icon-btn-bordered" data-action="open-locales" title="${escapeHtml(t("settings.btn_open_locales"))}" aria-label="${escapeHtml(t("settings.btn_open_locales"))}">${ICONS.folder}</button>
+            <button class="icon-btn icon-btn-bordered" data-action="reload-locales" title="${escapeHtml(t("settings.btn_reload_locales"))}" aria-label="${escapeHtml(t("settings.btn_reload_locales"))}">${ICONS.reload}</button>
+          </div>
         </div>
         <div class="field">
           <label for="set-theme">${escapeHtml(t("settings.theme"))}</label>
@@ -938,12 +1091,6 @@ function renderSettings(): string {
         <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
       </div>
 
-      <div class="guide-box">${escapeHtml(t("settings.language_hint"))}</div>
-      <div class="toolbar">
-        <button class="btn" data-action="open-locales">${escapeHtml(t("settings.btn_open_locales"))}</button>
-        <button class="btn" data-action="reload-locales">${escapeHtml(t("settings.btn_reload_locales"))}</button>
-      </div>
-
       <label class="check-row">
         <input type="checkbox" id="set-autostart" ${state.autostart ? "checked" : ""} />
         <span>${escapeHtml(t("settings.autostart"))}</span>
@@ -954,17 +1101,25 @@ function renderSettings(): string {
         <span>${escapeHtml(t("settings.close_to_tray"))}</span>
       </label>
 
-      <div class="toolbar">
-        <button class="btn btn-primary" data-action="save-settings">${escapeHtml(t("settings.btn_save"))}</button>
-      </div>
+      <label class="check-row">
+        <input type="checkbox" id="set-auto-ping" ${state.config.autoPingOnOpen ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.auto_ping"))}</span>
+      </label>
+
+      <label class="check-row">
+        <input type="checkbox" id="set-show-tips" ${state.config.showStartupTips ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.show_tips"))}</span>
+      </label>
     </div>
 
     ${renderUpdatesCard()}
 
-    <div class="wizard-step">
-      <h2 class="wizard-step-title">${escapeHtml(t("settings.about.title"))}</h2>
-      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("settings.about.body"))}</div>
-      <div class="mono" style="font-size:12px;color:var(--text-muted)">RustDeskTailscale v${escapeHtml(state.runtime?.version ?? "0.2.0")} • MIT License</div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.3.0")} • MIT</span>
+      </div>
+      <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
   `;
 }
@@ -977,26 +1132,26 @@ function render(resetScroll = false) {
   const savedScroll = resetScroll ? 0 : prevMain ? prevMain.scrollTop : 0;
 
   const env = state.overview;
+  const tsOk = !!(env && env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running);
+  const rdOk = !!(env && env.rustdesk.installed && env.rustdesk.serviceRunning);
+
   const tsQuick = env
-    ? env.tailscale.loggedIn
+    ? tsOk
       ? `<span class="badge badge-ok">${escapeHtml(env.tailscale.localIp ?? "OK")}</span>`
-      : `<span class="badge badge-warn">${escapeHtml(t("status.offline"))}</span>`
+      : `<span class="badge badge-err">${escapeHtml(t("status.offline"))}</span>`
     : `<span class="badge badge-muted">...</span>`;
 
   const rdQuick = env
-    ? env.rustdesk.serviceRunning
+    ? rdOk
       ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
-      : `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`
+      : `<span class="badge badge-err">${escapeHtml(t("status.stopped"))}</span>`
     : `<span class="badge badge-muted">...</span>`;
 
   let bodyHtml = "";
   if (!env) {
     bodyHtml = `
       <div class="page-header">
-        <div>
-          <h1 class="page-title">${escapeHtml(t("app.title"))}</h1>
-          <p class="page-desc">${escapeHtml(t("app.subtitle"))}</p>
-        </div>
+        <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
       </div>
       <div class="cards-grid">
         <div class="card"><div class="card-label">${escapeHtml(t("status.tailscale"))}</div><div class="card-value">...</div></div>
@@ -1014,34 +1169,52 @@ function render(resetScroll = false) {
     bodyHtml = renderSettings();
   }
 
+  const activeLocCode = getActiveLocaleCode();
+  const activeLocale = state.locales.find((l) => l.code === activeLocCode);
+  const shortLang = activeLocale?.shortCode || (activeLocCode.startsWith("zh") ? "简" : "En");
+
   const quickLangOpts = state.locales
     .map(
       (l) =>
-        `<option value="${escapeHtml(l.code)}" ${getActiveLocaleCode() === l.code ? "selected" : ""}>${escapeHtml(l.nativeName)}</option>`
+        `<option value="${escapeHtml(l.code)}" ${activeLocCode === l.code ? "selected" : ""}>${escapeHtml(l.nativeName)}</option>`
     )
     .join("");
 
+  const collapsed = !!state.config.sidebarCollapsed;
+  const footerHtml = collapsed
+    ? `
+      <div class="compact-status-row">
+        <div class="ring-chip ${env ? (tsOk ? "ring-ok" : "ring-err") : ""}" title="Tailscale: ${escapeHtml(env?.tailscale.localIp ?? t("status.offline"))}">TS</div>
+        <div class="ring-chip ${env ? (rdOk ? "ring-ok" : "ring-err") : ""}" title="RustDesk: ${escapeHtml(rdOk ? t("status.running") : t("status.stopped"))}">RD</div>
+        <button class="lang-short-btn" data-action="cycle-lang" title="${escapeHtml(activeLocale?.nativeName ?? activeLocCode)}">${escapeHtml(shortLang)}</button>
+      </div>
+    `
+    : `
+      <div class="mini-stat ${env ? (tsOk ? "ring-ok" : "ring-err") : ""}"><span>${escapeHtml(t("status.tailscale"))}</span>${tsQuick}</div>
+      <div class="mini-stat ${env ? (rdOk ? "ring-ok" : "ring-err") : ""}"><span>${escapeHtml(t("status.rustdesk"))}</span>${rdQuick}</div>
+      <select id="quick-lang" aria-label="Language">${quickLangOpts}</select>
+    `;
+
   root.innerHTML = `
-    <div class="layout">
+    <div class="layout ${collapsed ? "collapsed" : ""}">
       <aside class="sidebar">
-        <div class="brand">
-          <div class="brand-mark">RT</div>
-          <div>
-            <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-            <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.2.0")}</div>
+        <div class="brand-row">
+          <div class="brand">
+            <div class="brand-mark">RT</div>
+            <div class="brand-text">
+              <div class="brand-name">${escapeHtml(t("app.title"))}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.3.0")}</div>
+            </div>
           </div>
+          <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
         </div>
         <nav class="nav">
-          <button class="nav-btn ${state.tab === "dashboard" ? "active" : ""}" data-nav="dashboard">${escapeHtml(t("nav.dashboard"))}</button>
-          <button class="nav-btn ${state.tab === "wizard" ? "active" : ""}" data-nav="wizard">${escapeHtml(t("nav.wizard"))}</button>
-          <button class="nav-btn ${state.tab === "diagnostics" ? "active" : ""}" data-nav="diagnostics">${escapeHtml(t("nav.diagnostics"))}</button>
-          <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" data-nav="settings">${escapeHtml(t("nav.settings"))}</button>
+          <button class="nav-btn ${state.tab === "dashboard" ? "active" : ""}" data-nav="dashboard" title="${escapeHtml(t("nav.dashboard"))}">${ICONS.dashboard}<span class="nav-label">${escapeHtml(t("nav.dashboard"))}</span></button>
+          <button class="nav-btn ${state.tab === "wizard" ? "active" : ""}" data-nav="wizard" title="${escapeHtml(t("nav.wizard"))}">${ICONS.wizard}<span class="nav-label">${escapeHtml(t("nav.wizard"))}</span></button>
+          <button class="nav-btn ${state.tab === "diagnostics" ? "active" : ""}" data-nav="diagnostics" title="${escapeHtml(t("nav.diagnostics"))}">${ICONS.network}<span class="nav-label">${escapeHtml(t("nav.diagnostics"))}</span></button>
+          <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" data-nav="settings" title="${escapeHtml(t("nav.settings"))}">${ICONS.settings}<span class="nav-label">${escapeHtml(t("nav.settings"))}</span></button>
         </nav>
-        <div class="sidebar-footer">
-          <div class="mini-stat"><span>${escapeHtml(t("status.tailscale"))}</span>${tsQuick}</div>
-          <div class="mini-stat"><span>${escapeHtml(t("status.rustdesk"))}</span>${rdQuick}</div>
-          <select id="quick-lang" aria-label="Language">${quickLangOpts}</select>
-        </div>
+        <div class="sidebar-footer">${footerHtml}</div>
       </aside>
       <main class="main">${bodyHtml}</main>
     </div>
@@ -1063,7 +1236,8 @@ function bindEvents() {
         const changed = state.tab !== target;
         state.tab = target;
         if (target === "diagnostics") {
-          await refreshDiagnostics();
+          const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+          syncDiagnosticsSelection(diag);
         }
         render(changed);
       }
@@ -1092,6 +1266,16 @@ function bindEvents() {
       if (!ip) return;
       await navigator.clipboard.writeText(ip);
       showToast(t("msg.copied", { ip }));
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-proxy-id]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.proxyId;
+      if (id) {
+        state.selectedProxyId = id;
+        render();
+      }
     });
   });
 
@@ -1163,8 +1347,7 @@ function bindEvents() {
         return;
       }
       const nextPorts = { ...state.config.peerPorts, [host]: port };
-      await saveConfig({ ...state.config, peerPorts: nextPorts });
-      showToast(t("msg.saved"));
+      await saveConfig({ ...state.config, peerPorts: nextPorts }, true);
     });
   });
 
@@ -1173,17 +1356,89 @@ function bindEvents() {
     state.selfHostedIdInput = selfIdInput.value;
   });
 
+  // Instant auto-save Settings bindings
+  const setLang = document.getElementById("set-lang") as HTMLSelectElement | null;
+  setLang?.addEventListener("change", async () => {
+    const lang = setLang.value;
+    await loadLocale(lang);
+    await saveConfig({ ...state.config, language: lang }, true);
+    render();
+  });
+
+  const setTheme = document.getElementById("set-theme") as HTMLSelectElement | null;
+  setTheme?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, theme: setTheme.value }, true);
+  });
+
+  const setPort = document.getElementById("set-port") as HTMLInputElement | null;
+  setPort?.addEventListener("change", async () => {
+    const port = Number(setPort.value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      showToast(t("msg.error_invalid_port"), true);
+      setPort.value = String(state.config.defaultPort);
+      return;
+    }
+    await saveConfig({ ...state.config, defaultPort: port }, true);
+  });
+
+  const setConnMode = document.getElementById("set-conn-mode") as HTMLSelectElement | null;
+  setConnMode?.addEventListener("change", async () => {
+    await saveConfig(
+      { ...state.config, connectionMode: setConnMode.value as ConnectionMode },
+      true
+    );
+  });
+
+  const setRdPath = document.getElementById("set-rd-path") as HTMLInputElement | null;
+  setRdPath?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, customRustdeskPath: setRdPath.value.trim() }, true);
+    await refreshAll(false);
+  });
+
+  const setAutostart = document.getElementById("set-autostart") as HTMLInputElement | null;
+  setAutostart?.addEventListener("change", async () => {
+    const enabled = setAutostart.checked;
+    await invoke("set_autostart_enabled", { enabled });
+    state.autostart = enabled;
+    showToast(t("msg.saved"));
+  });
+
+  const setCloseTray = document.getElementById("set-close-tray") as HTMLInputElement | null;
+  setCloseTray?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, closeToTray: setCloseTray.checked }, true);
+  });
+
+  const setAutoPing = document.getElementById("set-auto-ping") as HTMLInputElement | null;
+  setAutoPing?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, autoPingOnOpen: setAutoPing.checked }, true);
+  });
+
+  const setShowTips = document.getElementById("set-show-tips") as HTMLInputElement | null;
+  setShowTips?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, showStartupTips: setShowTips.checked }, true);
+  });
+
   const setMirror = document.getElementById("set-mirror") as HTMLSelectElement | null;
   setMirror?.addEventListener("change", async () => {
     const preset = setMirror.value;
     const customWrap = document.getElementById("set-custom-mirror-wrap");
     if (customWrap) customWrap.classList.toggle("hidden", preset !== "custom");
-    await saveConfig({ ...state.config, mirrorPreset: preset });
+    await saveConfig({ ...state.config, mirrorPreset: preset }, true);
   });
 
   const setCustomMirror = document.getElementById("set-custom-mirror") as HTMLInputElement | null;
   setCustomMirror?.addEventListener("change", async () => {
-    await saveConfig({ ...state.config, customMirrorPrefix: setCustomMirror.value.trim() });
+    await saveConfig({ ...state.config, customMirrorPrefix: setCustomMirror.value.trim() }, true);
+  });
+
+  const setAutoUpdate = document.getElementById("set-auto-update") as HTMLInputElement | null;
+  setAutoUpdate?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, autoCheckUpdates: setAutoUpdate.checked }, true);
+  });
+
+  const setPrerelease = document.getElementById("set-prerelease") as HTMLInputElement | null;
+  setPrerelease?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, includePrerelease: setPrerelease.checked }, true);
   });
 
   // Wizard input bindings
@@ -1223,6 +1478,26 @@ function bindEvents() {
       const action = el.dataset.action;
       if (!action) return;
 
+      if (action === "toggle-sidebar") {
+        await saveConfig({ ...state.config, sidebarCollapsed: !state.config.sidebarCollapsed });
+        render();
+        return;
+      }
+      if (action === "cycle-lang") {
+        if (state.locales.length === 0) return;
+        const activeCode = getActiveLocaleCode();
+        const curIdx = state.locales.findIndex((l) => l.code === activeCode);
+        const nextLoc = state.locales[(curIdx + 1) % state.locales.length];
+        await loadLocale(nextLoc.code);
+        await saveConfig({ ...state.config, language: nextLoc.code });
+        render();
+        return;
+      }
+      if (action === "toggle-generic-rules") {
+        state.showGenericRules = !state.showGenericRules;
+        render();
+        return;
+      }
       if (action === "refresh") {
         await refreshAll(false);
         return;
@@ -1399,78 +1674,40 @@ function bindEvents() {
           state.activeAction = null;
           render();
         }
-        return;
-      }
-      if (action === "save-settings") {
-        const lang = (document.getElementById("set-lang") as HTMLSelectElement).value;
-        const theme = (document.getElementById("set-theme") as HTMLSelectElement).value;
-        const port = Number((document.getElementById("set-port") as HTMLInputElement).value);
-        const connMode = (document.getElementById("set-conn-mode") as HTMLSelectElement)
-          .value as ConnectionMode;
-        const auto = (document.getElementById("set-autostart") as HTMLInputElement).checked;
-        const closeToTray = (document.getElementById("set-close-tray") as HTMLInputElement).checked;
-        const mirrorPreset = (document.getElementById("set-mirror") as HTMLSelectElement).value;
-        const customMirrorPrefix = (
-          document.getElementById("set-custom-mirror") as HTMLInputElement
-        ).value.trim();
-        const autoCheckUpdates = (
-          document.getElementById("set-auto-update") as HTMLInputElement
-        ).checked;
-        const includePrerelease = (
-          document.getElementById("set-prerelease") as HTMLInputElement
-        ).checked;
-        const customRustdeskPath = (
-          document.getElementById("set-rd-path") as HTMLInputElement
-        ).value.trim();
-
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          showToast(t("msg.error_invalid_port"), true);
-          return;
-        }
-
-        await loadLocale(lang);
-        await saveConfig({
-          ...state.config,
-          language: lang,
-          theme,
-          defaultPort: port,
-          connectionMode: connMode,
-          closeToTray,
-          mirrorPreset,
-          customMirrorPrefix,
-          autoCheckUpdates,
-          includePrerelease,
-          customRustdeskPath,
-        });
-        await invoke("set_autostart_enabled", { enabled: auto });
-        state.autostart = auto;
-        showToast(t("msg.saved"));
-        await refreshAll(false);
       }
     });
   });
 }
 
 async function bootstrap() {
+  installNativeDesktopGuards();
+
   void listen<DownloadProgressEvent>("download-progress", (event) => {
     renderDownloadProgress(event.payload);
   });
 
-  // Phase 1: Instant local initialization (< 15ms) -> paint themed shell & reveal window with 0 white flash
-  const [cfg, locales, runtime] = await Promise.all([
+  void listen<boolean>("autostart-changed", (event) => {
+    state.autostart = event.payload;
+    const el = document.getElementById("set-autostart") as HTMLInputElement | null;
+    if (el) el.checked = event.payload;
+  });
+
+  const [cfg, locales, runtime, autostart] = await Promise.all([
     invoke<AppConfig>("get_app_config"),
     loadLocalesList(),
     invoke<RuntimeInfo>("get_runtime_info"),
+    invoke<boolean>("get_autostart_enabled"),
   ]);
   state.config = cfg;
   state.locales = locales;
   state.runtime = runtime;
+  state.autostart = autostart;
   applyTheme(cfg.theme);
   await loadLocale(cfg.language);
   render(true);
   await invoke("reveal_main_window");
+  showStartupTip();
 
-  // Phase 2: Fast parallel fetch (Tailscale peers + RustDesk status)
   try {
     const fast = await invoke<EnvOverview>("get_fast_overview");
     state.overview = fast;
@@ -1479,18 +1716,20 @@ async function bootstrap() {
       state.tab = "wizard";
     }
     render();
+    if (cfg.autoPingOnOpen && fast.tailscale.loggedIn) {
+      void autoPingOnlinePeers(fast.tailscale.peers);
+    }
   } catch (err) {
     showToast(String(err), true);
   }
 
-  // Phase 3: Background health checks (Firewall + Power + Proxy detection)
   try {
     const port = state.overview?.rustdesk.directAccessPort ?? cfg.defaultPort;
     const [health, diag] = await Promise.all([
       invoke<SystemHealthResult>("get_system_health", { port }),
       invoke<ClashBypassSnippets>("get_network_diagnostics"),
     ]);
-    state.diagnostics = diag;
+    syncDiagnosticsSelection(diag);
     if (state.overview) {
       state.overview.firewall = health.firewall;
       state.overview.power = health.power;

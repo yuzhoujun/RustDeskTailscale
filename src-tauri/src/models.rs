@@ -50,7 +50,11 @@ fn default_theme() -> String {
 }
 
 fn default_mirror_preset() -> String {
-    "github_direct".to_string()
+    "auto".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +82,12 @@ pub struct AppConfig {
     pub include_prerelease: bool,
     #[serde(default)]
     pub custom_rustdesk_path: String,
+    #[serde(default = "default_true")]
+    pub auto_ping_on_open: bool,
+    #[serde(default = "default_true")]
+    pub show_startup_tips: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for AppConfig {
@@ -94,6 +104,9 @@ impl Default for AppConfig {
             auto_check_updates: false,
             include_prerelease: false,
             custom_rustdesk_path: String::new(),
+            auto_ping_on_open: true,
+            show_startup_tips: true,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -126,8 +139,18 @@ pub struct PingResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DetectedProxyClient {
+    pub id: String,
+    pub label: String,
+    pub matched_names: Vec<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClashBypassSnippets {
     pub detected_proxies: Vec<String>,
+    pub detected_clients: Vec<DetectedProxyClient>,
     pub yaml_snippet: String,
     pub js_override_snippet: String,
     pub js_merge_snippet: String,
@@ -304,6 +327,7 @@ pub struct LocaleMeta {
     pub code: String,
     pub name: String,
     pub native_name: String,
+    pub short_code: String,
     pub version: String,
     pub author: String,
 }
@@ -314,6 +338,7 @@ pub struct LocaleSummary {
     pub code: String,
     pub name: String,
     pub native_name: String,
+    pub short_code: String,
     pub version: String,
     pub source: String,
 }

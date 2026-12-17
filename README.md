@@ -19,21 +19,22 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
   - **Strict Tailscale-Only Firewall Hardening**: Creates Windows Defender Firewall rules allowing inbound traffic on the chosen port **only from `100.64.0.0/10` and `fd7a:115c:a1e0::/48`**, with an option to disable overly broad `Any`-IP RustDesk inbound rules.
   - **Self-Hosted Public Node Compatibility**: Automatically detects existing `custom-rendezvous-server`, `relay-server`, `api-server`, and `key` settings, preserving them untouched by default (or letting you update/reset them and quick-connect by ID).
   - **Anti-Sleep Health Check**: Inspects Windows AC sleep/hibernate timeouts so unattended machines don't silently drop Tailscale connections.
-- **Dashboard & Low-Memory System Tray**
-  - Lists tailnet devices with online status, Tailscale IP, MagicDNS, and per-device editable ports.
+- **Dashboard & Native Desktop Experience**
+  - Collapsible sidebar (`212px` / `64px`) with `TS`/`RD` health ring badges, compact language switcher (`简`/`En`), native interaction guards, and hover-pausing startup tips.
+  - Lists tailnet devices with online status, stacked IPv4/IPv6 click-to-copy, editable per-device ports, MagicDNS, and automatic peer latency probing on launch.
   - Double-click any online peer to launch `RustDesk --connect <ip>:<port>`.
-  - Single-instance enforcement, `--tray` silent autostart, and close-to-tray mode.
-- **P2P / DERP Diagnostics & Clash TUN Bypass**
-  - Displays live peer route status (`P2P Direct` vs `DERP Relay`) and provides one-click `tailscale ping` latency & endpoint testing.
-  - Detects active Clash/Mihomo/sing-box/v2rayN processes and generates copyable YAML rules & Clash Verge JS Global Override scripts so `tailscaled.exe` UDP hole-punching and `100.64.0.0/10` bypass TUN.
-- **Mirror Acceleration & Dual-Mode Self-Updater**
+  - Single-instance enforcement, localized system tray menu with real-time `--tray` autostart sync, and close-to-tray mode.
+- **Network Optimization (P2P / DERP Diagnostics & Proxy TUN Bypass)**
+  - Live `tailscale ping` latency and IPv4/IPv6 route probing (`P2P Direct` vs `DERP Relay`) at the top of the panel.
+  - Scans running processes and Windows installed apps for Clash Verge / Mihomo / sing-box / v2rayN, rendering clickable client status bubbles (`running` > `installed`) with tailored YAML/JSON/JS bypass rules and 3-step setup guides.
+- **Auto-Best Mirror & Dual-Mode Self-Updater**
   - Supports **Installed** (NSIS in-place upgrade) and **Portable** (`.portable` / `data/` self-contained + zip self-replace) runtime modes.
-  - Offline-first update checks via GitHub Releases API + `releases.atom` fallback + `SHA256SUMS.txt` verification, with selectable mirrors (`GitHub Direct`, `ghfast.top`, `gh-proxy.org`, or custom prefix) also applied to official RustDesk downloads (Authenticode-verified).
+  - Defaults to `"Auto (Fastest)"` parallel mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, and custom prefix (also applied to official RustDesk `.exe`/`.deb` downloads with SHA256/Authenticode verification).
 - **Open JSON Language Packs**
-  - Built-in `en-US` and `zh-CN` packs plus zero-recompile external `locales/*.json` loading. See [locales/README.md](locales/README.md).
+  - Built-in `en-US` and `zh-CN` packs (with `_meta.shortCode` support) plus zero-recompile external `locales/*.json` loading with auto-generated `locales/README.md`.
 - **Cross-Platform Architecture**
-  - **Windows (x64)**: Full v0.1.0 feature parity (verified).
-  - **Ubuntu / Linux & macOS**: Platform adapters (`src-tauri/src/platform/linux.rs`, `macos.rs`) included for peer discovery, TOML patching, and direct launch; full native packaging/testing planned in upcoming releases.
+  - **Windows (x64)**: Full feature parity (verified).
+  - **Ubuntu / Linux & macOS**: Real Ubuntu/Linux one-click Tailscale/RustDesk `.deb` installation + `ufw` deployment (`platform/linux.rs`) and macOS adapter (`platform/macos.rs`), with native release bundles built via GitHub Actions.
 
 ---
 

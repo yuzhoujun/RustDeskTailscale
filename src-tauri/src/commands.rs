@@ -2,7 +2,7 @@ use crate::config;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
-    LocaleSummary, PingResult, PowerHealthStatus, RuntimeInfo, RustDeskDeployOptions,
+    LocaleSummary, PeerInfo, PingResult, PowerHealthStatus, RuntimeInfo, RustDeskDeployOptions,
     SystemHealthResult, TailscaleStatus, UpdateCheckResult,
 };
 use crate::network;
@@ -11,6 +11,7 @@ use crate::tailscale;
 use crate::tray_helper;
 use crate::updater;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
@@ -19,6 +20,8 @@ pub struct AppState {
     pub exiting: AtomicBool,
     pub start_in_tray: AtomicBool,
     pub revealed: AtomicBool,
+    pub ui_locale_hint: Mutex<Option<String>>,
+    pub cached_peers: Mutex<Vec<PeerInfo>>,
 }
 
 #[tauri::command]
@@ -212,8 +215,18 @@ pub fn get_app_config() -> AppConfig {
 }
 
 #[tauri::command]
-pub fn save_app_config(cfg: AppConfig) -> Result<ActionResult, String> {
+pub fn save_app_config(
+    app: AppHandle,
+    state: State<AppState>,
+    cfg: AppConfig,
+) -> Result<ActionResult, String> {
     config::save_config(&cfg)?;
+    let peers = state
+        .cached_peers
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let _ = tray_helper::refresh_tray_menu(&app, &peers);
     Ok(ActionResult::ok("Configuration saved.", None))
 }
 
@@ -223,13 +236,23 @@ pub fn list_locales() -> Vec<LocaleSummary> {
 }
 
 #[tauri::command]
-pub fn get_locale_pack(code: String, hint: Option<String>) -> LocalePack {
+pub fn get_locale_pack(
+    state: State<AppState>,
+    code: String,
+    hint: Option<String>,
+) -> LocalePack {
+    if let Some(ref h) = hint {
+        if let Ok(mut guard) = state.ui_locale_hint.lock() {
+            *guard = Some(h.clone());
+        }
+    }
     i18n::get_locale_pack(&code, hint.as_deref())
 }
 
 #[tauri::command]
 pub fn open_locales_dir() -> ActionResult {
     let dir = i18n::user_locales_dir();
+    i18n::ensure_external_locales_readme(&dir);
     platform::open_folder(&dir)
 }
 
@@ -318,7 +341,11 @@ pub fn get_autostart_enabled(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<ActionResult, String> {
+pub fn set_autostart_enabled(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<ActionResult, String> {
     let mgr = app.autolaunch();
     let res = if enabled {
         mgr.enable()
@@ -326,6 +353,12 @@ pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<ActionResu
         mgr.disable()
     };
     res.map_err(|e| format!("Failed to update autostart: {}", e))?;
+    let peers = state
+        .cached_peers
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let _ = tray_helper::refresh_tray_menu(&app, &peers);
     Ok(ActionResult::ok(
         if enabled {
             "Autostart enabled."
