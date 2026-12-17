@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+### Added
+- **6-Layer Windows RustDesk Detection & Custom Path**: Extended `find_rustdesk_binary()` to probe custom user-specified paths, standard install folders, `sc qc RustDesk` service paths, Windows Uninstall registry (`InstallLocation` / `DisplayIcon`), running processes, and `PATH`; added a `Custom RustDesk.exe Path` input in Settings.
+- **Live Download Progress Bar & Button Spinners**: Emits real-time `download-progress` events (downloaded MB, total MB, percentage, MB/s speed, and verification/install stages) rendered in a non-intrusive floating progress dock, plus inline loading spinners on Refresh, Recheck, Ping, Install, Deploy, and Update buttons.
+
+### Changed
+- **Direct Official Installer Downloads by Default**: `Install Official RustDesk` and `Install Official Tailscale` now download official installers directly with live progress and Authenticode signature verification across all download source presets (including `GitHub Official Direct`), falling back to `winget` only if direct download fails instead of opening a browser page.
+
+### Fixed
+- Fixed GitHub Releases API update checks to skip releases whose assets are still uploading, and added clear 404 guidance when assets or mirrors have not synced yet.
+- Fixed long URLs overflowing toast notifications by enabling proper word wrapping (`overflow-wrap: anywhere`).
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
@@ -53,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.1.0

@@ -76,6 +76,8 @@ pub struct AppConfig {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub include_prerelease: bool,
+    #[serde(default)]
+    pub custom_rustdesk_path: String,
 }
 
 impl Default for AppConfig {
@@ -91,6 +93,7 @@ impl Default for AppConfig {
             custom_mirror_prefix: String::new(),
             auto_check_updates: false,
             include_prerelease: false,
+            custom_rustdesk_path: String::new(),
         }
     }
 }
@@ -146,6 +149,19 @@ pub struct UpdateCheckResult {
     pub release_notes: String,
     pub release_page_url: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgressEvent {
+    pub task_id: String,
+    pub filename: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<f64>,
+    pub speed_bps: f64,
+    pub stage: String,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

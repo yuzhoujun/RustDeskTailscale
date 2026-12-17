@@ -22,6 +22,7 @@ export interface AppConfig {
   customMirrorPrefix: string;
   autoCheckUpdates: boolean;
   includePrerelease: boolean;
+  customRustdeskPath: string;
 }
 
 export interface PeerInfo {
@@ -67,6 +68,17 @@ export interface UpdateCheckResult {
   releaseNotes: string;
   releasePageUrl: string;
   error: string | null;
+}
+
+export interface DownloadProgressEvent {
+  taskId: string;
+  filename: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  speedBps: number;
+  stage: string;
+  message: string | null;
 }
 
 export interface TailscaleStatus {

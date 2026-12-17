@@ -272,6 +272,10 @@ html, body {
 
 .btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text);
@@ -281,6 +285,22 @@ html, body {
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s ease;
+}
+
+.spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: rdts-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes rdts-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .btn:hover:not(:disabled) {
@@ -488,7 +508,7 @@ tbody tr:last-child td {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  max-width: 440px;
+  max-width: 460px;
   background: var(--bg-elev);
   color: var(--text);
   border: 1px solid var(--border);
@@ -497,11 +517,79 @@ tbody tr:last-child td {
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   font-size: 13px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   z-index: 999;
 }
 
 .toast.err {
   border-left-color: var(--err);
+}
+
+.progress-dock {
+  position: fixed;
+  right: 20px;
+  bottom: 84px;
+  width: 360px;
+  max-width: calc(100vw - 40px);
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 998;
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.progress-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  transition: width 0.15s ease;
+}
+
+.progress-bar-indeterminate {
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  animation: rdts-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes rdts-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
 
 .code-block {

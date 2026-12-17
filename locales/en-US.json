@@ -3,7 +3,7 @@
     "code": "en-US",
     "name": "English",
     "nativeName": "English",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -139,6 +139,8 @@
   "settings.theme.dark": "Dark",
   "settings.theme.light": "Light",
   "settings.default_port": "Default Direct IP Port",
+  "settings.custom_rustdesk_path": "Custom RustDesk.exe Path (optional)",
+  "settings.custom_rustdesk_placeholder": "Auto-detected (leave blank unless using portable/custom path)",
   "settings.autostart": "Start with Windows (minimized to system tray)",
   "settings.close_to_tray": "Close window to system tray instead of exiting",
   "settings.connection_mode": "Default Connection Preference",
@@ -181,6 +183,12 @@
   "msg.update_checking": "Checking for updates...",
   "msg.update_downloading": "Downloading and verifying update package...",
   "msg.update_found_toast": "Update available: v{version} (open Settings to upgrade).",
+  "progress.resolving": "Resolving download URL...",
+  "progress.downloading": "Downloading...",
+  "progress.verifying": "Verifying digital signature / SHA-256...",
+  "progress.installing": "Running silent installer...",
+  "progress.done": "Completed",
+  "progress.error": "Failed",
   "msg.error_invalid_port": "Port must be between 1 and 65535.",
   "msg.error_empty_id": "Please enter a valid RustDesk ID."
 }

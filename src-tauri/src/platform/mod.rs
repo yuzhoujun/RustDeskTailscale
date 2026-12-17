@@ -2,6 +2,7 @@ use crate::models::{
     ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
     RustDeskStatus,
 };
+use tauri::AppHandle;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -43,8 +44,8 @@ pub fn get_power_health() -> PowerHealthStatus {
     imp::get_power_health()
 }
 
-pub fn install_tailscale() -> ActionResult {
-    imp::install_tailscale()
+pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
+    imp::install_tailscale(app)
 }
 
 pub fn start_tailscale_login() -> ActionResult {
@@ -55,8 +56,8 @@ pub fn set_tailscale_unattended(enabled: bool) -> ActionResult {
     imp::set_tailscale_unattended(enabled)
 }
 
-pub fn install_rustdesk(cfg: &AppConfig) -> ActionResult {
-    imp::install_rustdesk(cfg)
+pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResult {
+    imp::install_rustdesk(app, cfg)
 }
 
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {

@@ -1,11 +1,13 @@
 import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import type {
   ActionResult,
   AppConfig,
   ClashBypassSnippets,
   ConnectionMode,
+  DownloadProgressEvent,
   EnvOverview,
   LocaleSummary,
   PeerInfo,
@@ -32,6 +34,9 @@ interface UiState {
   locales: LocaleSummary[];
   autostart: boolean;
   busy: boolean;
+  refreshing: boolean;
+  activeAction: string | null;
+  pingingIps: Record<string, boolean>;
   selfHostedIdInput: string;
   wizardPort: number;
   wizardEnableDirect: boolean;
@@ -65,10 +70,14 @@ const state: UiState = {
     customMirrorPrefix: "",
     autoCheckUpdates: false,
     includePrerelease: false,
+    customRustdeskPath: "",
   },
   locales: [],
   autostart: false,
   busy: false,
+  refreshing: false,
+  activeAction: null,
+  pingingIps: {},
   selfHostedIdInput: "",
   wizardPort: 21118,
   wizardEnableDirect: true,
@@ -83,7 +92,66 @@ const state: UiState = {
 };
 
 let toastTimer: number | undefined;
+let progressHideTimer: number | undefined;
 let loginPollTimer: number | undefined;
+
+function btnContent(spinning: boolean, label: string): string {
+  return spinning ? `<span class="spinner"></span><span>${escapeHtml(label)}</span>` : escapeHtml(label);
+}
+
+function formatBytesMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderDownloadProgress(ev: DownloadProgressEvent) {
+  const root = document.getElementById("progress-root");
+  if (!root) return;
+  window.clearTimeout(progressHideTimer);
+
+  const stageKey = `progress.${ev.stage}`;
+  const stageText = t(stageKey);
+  const pct = ev.percent !== null ? Math.max(0, Math.min(100, ev.percent)) : null;
+  const pctText = pct !== null ? `${pct.toFixed(0)}%` : "";
+
+  let sizeText = "";
+  if (ev.stage === "downloading") {
+    const dl = formatBytesMb(ev.downloadedBytes);
+    const total = ev.totalBytes ? ` / ${formatBytesMb(ev.totalBytes)}` : "";
+    const spd = ev.speedBps > 0 ? ` • ${(ev.speedBps / (1024 * 1024)).toFixed(2)} MB/s` : "";
+    sizeText = `${dl}${total}${spd}`;
+  } else if (ev.message) {
+    sizeText = ev.message;
+  }
+
+  const barHtml =
+    pct !== null
+      ? `<div class="progress-bar-track"><div class="progress-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>`
+      : `<div class="progress-bar-track"><div class="progress-bar-indeterminate"></div></div>`;
+
+  root.innerHTML = `
+    <div class="progress-dock">
+      <div class="progress-head">
+        <span style="display:inline-flex;align-items:center;gap:6px">
+          ${ev.stage !== "done" && ev.stage !== "error" ? `<span class="spinner"></span>` : ""}
+          <span>${escapeHtml(ev.filename)}</span>
+        </span>
+        <span class="mono">${escapeHtml(pctText || stageText)}</span>
+      </div>
+      ${barHtml}
+      <div class="progress-meta">
+        <span>${escapeHtml(stageText)}</span>
+        <span class="mono">${escapeHtml(sizeText)}</span>
+      </div>
+    </div>
+  `;
+
+  if (ev.stage === "done" || ev.stage === "error") {
+    progressHideTimer = window.setTimeout(() => {
+      const el = document.getElementById("progress-root");
+      if (el) el.innerHTML = "";
+    }, 3000);
+  }
+}
 
 function showToast(text: string, isError = false) {
   const toastRoot = document.getElementById("toast-root");
@@ -133,14 +201,21 @@ function syncWizardDefaults(env: EnvOverview) {
 }
 
 async function refreshDiagnostics() {
+  state.refreshing = true;
+  render();
   try {
     state.diagnostics = await invoke<ClashBypassSnippets>("get_network_diagnostics");
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    state.refreshing = false;
+    render();
   }
 }
 
 async function refreshAll(showWizardIfIncomplete = false) {
+  state.refreshing = true;
+  render();
   try {
     const [overview, cfg, autostart, runtime] = await Promise.all([
       invoke<EnvOverview>("get_env_overview"),
@@ -162,12 +237,14 @@ async function refreshAll(showWizardIfIncomplete = false) {
       loginPollTimer = undefined;
     }
     if (state.tab === "diagnostics" || !state.diagnostics) {
-      await refreshDiagnostics();
+      state.diagnostics = await invoke<ClashBypassSnippets>("get_network_diagnostics");
     }
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    state.refreshing = false;
+    render();
   }
-  render();
 }
 
 async function saveConfig(next: AppConfig) {
@@ -194,6 +271,8 @@ async function runPingPeer(peer: PeerInfo) {
     showToast(t("msg.peer_offline", { device: peer.hostname }), true);
     return;
   }
+  state.pingingIps[peer.tailscaleIp] = true;
+  render();
   showToast(t("msg.ping_running", { ip: peer.tailscaleIp }));
   try {
     const res = await invoke<PingResult>("ping_peer", { ip: peer.tailscaleIp });
@@ -218,14 +297,17 @@ async function runPingPeer(peer: PeerInfo) {
       }),
       !res.reachable
     );
-    render();
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    delete state.pingingIps[peer.tailscaleIp];
+    render();
   }
 }
 
 async function runUpdateCheck(silentIfUpToDate = false) {
   state.checkingUpdate = true;
+  render();
   if (!silentIfUpToDate) {
     showToast(t("msg.update_checking"));
   }
@@ -385,7 +467,7 @@ function renderDashboard(env: EnvOverview): string {
                 <td>
                   <div class="toolbar" style="gap:6px">
                     <button class="btn btn-primary btn-sm" data-connect-idx="${idx}" ${p.online ? "" : "disabled"}>${escapeHtml(t("dashboard.btn.connect"))}</button>
-                    <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online ? "" : "disabled"}>${escapeHtml(t("dashboard.btn.ping"))}</button>
+                    <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                     <button class="btn btn-sm" data-copy-ip="${escapeHtml(p.tailscaleIp)}">${escapeHtml(t("dashboard.btn.copy_ip"))}</button>
                   </div>
                 </td>
@@ -401,8 +483,8 @@ function renderDashboard(env: EnvOverview): string {
         <p class="page-desc">${escapeHtml(t("dashboard.description"))}</p>
       </div>
       <div class="toolbar">
-        <button class="btn" data-action="refresh" ${state.busy ? "disabled" : ""}>${escapeHtml(t("dashboard.btn.refresh"))}</button>
-        <button class="btn" data-action="restart-rustdesk" ${state.busy ? "disabled" : ""}>${escapeHtml(t("dashboard.btn.restart_service"))}</button>
+        <button class="btn" data-action="refresh" ${state.busy || state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("dashboard.btn.refresh"))}</button>
+        <button class="btn" data-action="restart-rustdesk" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "restart-rustdesk", t("dashboard.btn.restart_service"))}</button>
         <button class="btn btn-primary" data-nav="wizard">${escapeHtml(t("dashboard.btn.wizard"))}</button>
       </div>
     </div>
@@ -454,7 +536,7 @@ function renderWizard(env: EnvOverview): string {
         <h1 class="page-title">${escapeHtml(t("wizard.title"))}</h1>
         <p class="page-desc">${escapeHtml(t("wizard.description"))}</p>
       </div>
-      <button class="btn" data-action="refresh" ${state.busy ? "disabled" : ""}>${escapeHtml(t("wizard.step4.btn_recheck"))}</button>
+      <button class="btn" data-action="refresh" ${state.busy || state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("wizard.step4.btn_recheck"))}</button>
     </div>
 
     <div class="wizard-step">
@@ -476,9 +558,9 @@ function renderWizard(env: EnvOverview): string {
         <p>${escapeHtml(t("wizard.step1.guide_3"))}</p>
       </div>
       <div class="toolbar">
-        <button class="btn ${env.tailscale.installed ? "" : "btn-primary"}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_install"))}</button>
+        <button class="btn ${env.tailscale.installed ? "" : "btn-primary"}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "install-ts", t("wizard.step1.btn_install"))}</button>
         <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
-        <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_unattended"))}</button>
+        <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
         <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
         <button class="btn" data-open-url="https://tailscale.com/kb/1017/install">${escapeHtml(t("wizard.step1.btn_signup"))}</button>
       </div>
@@ -498,8 +580,8 @@ function renderWizard(env: EnvOverview): string {
       <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("wizard.step2.desc"))}</div>
       <div class="guide-box">${escapeHtml(t("wizard.step2.mirror_hint", { mirror: mirrorDisplayName(state.config.mirrorPreset) }))}</div>
       <div class="toolbar">
-        <button class="btn ${env.rustdesk.installed ? "" : "btn-primary"}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_install"))}</button>
-        <button class="btn" data-action="restart-rustdesk" ${state.busy || !env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_restart"))}</button>
+        <button class="btn ${env.rustdesk.installed ? "" : "btn-primary"}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "install-rd", t("wizard.step2.btn_install"))}</button>
+        <button class="btn" data-action="restart-rustdesk" ${state.busy || !env.rustdesk.installed ? "disabled" : ""}>${btnContent(state.activeAction === "restart-rustdesk", t("wizard.step2.btn_restart"))}</button>
         <button class="btn" data-action="open-rd" ${!env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_open_rustdesk"))}</button>
       </div>
     </div>
@@ -575,7 +657,7 @@ function renderWizard(env: EnvOverview): string {
       </div>
 
       <div class="toolbar">
-        <button class="btn btn-primary" data-action="deploy-rd" ${state.busy ? "disabled" : ""}>${escapeHtml(t("wizard.step3.btn_apply"))}</button>
+        <button class="btn btn-primary" data-action="deploy-rd" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "deploy-rd", t("wizard.step3.btn_apply"))}</button>
       </div>
     </div>
 
@@ -642,7 +724,7 @@ function renderDiagnostics(env: EnvOverview): string {
                   </div>
                   <div class="toolbar" style="gap:8px">
                     ${renderRouteBadge(p)}
-                    <button class="btn btn-sm" data-ping-idx="${idx}">${escapeHtml(t("dashboard.btn.ping"))}</button>
+                    <button class="btn btn-sm" data-ping-idx="${idx}" ${state.pingingIps[p.tailscaleIp] ? "disabled" : ""}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
                 </div>
               `;
@@ -661,7 +743,7 @@ function renderDiagnostics(env: EnvOverview): string {
         <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
         <p class="page-desc">${escapeHtml(t("diag.description"))}</p>
       </div>
-      <button class="btn" data-action="refresh-diag">${escapeHtml(t("diag.btn_refresh"))}</button>
+      <button class="btn" data-action="refresh-diag" ${state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("diag.btn_refresh"))}</button>
     </div>
 
     <div class="wizard-step">
@@ -736,7 +818,8 @@ function renderUpdatesCard(): string {
       : `<span class="badge badge-ok">${escapeHtml(t("settings.updates.up_to_date", { version: up.latestVersion }))}</span>`;
     const actionBtn =
       up.assetUrl && up.assetName
-        ? `<button class="btn btn-primary" data-action="apply-update" ${state.busy ? "disabled" : ""}>${escapeHtml(
+        ? `<button class="btn btn-primary" data-action="apply-update" ${state.busy ? "disabled" : ""}>${btnContent(
+            state.activeAction === "apply-update",
             up.hasUpdate
               ? t("settings.updates.btn_upgrade", { version: up.latestVersion })
               : t("settings.updates.btn_reinstall", { version: up.latestVersion })
@@ -796,7 +879,7 @@ function renderUpdatesCard(): string {
       </label>
 
       <div class="toolbar">
-        <button class="btn btn-primary" data-action="check-update" ${state.checkingUpdate ? "disabled" : ""}>${escapeHtml(t("settings.updates.btn_check"))}</button>
+        <button class="btn btn-primary" data-action="check-update" ${state.checkingUpdate ? "disabled" : ""}>${btnContent(state.checkingUpdate, t("settings.updates.btn_check"))}</button>
         <button class="btn" data-open-url="https://github.com/yuzhoujun/RustDeskTailscale/releases">${escapeHtml(t("settings.updates.btn_releases"))}</button>
       </div>
 
@@ -848,6 +931,11 @@ function renderSettings(): string {
             <option value="selfHostedPublic" ${state.config.connectionMode === "selfHostedPublic" ? "selected" : ""}>${escapeHtml(t("settings.mode.self_hosted"))}</option>
           </select>
         </div>
+      </div>
+
+      <div class="field">
+        <label for="set-rd-path">${escapeHtml(t("settings.custom_rustdesk_path"))}</label>
+        <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
       </div>
 
       <div class="guide-box">${escapeHtml(t("settings.language_hint"))}</div>
@@ -1171,6 +1259,8 @@ function bindEvents() {
         const up = state.updateResult;
         if (!up?.assetUrl || !up?.assetName) return;
         state.busy = true;
+        state.activeAction = "apply-update";
+        render();
         showToast(t("msg.update_downloading"));
         try {
           const res = await invoke<ActionResult>("download_and_apply_update", {
@@ -1183,6 +1273,7 @@ function bindEvents() {
           }
         } finally {
           state.busy = false;
+          state.activeAction = null;
           render();
         }
         return;
@@ -1199,12 +1290,15 @@ function bindEvents() {
       }
       if (action === "install-ts") {
         state.busy = true;
+        state.activeAction = "install-ts";
+        render();
         showToast(t("msg.install_running"));
         try {
           const res = await invoke<ActionResult>("install_tailscale");
           await handleActionResult(res);
         } finally {
           state.busy = false;
+          state.activeAction = null;
           render();
         }
         return;
@@ -1218,36 +1312,43 @@ function bindEvents() {
       }
       if (action === "unattended-ts") {
         state.busy = true;
+        state.activeAction = "unattended-ts";
         render();
         try {
           const res = await invoke<ActionResult>("set_tailscale_unattended", { enabled: true });
           await handleActionResult(res);
         } finally {
           state.busy = false;
+          state.activeAction = null;
           render();
         }
         return;
       }
       if (action === "install-rd") {
         state.busy = true;
+        state.activeAction = "install-rd";
+        render();
         showToast(t("msg.install_running"));
         try {
           const res = await invoke<ActionResult>("install_rustdesk");
           await handleActionResult(res);
         } finally {
           state.busy = false;
+          state.activeAction = null;
           render();
         }
         return;
       }
       if (action === "restart-rustdesk") {
         state.busy = true;
+        state.activeAction = "restart-rustdesk";
         render();
         try {
           const res = await invoke<ActionResult>("restart_rustdesk_service");
           await handleActionResult(res);
         } finally {
           state.busy = false;
+          state.activeAction = null;
           render();
         }
         return;
@@ -1284,6 +1385,8 @@ function bindEvents() {
         };
 
         state.busy = true;
+        state.activeAction = "deploy-rd";
+        render();
         showToast(t("msg.deploy_running"));
         try {
           const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
@@ -1293,6 +1396,7 @@ function bindEvents() {
           await handleActionResult(res);
         } finally {
           state.busy = false;
+          state.activeAction = null;
           render();
         }
         return;
@@ -1315,6 +1419,9 @@ function bindEvents() {
         const includePrerelease = (
           document.getElementById("set-prerelease") as HTMLInputElement
         ).checked;
+        const customRustdeskPath = (
+          document.getElementById("set-rd-path") as HTMLInputElement
+        ).value.trim();
 
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           showToast(t("msg.error_invalid_port"), true);
@@ -1333,17 +1440,22 @@ function bindEvents() {
           customMirrorPrefix,
           autoCheckUpdates,
           includePrerelease,
+          customRustdeskPath,
         });
         await invoke("set_autostart_enabled", { enabled: auto });
         state.autostart = auto;
         showToast(t("msg.saved"));
-        render();
+        await refreshAll(false);
       }
     });
   });
 }
 
 async function bootstrap() {
+  void listen<DownloadProgressEvent>("download-progress", (event) => {
+    renderDownloadProgress(event.payload);
+  });
+
   // Phase 1: Instant local initialization (< 15ms) -> paint themed shell & reveal window with 0 white flash
   const [cfg, locales, runtime] = await Promise.all([
     invoke<AppConfig>("get_app_config"),

@@ -6,6 +6,7 @@ use crate::rustdesk_toml;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tauri::AppHandle;
 
 #[allow(dead_code)]
 pub fn is_admin() -> bool {
@@ -90,7 +91,7 @@ pub fn get_power_health() -> PowerHealthStatus {
     }
 }
 
-pub fn install_tailscale() -> ActionResult {
+pub fn install_tailscale(_app: Option<&AppHandle>) -> ActionResult {
     ActionResult::err(
         "Install Tailscale via Homebrew (`brew install --cask tailscale`) or App Store.",
         Some("https://tailscale.com/download/mac".to_string()),
@@ -111,7 +112,7 @@ pub fn set_tailscale_unattended(_enabled: bool) -> ActionResult {
     ActionResult::ok("Use macOS Tailscale menu bar app for background login item.", None)
 }
 
-pub fn install_rustdesk(_cfg: &AppConfig) -> ActionResult {
+pub fn install_rustdesk(_app: Option<&AppHandle>, _cfg: &AppConfig) -> ActionResult {
     ActionResult::err(
         "Install RustDesk via Homebrew (`brew install --cask rustdesk`) or GitHub Releases.",
         Some("https://github.com/rustdesk/rustdesk/releases/latest".to_string()),

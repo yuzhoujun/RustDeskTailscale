@@ -3,7 +3,7 @@
     "code": "zh-CN",
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -139,6 +139,8 @@
   "settings.theme.dark": "深色模式",
   "settings.theme.light": "浅色模式",
   "settings.default_port": "默认直连端口",
+  "settings.custom_rustdesk_path": "自定义 RustDesk.exe 路径（可选）",
+  "settings.custom_rustdesk_placeholder": "默认自动探测（便携版或非标准目录可手动填入 exe 路径）",
   "settings.autostart": "开机自动启动（静默驻留系统托盘）",
   "settings.close_to_tray": "关闭主窗口时最小化到托盘（低内存常驻）",
   "settings.connection_mode": "默认连接方式偏好",
@@ -181,6 +183,12 @@
   "msg.update_checking": "正在检查更新...",
   "msg.update_downloading": "正在下载并校验更新包...",
   "msg.update_found_toast": "发现新版本 v{version}，可前往系统设置升级。",
+  "progress.resolving": "正在解析下载地址...",
+  "progress.downloading": "正在下载...",
+  "progress.verifying": "正在校验数字签名 / SHA-256...",
+  "progress.installing": "正在静默安装...",
+  "progress.done": "已完成",
+  "progress.error": "失败",
   "msg.error_invalid_port": "端口号必须在 1 到 65535 之间。",
   "msg.error_empty_id": "请输入有效的 RustDesk ID。"
 }

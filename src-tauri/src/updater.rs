@@ -1,5 +1,5 @@
 use crate::config::{detect_runtime_mode, exe_dir};
-use crate::models::{ActionResult, AppConfig, RuntimeMode, UpdateCheckResult};
+use crate::models::{ActionResult, AppConfig, DownloadProgressEvent, RuntimeMode, UpdateCheckResult};
 #[cfg(not(target_os = "windows"))]
 use crate::platform;
 use reqwest::blocking::Client;
@@ -10,7 +10,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 
 const APP_REPO: &str = "yuzhoujun/RustDeskTailscale";
 const RUSTDESK_REPO: &str = "rustdesk/rustdesk";
@@ -45,6 +46,12 @@ pub fn apply_mirror(url: &str, preset: &str, custom_prefix: &str) -> String {
             }
         }
         _ => trimmed.to_string(),
+    }
+}
+
+pub fn emit_progress(app: Option<&AppHandle>, ev: DownloadProgressEvent) {
+    if let Some(handle) = app {
+        let _ = handle.emit("download-progress", ev);
     }
 }
 
@@ -267,6 +274,15 @@ pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
                     let mut asset_url = None;
                     let mut sha_url = None;
 
+                    let empty_assets = rel
+                        .get("assets")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.is_empty())
+                        .unwrap_or(true);
+                    if empty_assets {
+                        continue;
+                    }
+
                     if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
                         for a in assets {
                             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -373,17 +389,50 @@ pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
     }
 }
 
-fn download_to_file(client: &Client, url: &str, dest: &Path) -> Result<(), String> {
+fn download_to_file_with_progress(
+    app: Option<&AppHandle>,
+    task_id: &str,
+    filename: &str,
+    client: &Client,
+    url: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: task_id.to_string(),
+            filename: filename.to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            speed_bps: 0.0,
+            stage: "downloading".to_string(),
+            message: Some(url.to_string()),
+        },
+    );
+
     let mut resp = client
         .get(url)
         .send()
         .map_err(|e| format!("Download failed ({}): {}", url, e))?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {} downloading {}", resp.status(), url));
+        let status = resp.status();
+        let hint = if status.as_u16() == 404 {
+            " (Release assets may still be building on GitHub Actions or not synced on the mirror yet)"
+        } else {
+            ""
+        };
+        return Err(format!("HTTP {} downloading {}{}", status, url, hint));
     }
+
+    let total_bytes = resp.content_length();
     let mut out =
         fs::File::create(dest).map_err(|e| format!("Failed to create {}: {}", dest.display(), e))?;
     let mut buf = [0u8; 65536];
+    let mut downloaded: u64 = 0;
+    let start = Instant::now();
+    let mut last_emit = Instant::now();
+
     loop {
         let n = resp
             .read(&mut buf)
@@ -393,11 +442,48 @@ fn download_to_file(client: &Client, url: &str, dest: &Path) -> Result<(), Strin
         }
         out.write_all(&buf[..n])
             .map_err(|e| format!("Write file error: {}", e))?;
+        downloaded += n as u64;
+
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            let secs = start.elapsed().as_secs_f64().max(0.05);
+            let speed_bps = downloaded as f64 / secs;
+            let percent = total_bytes.map(|t| ((downloaded as f64 / t as f64) * 100.0).min(100.0));
+            emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: task_id.to_string(),
+                    filename: filename.to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes,
+                    percent,
+                    speed_bps,
+                    stage: "downloading".to_string(),
+                    message: None,
+                },
+            );
+            last_emit = Instant::now();
+        }
     }
+
+    let secs = start.elapsed().as_secs_f64().max(0.05);
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: task_id.to_string(),
+            filename: filename.to_string(),
+            downloaded_bytes: downloaded,
+            total_bytes: total_bytes.or(Some(downloaded)),
+            percent: Some(100.0),
+            speed_bps: downloaded as f64 / secs,
+            stage: "downloading".to_string(),
+            message: None,
+        },
+    );
     Ok(())
 }
 
 pub fn download_and_apply_update(
+    app: Option<&AppHandle>,
     asset_url: &str,
     asset_name: &str,
     sha256sums_url: Option<&str>,
@@ -413,9 +499,38 @@ pub fn download_and_apply_update(
     let _ = fs::create_dir_all(&temp_dir);
     let dest_path = temp_dir.join(asset_name);
 
-    if let Err(e) = download_to_file(&client, &dl_url, &dest_path) {
+    if let Err(e) =
+        download_to_file_with_progress(app, "app-update", asset_name, &client, &dl_url, &dest_path)
+    {
+        emit_progress(
+            app,
+            DownloadProgressEvent {
+                task_id: "app-update".to_string(),
+                filename: asset_name.to_string(),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: None,
+                speed_bps: 0.0,
+                stage: "error".to_string(),
+                message: Some(e.clone()),
+            },
+        );
         return ActionResult::err("Failed to download update package.", Some(e));
     }
+
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "app-update".to_string(),
+            filename: asset_name.to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: Some(100.0),
+            speed_bps: 0.0,
+            stage: "verifying".to_string(),
+            message: None,
+        },
+    );
 
     if let Some(sha_url) = sha256sums_url {
         let mirror_sha = apply_mirror(sha_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
@@ -425,6 +540,19 @@ pub fn download_and_apply_update(
                     if let Some(expected) = parse_sha256sums(&txt, asset_name) {
                         if let Err(e) = verify_file_sha256(&dest_path, &expected) {
                             let _ = fs::remove_file(&dest_path);
+                            emit_progress(
+                                app,
+                                DownloadProgressEvent {
+                                    task_id: "app-update".to_string(),
+                                    filename: asset_name.to_string(),
+                                    downloaded_bytes: 0,
+                                    total_bytes: None,
+                                    percent: None,
+                                    speed_bps: 0.0,
+                                    stage: "error".to_string(),
+                                    message: Some(e.clone()),
+                                },
+                            );
                             return ActionResult::err("Update package checksum verification failed.", Some(e));
                         }
                     }
@@ -432,6 +560,20 @@ pub fn download_and_apply_update(
             }
         }
     }
+
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "app-update".to_string(),
+            filename: asset_name.to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: Some(100.0),
+            speed_bps: 0.0,
+            stage: "installing".to_string(),
+            message: None,
+        },
+    );
 
     #[cfg(target_os = "windows")]
     {
@@ -508,17 +650,33 @@ Start-Process -FilePath '{exe}'
     }
 }
 
-pub fn download_rustdesk_win_installer(cfg: &AppConfig) -> Result<PathBuf, String> {
-    let client = http_client(180)?;
+pub fn download_rustdesk_win_installer(
+    app: Option<&AppHandle>,
+    cfg: &AppConfig,
+) -> Result<PathBuf, String> {
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-rd".to_string(),
+            filename: "RustDesk".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            speed_bps: 0.0,
+            stage: "resolving".to_string(),
+            message: None,
+        },
+    );
+
+    let meta_client = http_client(12)?;
     let api_url = format!("https://api.github.com/repos/{}/releases/latest", RUSTDESK_REPO);
     let mut chosen_url: Option<String> = None;
     let mut chosen_name: Option<String> = None;
 
-    if let Ok(resp) = client.get(&api_url).send() {
+    if let Ok(resp) = meta_client.get(&api_url).send() {
         if resp.status().is_success() {
             if let Ok(rel) = resp.json::<Value>() {
                 if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
-                    // Prefer x86_64.exe or x86_64.msi
                     for ext in ["x86_64.exe", "x86_64.msi"] {
                         for a in assets {
                             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -540,14 +698,14 @@ pub fn download_rustdesk_win_installer(cfg: &AppConfig) -> Result<PathBuf, Strin
         }
     }
 
-    // Fallback to releases.atom when GitHub API is rate-limited
+    // Fallback to releases.atom when GitHub API is rate-limited or slow
     if chosen_url.is_none() {
         let atom_url = apply_mirror(
             &format!("https://github.com/{}/releases.atom", RUSTDESK_REPO),
             &cfg.mirror_preset,
             &cfg.custom_mirror_prefix,
         );
-        if let Ok(resp) = client.get(&atom_url).send() {
+        if let Ok(resp) = meta_client.get(&atom_url).send() {
             if resp.status().is_success() {
                 if let Ok(xml) = resp.text() {
                     if let Some(atom) = parse_atom_releases(&xml, false) {
@@ -568,8 +726,18 @@ pub fn download_rustdesk_win_installer(cfg: &AppConfig) -> Result<PathBuf, Strin
     let name = chosen_name.unwrap_or_else(|| "rustdesk-x86_64.exe".to_string());
     let mirrored = apply_mirror(&raw_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
 
+    let dl_client = http_client(240)?;
     let dest = std::env::temp_dir().join(&name);
-    download_to_file(&client, &mirrored, &dest)?;
+    download_to_file_with_progress(app, "install-rd", &name, &dl_client, &mirrored, &dest)?;
+    Ok(dest)
+}
+
+pub fn download_tailscale_win_installer(app: Option<&AppHandle>) -> Result<PathBuf, String> {
+    let url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi";
+    let name = "tailscale-setup-latest-amd64.msi";
+    let dl_client = http_client(240)?;
+    let dest = std::env::temp_dir().join(name);
+    download_to_file_with_progress(app, "install-ts", name, &dl_client, url, &dest)?;
     Ok(dest)
 }
 

@@ -175,8 +175,15 @@ pub async fn download_and_apply_update(
     sha256sums_url: Option<String>,
 ) -> Result<ActionResult, String> {
     let cfg = config::load_config();
+    let app_clone = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        updater::download_and_apply_update(&asset_url, &asset_name, sha256sums_url.as_deref(), &cfg)
+        updater::download_and_apply_update(
+            Some(&app_clone),
+            &asset_url,
+            &asset_name,
+            sha256sums_url.as_deref(),
+            &cfg,
+        )
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -227,8 +234,8 @@ pub fn open_locales_dir() -> ActionResult {
 }
 
 #[tauri::command]
-pub async fn install_tailscale() -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(platform::install_tailscale)
+pub async fn install_tailscale(app: AppHandle) -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || platform::install_tailscale(Some(&app)))
         .await
         .map_err(|e| e.to_string())
 }
@@ -248,9 +255,9 @@ pub async fn set_tailscale_unattended(enabled: bool) -> Result<ActionResult, Str
 }
 
 #[tauri::command]
-pub async fn install_rustdesk() -> Result<ActionResult, String> {
+pub async fn install_rustdesk(app: AppHandle) -> Result<ActionResult, String> {
     let cfg = config::load_config();
-    tauri::async_runtime::spawn_blocking(move || platform::install_rustdesk(&cfg))
+    tauri::async_runtime::spawn_blocking(move || platform::install_rustdesk(Some(&app), &cfg))
         .await
         .map_err(|e| e.to_string())
 }

@@ -1,6 +1,7 @@
+use crate::config;
 use crate::models::{
-    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
-    RustDeskStatus,
+    ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, PowerHealthStatus,
+    RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use crate::tailscale::configure_hidden_command;
@@ -9,6 +10,7 @@ use chrono::Local;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tauri::AppHandle;
 
 const FW_RULE_TCP: &str = "RustDeskTailscale - Direct IP (Tailscale Only)";
 const FW_RULE_UDP: &str = "RustDeskTailscale - Direct IP UDP (Tailscale Only)";
@@ -49,7 +51,95 @@ pub fn find_tailscale_binary() -> Option<String> {
     find_via_where("tailscale.exe")
 }
 
+pub fn parse_sc_qc_binary_path(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("BINARY_PATH_NAME") {
+            let after_key = &trimmed[idx + "BINARY_PATH_NAME".len()..];
+            let Some(colon) = after_key.find(':') else {
+                continue;
+            };
+            let rhs = after_key[colon + 1..].trim();
+            if rhs.starts_with('"') {
+                if let Some(end_q) = rhs[1..].find('"') {
+                    let candidate = rhs[1..1 + end_q].trim();
+                    if !candidate.is_empty() {
+                        return Some(candidate.to_string());
+                    }
+                }
+            } else if let Some(exe_idx) = rhs.to_lowercase().find(".exe") {
+                let candidate = rhs[..exe_idx + 4].trim();
+                if !candidate.is_empty() {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_rustdesk_via_service() -> Option<String> {
+    let mut cmd = Command::new("sc");
+    cmd.args(["qc", "RustDesk"]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let p = parse_sc_qc_binary_path(&text)?;
+    if Path::new(&p).exists() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn find_rustdesk_via_registry_or_process() -> Option<String> {
+    let ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$proc = Get-Process | Where-Object { $_.ProcessName -like '*rustdesk*' -and $_.Path } | Select-Object -First 1
+if ($proc -and (Test-Path $proc.Path)) { Write-Output $proc.Path; exit 0 }
+$roots = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+foreach ($item in (Get-ItemProperty $roots | Where-Object { $_.DisplayName -like '*RustDesk*' })) {
+  if ($item.InstallLocation) {
+    $exe = Join-Path $item.InstallLocation 'RustDesk.exe'
+    if (Test-Path $exe) { Write-Output $exe; exit 0 }
+  }
+  if ($item.DisplayIcon) {
+    $iconPath = ($item.DisplayIcon -split ',')[0].Trim(' "')
+    if ($iconPath -like '*.exe' -and (Test-Path $iconPath)) { Write-Output $iconPath; exit 0 }
+  }
+}
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let p = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
+    if !p.is_empty() && Path::new(&p).exists() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
 pub fn find_rustdesk_binary() -> Option<String> {
+    // 1. User-configured custom RustDesk.exe path
+    let cfg = config::load_config();
+    let custom = cfg.custom_rustdesk_path.trim();
+    if !custom.is_empty() && Path::new(custom).exists() {
+        return Some(custom.to_string());
+    }
+
+    // 2. Standard install directories
     let candidates = [
         r"C:\Program Files\RustDesk\RustDesk.exe",
         r"C:\Program Files (x86)\RustDesk\RustDesk.exe",
@@ -68,7 +158,19 @@ pub fn find_rustdesk_binary() -> Option<String> {
             return Some(p.to_string_lossy().to_string());
         }
     }
-    find_via_where("RustDesk.exe")
+
+    // 3. Windows Service BINARY_PATH_NAME (`sc qc RustDesk`)
+    if let Some(p) = find_rustdesk_via_service() {
+        return Some(p);
+    }
+
+    // 4 & 5. Running process or Uninstall registry
+    if let Some(p) = find_rustdesk_via_registry_or_process() {
+        return Some(p);
+    }
+
+    // 6. PATH fallback
+    find_via_where("RustDesk.exe").or_else(|| find_via_where("rustdesk.exe"))
 }
 
 fn user_rustdesk_toml_path() -> Option<PathBuf> {
@@ -404,23 +506,113 @@ try {{
     }
 }
 
-pub fn install_tailscale() -> ActionResult {
+pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
+    let dl_err = match updater::download_tailscale_win_installer(app) {
+        Ok(msi_path) => {
+            let fname = msi_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("tailscale-setup.msi")
+                .to_string();
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-ts".to_string(),
+                    filename: fname.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "verifying".to_string(),
+                    message: None,
+                },
+            );
+            let path_escaped = msi_path.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                r#"
+$file = '{p}'
+$sig = Get-AuthenticodeSignature -FilePath $file
+if ($sig.Status -ne 'Valid') {{
+    Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+    Write-Result $false "Tailscale installer signature check failed ($($sig.Status)). Aborted." $null
+    exit 1
+}}
+$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i',$file,'/qn','/norestart') -Wait -PassThru
+Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {{
+    Write-Result $false "Tailscale MSI installer exited with code $($p.ExitCode)." $null
+    exit 1
+}}
+Write-Result $true 'Official Tailscale installed (signature verified).' "Signer: $($sig.SignerCertificate.Subject)"
+"#,
+                p = path_escaped
+            );
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-ts".to_string(),
+                    filename: fname.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "installing".to_string(),
+                    message: None,
+                },
+            );
+            let res = run_elevated_powershell(&script);
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-ts".to_string(),
+                    filename: fname,
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: if res.success { Some(100.0) } else { None },
+                    speed_bps: 0.0,
+                    stage: if res.success { "done" } else { "error" }.to_string(),
+                    message: if res.success { None } else { Some(res.message.clone()) },
+                },
+            );
+            return res;
+        }
+        Err(e) => e,
+    };
+
     let script = r#"
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 if (-not $winget) {
-    Start-Process 'https://tailscale.com/download/windows'
-    Write-Result $false 'winget not found; opened official Tailscale download page in browser.' $null
-    exit 0
+    Write-Result $false 'Direct download failed and winget is not available.' $null
+    exit 1
 }
 $out = & winget.exe install --id Tailscale.Tailscale -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0 -and $out -notmatch 'already installed') {
-    Start-Process 'https://tailscale.com/download/windows'
-    Write-Result $false 'winget installation failed; opened official Tailscale download page.' $out
+    Write-Result $false 'Tailscale installation via winget failed.' $out
     exit 1
 }
-Write-Result $true 'Official Tailscale installation completed.' $out
+Write-Result $true 'Official Tailscale installation completed via winget.' $out
 "#;
-    run_elevated_powershell(script)
+    let mut res = run_elevated_powershell(script);
+    if !res.success {
+        res.details = Some(match res.details {
+            Some(d) if !d.is_empty() => format!("Direct download: {} | winget: {}", dl_err, d),
+            _ => format!("Direct download: {}", dl_err),
+        });
+    }
+    updater::emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-ts".to_string(),
+            filename: "Tailscale".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: if res.success { Some(100.0) } else { None },
+            speed_bps: 0.0,
+            stage: if res.success { "done" } else { "error" }.to_string(),
+            message: if res.success { None } else { Some(res.message.clone()) },
+        },
+    );
+    res
 }
 
 pub fn start_tailscale_login() -> ActionResult {
@@ -468,9 +660,28 @@ Write-Result $true 'Tailscale unattended mode updated.' $out
     run_elevated_powershell(&script)
 }
 
-pub fn install_rustdesk(cfg: &AppConfig) -> ActionResult {
-    if cfg.mirror_preset != "github_direct" {
-        if let Ok(installer_path) = updater::download_rustdesk_win_installer(cfg) {
+pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResult {
+    let dl_err = match updater::download_rustdesk_win_installer(app, cfg) {
+        Ok(installer_path) => {
+            let fname = installer_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("RustDesk.exe")
+                .to_string();
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-rd".to_string(),
+                    filename: fname.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "verifying".to_string(),
+                    message: None,
+                },
+            );
+
             let ext = installer_path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -478,9 +689,15 @@ pub fn install_rustdesk(cfg: &AppConfig) -> ActionResult {
                 .to_lowercase();
             let path_escaped = installer_path.to_string_lossy().replace('\'', "''");
             let install_cmd = if ext == "msi" {
-                format!("$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i','{p}','/qn','/norestart') -Wait -PassThru", p = path_escaped)
+                format!(
+                    "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i','{p}','/qn','/norestart') -Wait -PassThru",
+                    p = path_escaped
+                )
             } else {
-                format!("$p = Start-Process -FilePath '{p}' -ArgumentList @('--silent-install') -Wait -PassThru", p = path_escaped)
+                format!(
+                    "$p = Start-Process -FilePath '{p}' -ArgumentList @('--silent-install') -Wait -PassThru",
+                    p = path_escaped
+                )
             };
             let script = format!(
                 r#"
@@ -493,35 +710,83 @@ if ($sig.Status -ne 'Valid') {{
 }}
 {install_cmd}
 Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
-if ($p.ExitCode -ne 0) {{
+if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {{
     Write-Result $false "RustDesk installer exited with code $($p.ExitCode)." $null
     exit 1
 }}
-Write-Result $true 'Official RustDesk installed via mirror (signature verified).' "Signer: $($sig.SignerCertificate.Subject)"
+Write-Result $true 'Official RustDesk installed (signature verified).' "Signer: $($sig.SignerCertificate.Subject)"
 "#,
                 p = path_escaped,
                 install_cmd = install_cmd
             );
-            return run_elevated_powershell(&script);
+
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-rd".to_string(),
+                    filename: fname.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "installing".to_string(),
+                    message: None,
+                },
+            );
+
+            let res = run_elevated_powershell(&script);
+            updater::emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "install-rd".to_string(),
+                    filename: fname,
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: if res.success { Some(100.0) } else { None },
+                    speed_bps: 0.0,
+                    stage: if res.success { "done" } else { "error" }.to_string(),
+                    message: if res.success { None } else { Some(res.message.clone()) },
+                },
+            );
+            return res;
         }
-    }
+        Err(e) => e,
+    };
 
     let script = r#"
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 if (-not $winget) {
-    Start-Process 'https://github.com/rustdesk/rustdesk/releases/latest'
-    Write-Result $false 'winget not found; opened official RustDesk releases page in browser.' $null
-    exit 0
+    Write-Result $false 'Direct download failed and winget is not available.' $null
+    exit 1
 }
 $out = & winget.exe install --id RustDesk.RustDesk -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0 -and $out -notmatch 'already installed') {
-    Start-Process 'https://github.com/rustdesk/rustdesk/releases/latest'
-    Write-Result $false 'winget installation failed; opened official RustDesk releases page.' $out
+    Write-Result $false 'RustDesk installation via winget failed.' $out
     exit 1
 }
-Write-Result $true 'Official RustDesk installation completed.' $out
+Write-Result $true 'Official RustDesk installation completed via winget.' $out
 "#;
-    run_elevated_powershell(script)
+    let mut res = run_elevated_powershell(script);
+    if !res.success {
+        res.details = Some(match res.details {
+            Some(d) if !d.is_empty() => format!("Direct download: {} | winget: {}", dl_err, d),
+            _ => format!("Direct download: {}", dl_err),
+        });
+    }
+    updater::emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-rd".to_string(),
+            filename: "RustDesk".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: if res.success { Some(100.0) } else { None },
+            speed_bps: 0.0,
+            stage: if res.success { "done" } else { "error" }.to_string(),
+            message: if res.success { None } else { Some(res.message.clone()) },
+        },
+    );
+    res
 }
 
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
@@ -680,5 +945,24 @@ pub fn open_folder(path: &Path) -> ActionResult {
     match Command::new("explorer.exe").arg(path).spawn() {
         Ok(_) => ActionResult::ok("Opened folder.", None),
         Err(e) => ActionResult::err("Failed to open Explorer.", Some(e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sc_qc_binary_paths() {
+        let quoted = "        BINARY_PATH_NAME   : \"D:\\Apps\\RustDesk\\RustDesk.exe\" --service\n";
+        assert_eq!(
+            parse_sc_qc_binary_path(quoted).as_deref(),
+            Some("D:\\Apps\\RustDesk\\RustDesk.exe")
+        );
+        let unquoted = "        BINARY_PATH_NAME   : C:\\RustDesk\\rustdesk.exe --service\n";
+        assert_eq!(
+            parse_sc_qc_binary_path(unquoted).as_deref(),
+            Some("C:\\RustDesk\\rustdesk.exe")
+        );
     }
 }

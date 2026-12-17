@@ -6,6 +6,7 @@ use crate::rustdesk_toml;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tauri::AppHandle;
 
 #[allow(dead_code)]
 pub fn is_admin() -> bool {
@@ -124,7 +125,7 @@ pub fn get_power_health() -> PowerHealthStatus {
     }
 }
 
-pub fn install_tailscale() -> ActionResult {
+pub fn install_tailscale(_app: Option<&AppHandle>) -> ActionResult {
     ActionResult::err(
         "Linux guided installation: run `curl -fsSL https://tailscale.com/install.sh | sh`.",
         Some("https://tailscale.com/download/linux".to_string()),
@@ -143,7 +144,7 @@ pub fn set_tailscale_unattended(_enabled: bool) -> ActionResult {
     ActionResult::ok("Linux tailscaled runs as a systemd daemon by default.", None)
 }
 
-pub fn install_rustdesk(_cfg: &AppConfig) -> ActionResult {
+pub fn install_rustdesk(_app: Option<&AppHandle>, _cfg: &AppConfig) -> ActionResult {
     ActionResult::err(
         "Install the official .deb package from RustDesk GitHub Releases.",
         Some("https://github.com/rustdesk/rustdesk/releases/latest".to_string()),
