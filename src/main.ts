@@ -4,19 +4,30 @@ import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import type {
   ActionResult,
   AppConfig,
+  ClashBypassSnippets,
   ConnectionMode,
   EnvOverview,
   LocaleSummary,
   PeerInfo,
+  PingResult,
+  RuntimeInfo,
   RustDeskDeployOptions,
   ServerConfigAction,
+  SystemHealthResult,
+  UpdateCheckResult,
 } from "./types";
 
-type TabId = "dashboard" | "wizard" | "settings";
+type TabId = "dashboard" | "wizard" | "diagnostics" | "settings";
 
 interface UiState {
   tab: TabId;
+  runtime: RuntimeInfo | null;
   overview: EnvOverview | null;
+  diagnostics: ClashBypassSnippets | null;
+  diagJsMode: "new" | "merge";
+  pingMap: Record<string, PingResult>;
+  updateResult: UpdateCheckResult | null;
+  checkingUpdate: boolean;
   config: AppConfig;
   locales: LocaleSummary[];
   autostart: boolean;
@@ -32,12 +43,17 @@ interface UiState {
   wizardApiServer: string;
   wizardKey: string;
   wizardInitializedFromEnv: boolean;
-  toast: { text: string; isError: boolean } | null;
 }
 
 const state: UiState = {
   tab: "dashboard",
+  runtime: null,
   overview: null,
+  diagnostics: null,
+  diagJsMode: "new",
+  pingMap: {},
+  updateResult: null,
+  checkingUpdate: false,
   config: {
     language: "auto",
     defaultPort: 21118,
@@ -45,6 +61,10 @@ const state: UiState = {
     connectionMode: "tailscaleDirect",
     closeToTray: true,
     theme: "system",
+    mirrorPreset: "github_direct",
+    customMirrorPrefix: "",
+    autoCheckUpdates: false,
+    includePrerelease: false,
   },
   locales: [],
   autostart: false,
@@ -60,20 +80,20 @@ const state: UiState = {
   wizardApiServer: "",
   wizardKey: "",
   wizardInitializedFromEnv: false,
-  toast: null,
 };
 
 let toastTimer: number | undefined;
 let loginPollTimer: number | undefined;
 
 function showToast(text: string, isError = false) {
-  state.toast = { text, isError };
-  render();
+  const toastRoot = document.getElementById("toast-root");
+  if (!toastRoot) return;
+  toastRoot.innerHTML = `<div class="toast ${isError ? "err" : ""}">${escapeHtml(text)}</div>`;
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
-    state.toast = null;
-    render();
-  }, 4500);
+    const el = document.getElementById("toast-root");
+    if (el) el.innerHTML = "";
+  }, 5000);
 }
 
 function escapeHtml(raw: string): string {
@@ -88,6 +108,19 @@ function applyTheme(theme: string) {
   document.documentElement.setAttribute("data-theme", theme || "system");
 }
 
+function mirrorDisplayName(preset: string): string {
+  switch (preset) {
+    case "ghfast":
+      return t("settings.updates.mirror_ghfast");
+    case "gh_proxy":
+      return t("settings.updates.mirror_ghproxy");
+    case "custom":
+      return state.config.customMirrorPrefix || t("settings.updates.mirror_custom");
+    default:
+      return t("settings.updates.mirror_direct");
+  }
+}
+
 function syncWizardDefaults(env: EnvOverview) {
   if (state.wizardInitializedFromEnv) return;
   state.wizardInitializedFromEnv = true;
@@ -99,16 +132,26 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardKey = env.rustdesk.serverConfig.key ?? "";
 }
 
+async function refreshDiagnostics() {
+  try {
+    state.diagnostics = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
 async function refreshAll(showWizardIfIncomplete = false) {
   try {
-    const [overview, cfg, autostart] = await Promise.all([
+    const [overview, cfg, autostart, runtime] = await Promise.all([
       invoke<EnvOverview>("get_env_overview"),
       invoke<AppConfig>("get_app_config"),
       invoke<boolean>("get_autostart_enabled"),
+      invoke<RuntimeInfo>("get_runtime_info"),
     ]);
     state.overview = overview;
     state.config = cfg;
     state.autostart = autostart;
+    state.runtime = runtime;
     applyTheme(cfg.theme);
     syncWizardDefaults(overview);
     if (showWizardIfIncomplete && !overview.setupComplete) {
@@ -117,6 +160,9 @@ async function refreshAll(showWizardIfIncomplete = false) {
     if (overview.tailscale.loggedIn && loginPollTimer) {
       window.clearInterval(loginPollTimer);
       loginPollTimer = undefined;
+    }
+    if (state.tab === "diagnostics" || !state.diagnostics) {
+      await refreshDiagnostics();
     }
   } catch (err) {
     showToast(String(err), true);
@@ -143,12 +189,91 @@ async function connectPeer(peer: PeerInfo) {
   );
 }
 
+async function runPingPeer(peer: PeerInfo) {
+  if (!peer.online) {
+    showToast(t("msg.peer_offline", { device: peer.hostname }), true);
+    return;
+  }
+  showToast(t("msg.ping_running", { ip: peer.tailscaleIp }));
+  try {
+    const res = await invoke<PingResult>("ping_peer", { ip: peer.tailscaleIp });
+    state.pingMap[peer.tailscaleIp] = res;
+    if (res.reachable && res.mode === "direct") {
+      peer.connectionType = "direct";
+      if (res.endpoint) peer.curAddr = res.endpoint;
+    }
+    const modeLabel =
+      res.mode === "direct"
+        ? t("status.direct_p2p")
+        : res.mode === "relay"
+        ? t("status.derp_relay")
+        : res.mode;
+    const lat = res.latencyMs !== null ? `${res.latencyMs.toFixed(1)} ms` : "-";
+    showToast(
+      t("msg.ping_result", {
+        ip: peer.tailscaleIp,
+        mode: modeLabel,
+        endpoint: res.endpoint ?? "-",
+        latency: lat,
+      }),
+      !res.reachable
+    );
+    render();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+async function runUpdateCheck(silentIfUpToDate = false) {
+  state.checkingUpdate = true;
+  if (!silentIfUpToDate) {
+    showToast(t("msg.update_checking"));
+  }
+  try {
+    const res = await invoke<UpdateCheckResult>("check_app_update");
+    state.updateResult = res;
+    if (res.error) {
+      if (!silentIfUpToDate) showToast(res.error, true);
+    } else if (res.hasUpdate) {
+      showToast(t("msg.update_found_toast", { version: res.latestVersion }));
+    } else if (!silentIfUpToDate) {
+      showToast(t("settings.updates.up_to_date", { version: res.latestVersion }));
+    }
+  } catch (err) {
+    if (!silentIfUpToDate) showToast(String(err), true);
+  } finally {
+    state.checkingUpdate = false;
+    render();
+  }
+}
+
 async function handleActionResult(res: ActionResult, refreshAfter = true) {
   const text = res.details ? `${res.message} (${res.details})` : res.message;
   showToast(text, !res.success);
   if (refreshAfter) {
     await refreshAll(false);
   }
+}
+
+function renderRouteBadge(peer: PeerInfo): string {
+  if (!peer.online) {
+    return `<span class="badge badge-muted">${escapeHtml(t("status.offline"))}</span>`;
+  }
+  const ping = state.pingMap[peer.tailscaleIp];
+  if (ping && ping.reachable) {
+    const lat = ping.latencyMs !== null ? ` ${ping.latencyMs.toFixed(0)}ms` : "";
+    if (ping.mode === "direct") {
+      return `<span class="badge badge-ok">${escapeHtml(t("status.direct_p2p"))}${escapeHtml(lat)}</span>`;
+    }
+    return `<span class="badge badge-warn">${escapeHtml(ping.endpoint ?? t("status.derp_relay"))}${escapeHtml(lat)}</span>`;
+  }
+  if (peer.connectionType === "direct") {
+    return `<span class="badge badge-ok">${escapeHtml(t("status.direct_p2p"))}</span>`;
+  }
+  if (peer.connectionType === "relay") {
+    return `<span class="badge badge-warn">${escapeHtml(peer.relay ? `DERP(${peer.relay})` : t("status.derp_relay"))}</span>`;
+  }
+  return `<span class="badge badge-muted">-</span>`;
 }
 
 function renderStatusCards(env: EnvOverview): string {
@@ -239,7 +364,7 @@ function renderDashboard(env: EnvOverview): string {
 
   const rowsHtml =
     peers.length === 0
-      ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:26px">${escapeHtml(t("dashboard.empty"))}</td></tr>`
+      ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:26px">${escapeHtml(t("dashboard.empty"))}</td></tr>`
       : peers
           .map((p, idx) => {
             const port = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
@@ -251,6 +376,7 @@ function renderDashboard(env: EnvOverview): string {
                 <td><strong>${escapeHtml(p.hostname)}</strong></td>
                 <td>${escapeHtml(p.os)}</td>
                 <td>${statusBadge}</td>
+                <td>${renderRouteBadge(p)}</td>
                 <td class="mono">${escapeHtml(p.tailscaleIp)}</td>
                 <td>
                   <input class="port-input mono" type="number" min="1" max="65535" value="${port}" data-port-host="${escapeHtml(p.hostname)}" />
@@ -259,6 +385,7 @@ function renderDashboard(env: EnvOverview): string {
                 <td>
                   <div class="toolbar" style="gap:6px">
                     <button class="btn btn-primary btn-sm" data-connect-idx="${idx}" ${p.online ? "" : "disabled"}>${escapeHtml(t("dashboard.btn.connect"))}</button>
+                    <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online ? "" : "disabled"}>${escapeHtml(t("dashboard.btn.ping"))}</button>
                     <button class="btn btn-sm" data-copy-ip="${escapeHtml(p.tailscaleIp)}">${escapeHtml(t("dashboard.btn.copy_ip"))}</button>
                   </div>
                 </td>
@@ -289,6 +416,7 @@ function renderDashboard(env: EnvOverview): string {
             <th>${escapeHtml(t("dashboard.table.device"))}</th>
             <th>${escapeHtml(t("dashboard.table.os"))}</th>
             <th>${escapeHtml(t("dashboard.table.status"))}</th>
+            <th>${escapeHtml(t("dashboard.table.route"))}</th>
             <th>${escapeHtml(t("dashboard.table.ip"))}</th>
             <th>${escapeHtml(t("dashboard.table.port"))}</th>
             <th>${escapeHtml(t("dashboard.table.dns"))}</th>
@@ -313,9 +441,10 @@ function renderWizard(env: EnvOverview): string {
     env.rustdesk.serverConfig.relayServer ||
     env.rustdesk.serverConfig.rendezvousServer;
 
-  const serverInfoText = env.rustdesk.serverConfig.hasSelfHosted && detectedServer
-    ? t("wizard.step3.self_hosted_detected", { server: detectedServer })
-    : t("wizard.step3.self_hosted_none");
+  const serverInfoText =
+    env.rustdesk.serverConfig.hasSelfHosted && detectedServer
+      ? t("wizard.step3.self_hosted_detected", { server: detectedServer })
+      : t("wizard.step3.self_hosted_none");
 
   const updateFieldsClass = state.wizardServerMode === "update" ? "form-grid" : "form-grid hidden";
 
@@ -367,6 +496,7 @@ function renderWizard(env: EnvOverview): string {
         }
       </div>
       <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("wizard.step2.desc"))}</div>
+      <div class="guide-box">${escapeHtml(t("wizard.step2.mirror_hint", { mirror: mirrorDisplayName(state.config.mirrorPreset) }))}</div>
       <div class="toolbar">
         <button class="btn ${env.rustdesk.installed ? "" : "btn-primary"}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_install"))}</button>
         <button class="btn" data-action="restart-rustdesk" ${state.busy || !env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_restart"))}</button>
@@ -485,6 +615,196 @@ function renderWizard(env: EnvOverview): string {
   `;
 }
 
+function renderDiagnostics(env: EnvOverview): string {
+  const diag = state.diagnostics;
+  const proxies = diag?.detectedProxies ?? [];
+  const proxyBanner =
+    proxies.length > 0
+      ? `<div class="banner banner-warn"><span>${escapeHtml(t("diag.proxy_detected", { apps: proxies.join(", ") }))}</span></div>`
+      : `<div class="banner banner-info"><span>${escapeHtml(t("diag.proxy_none"))}</span></div>`;
+
+  const onlinePeers = env.tailscale.peers.filter((p) => p.online);
+  const peerRows =
+    onlinePeers.length === 0
+      ? `<div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("dashboard.empty"))}</div>`
+      : `<div class="checklist">
+          ${onlinePeers
+            .map((p) => {
+              const idx = env.tailscale.peers.findIndex((x) => x.tailscaleIp === p.tailscaleIp);
+              const ping = state.pingMap[p.tailscaleIp];
+              const endpoint = ping?.endpoint ?? p.curAddr ?? (p.relay ? `DERP(${p.relay})` : "-");
+              return `
+                <div class="check-item">
+                  <div>
+                    <strong>${escapeHtml(p.hostname)}</strong>
+                    <span class="mono" style="color:var(--text-muted);margin-left:8px">${escapeHtml(p.tailscaleIp)}</span>
+                    <span class="mono" style="color:var(--text-muted);margin-left:8px">${escapeHtml(endpoint)}</span>
+                  </div>
+                  <div class="toolbar" style="gap:8px">
+                    ${renderRouteBadge(p)}
+                    <button class="btn btn-sm" data-ping-idx="${idx}">${escapeHtml(t("dashboard.btn.ping"))}</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+         </div>`;
+
+  const jsCode =
+    state.diagJsMode === "merge"
+      ? diag?.jsMergeSnippet ?? ""
+      : diag?.jsOverrideSnippet ?? "";
+
+  return `
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
+        <p class="page-desc">${escapeHtml(t("diag.description"))}</p>
+      </div>
+      <button class="btn" data-action="refresh-diag">${escapeHtml(t("diag.btn_refresh"))}</button>
+    </div>
+
+    <div class="wizard-step">
+      <h2 class="wizard-step-title">${escapeHtml(t("diag.proxy_title"))}</h2>
+      ${proxyBanner}
+      <div class="guide-box">${escapeHtml(t("diag.clash_hint"))}</div>
+    </div>
+
+    <div class="wizard-step">
+      <h2 class="wizard-step-title">${escapeHtml(t("diag.peers_title"))}</h2>
+      ${peerRows}
+    </div>
+
+    <div class="wizard-step">
+      <div class="wizard-step-head">
+        <h2 class="wizard-step-title">${escapeHtml(t("diag.clash_js_title"))}</h2>
+        <button class="btn btn-sm btn-primary" data-copy-snippet="js">${escapeHtml(t("diag.btn_copy_js"))}</button>
+      </div>
+      <div class="guide-box">
+        <strong>${escapeHtml(t("diag.clash_guide_title"))}</strong>
+        <p>${escapeHtml(t("diag.clash_guide_1"))}</p>
+        <p>${escapeHtml(t("diag.clash_guide_2"))}</p>
+        <p>${escapeHtml(t("diag.clash_guide_3"))}</p>
+      </div>
+      <div class="toolbar">
+        <button class="btn btn-sm ${state.diagJsMode === "new" ? "btn-primary" : ""}" data-js-mode="new">${escapeHtml(t("diag.js_mode_new"))}</button>
+        <button class="btn btn-sm ${state.diagJsMode === "merge" ? "btn-primary" : ""}" data-js-mode="merge">${escapeHtml(t("diag.js_mode_merge"))}</button>
+      </div>
+      <pre class="code-block">${escapeHtml(jsCode)}</pre>
+    </div>
+
+    <div class="wizard-step">
+      <div class="wizard-step-head">
+        <h2 class="wizard-step-title">${escapeHtml(t("diag.clash_yaml_title"))}</h2>
+        <button class="btn btn-sm btn-primary" data-copy-snippet="yaml">${escapeHtml(t("diag.btn_copy_yaml"))}</button>
+      </div>
+      <pre class="code-block">${escapeHtml(diag?.yamlSnippet ?? "")}</pre>
+    </div>
+
+    <div class="wizard-step">
+      <div class="wizard-step-head">
+        <h2 class="wizard-step-title">${escapeHtml(t("diag.v2rayn_title"))}</h2>
+        <button class="btn btn-sm btn-primary" data-copy-snippet="v2rayn">${escapeHtml(t("diag.btn_copy_v2rayn"))}</button>
+      </div>
+      <pre class="code-block">${escapeHtml(diag?.v2raynSnippet ?? "")}</pre>
+    </div>
+
+    <div class="wizard-step">
+      <div class="wizard-step-head">
+        <h2 class="wizard-step-title">${escapeHtml(t("diag.singbox_title"))}</h2>
+        <button class="btn btn-sm btn-primary" data-copy-snippet="singbox">${escapeHtml(t("diag.btn_copy_singbox"))}</button>
+      </div>
+      <pre class="code-block">${escapeHtml(diag?.singboxSnippet ?? "")}</pre>
+    </div>
+  `;
+}
+
+function renderUpdatesCard(): string {
+  const rt = state.runtime;
+  const isPortable = rt?.mode === "portable";
+  const modePill = isPortable
+    ? `<span class="badge badge-warn">${escapeHtml(t("settings.updates.mode_portable"))}</span>`
+    : `<span class="badge badge-ok">${escapeHtml(t("settings.updates.mode_installed"))}</span>`;
+
+  const up = state.updateResult;
+  let updateBox = "";
+  if (up) {
+    const statusBadge = up.error
+      ? `<span class="badge badge-err">${escapeHtml(up.error)}</span>`
+      : up.hasUpdate
+      ? `<span class="badge badge-ok">${escapeHtml(t("settings.updates.new_available", { version: up.latestVersion }))}</span>`
+      : `<span class="badge badge-ok">${escapeHtml(t("settings.updates.up_to_date", { version: up.latestVersion }))}</span>`;
+    const actionBtn =
+      up.assetUrl && up.assetName
+        ? `<button class="btn btn-primary" data-action="apply-update" ${state.busy ? "disabled" : ""}>${escapeHtml(
+            up.hasUpdate
+              ? t("settings.updates.btn_upgrade", { version: up.latestVersion })
+              : t("settings.updates.btn_reinstall", { version: up.latestVersion })
+          )}</button>`
+        : "";
+    updateBox = `
+      <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
+        <div class="wizard-step-head">
+          ${statusBadge}
+          <span class="mono" style="font-size:11.5px">${escapeHtml(t("settings.updates.source", { source: up.source }))}</span>
+        </div>
+        ${up.releaseNotes ? `<div class="update-notes">${escapeHtml(up.releaseNotes)}</div>` : ""}
+        <div class="toolbar">${actionBtn}</div>
+      </div>
+    `;
+  }
+
+  const customClass = state.config.mirrorPreset === "custom" ? "field" : "field hidden";
+
+  return `
+    <div class="wizard-step">
+      <h2 class="wizard-step-title">${escapeHtml(t("settings.updates.title"))}</h2>
+      <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("settings.updates.desc"))}</div>
+
+      <div class="runtime-pill">
+        <div>
+          <span style="color:var(--text-muted);font-size:12px">${escapeHtml(t("settings.updates.runtime_mode"))}:</span>
+          <span class="mono" style="margin-left:8px">${escapeHtml(rt?.exeDir ?? "")}</span>
+        </div>
+        ${modePill}
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="set-mirror">${escapeHtml(t("settings.updates.mirror_label"))}</label>
+          <select id="set-mirror">
+            <option value="github_direct" ${state.config.mirrorPreset === "github_direct" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_direct"))}</option>
+            <option value="ghfast" ${state.config.mirrorPreset === "ghfast" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_ghfast"))}</option>
+            <option value="gh_proxy" ${state.config.mirrorPreset === "gh_proxy" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_ghproxy"))}</option>
+            <option value="custom" ${state.config.mirrorPreset === "custom" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_custom"))}</option>
+          </select>
+        </div>
+        <div id="set-custom-mirror-wrap" class="${customClass}">
+          <label for="set-custom-mirror">${escapeHtml(t("settings.updates.custom_prefix"))}</label>
+          <input id="set-custom-mirror" type="text" placeholder="https://ghfast.top/" value="${escapeHtml(state.config.customMirrorPrefix)}" />
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="set-auto-update" ${state.config.autoCheckUpdates ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.updates.auto_check"))}</span>
+      </label>
+
+      <label class="check-row">
+        <input type="checkbox" id="set-prerelease" ${state.config.includePrerelease ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.updates.prerelease"))}</span>
+      </label>
+
+      <div class="toolbar">
+        <button class="btn btn-primary" data-action="check-update" ${state.checkingUpdate ? "disabled" : ""}>${escapeHtml(t("settings.updates.btn_check"))}</button>
+        <button class="btn" data-open-url="https://github.com/yuzhoujun/RustDeskTailscale/releases">${escapeHtml(t("settings.updates.btn_releases"))}</button>
+      </div>
+
+      ${updateBox}
+    </div>
+  `;
+}
+
 function renderSettings(): string {
   const activeCode = getActiveLocaleCode();
   const localeOptions = [
@@ -551,17 +871,22 @@ function renderSettings(): string {
       </div>
     </div>
 
+    ${renderUpdatesCard()}
+
     <div class="wizard-step">
       <h2 class="wizard-step-title">${escapeHtml(t("settings.about.title"))}</h2>
       <div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("settings.about.body"))}</div>
-      <div class="mono" style="font-size:12px;color:var(--text-muted)">RustDeskTailscale v0.1.0 • MIT License</div>
+      <div class="mono" style="font-size:12px;color:var(--text-muted)">RustDeskTailscale v${escapeHtml(state.runtime?.version ?? "0.2.0")} • MIT License</div>
     </div>
   `;
 }
 
-function render() {
+function render(resetScroll = false) {
   const root = document.getElementById("app");
   if (!root) return;
+
+  const prevMain = root.querySelector<HTMLElement>(".main");
+  const savedScroll = resetScroll ? 0 : prevMain ? prevMain.scrollTop : 0;
 
   const env = state.overview;
   const tsQuick = env
@@ -578,18 +903,28 @@ function render() {
 
   let bodyHtml = "";
   if (!env) {
-    bodyHtml = `<div class="card">Loading environment...</div>`;
+    bodyHtml = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${escapeHtml(t("app.title"))}</h1>
+          <p class="page-desc">${escapeHtml(t("app.subtitle"))}</p>
+        </div>
+      </div>
+      <div class="cards-grid">
+        <div class="card"><div class="card-label">${escapeHtml(t("status.tailscale"))}</div><div class="card-value">...</div></div>
+        <div class="card"><div class="card-label">${escapeHtml(t("status.rustdesk"))}</div><div class="card-value">...</div></div>
+        <div class="card"><div class="card-label">${escapeHtml(t("status.firewall"))}</div><div class="card-value">...</div></div>
+      </div>
+    `;
   } else if (state.tab === "dashboard") {
     bodyHtml = renderDashboard(env);
   } else if (state.tab === "wizard") {
     bodyHtml = renderWizard(env);
+  } else if (state.tab === "diagnostics") {
+    bodyHtml = renderDiagnostics(env);
   } else {
     bodyHtml = renderSettings();
   }
-
-  const toastHtml = state.toast
-    ? `<div class="toast ${state.toast.isError ? "err" : ""}">${escapeHtml(state.toast.text)}</div>`
-    : "";
 
   const quickLangOpts = state.locales
     .map(
@@ -605,12 +940,13 @@ function render() {
           <div class="brand-mark">RT</div>
           <div>
             <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-            <div class="brand-ver">v0.1.0</div>
+            <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.2.0")}</div>
           </div>
         </div>
         <nav class="nav">
           <button class="nav-btn ${state.tab === "dashboard" ? "active" : ""}" data-nav="dashboard">${escapeHtml(t("nav.dashboard"))}</button>
           <button class="nav-btn ${state.tab === "wizard" ? "active" : ""}" data-nav="wizard">${escapeHtml(t("nav.wizard"))}</button>
+          <button class="nav-btn ${state.tab === "diagnostics" ? "active" : ""}" data-nav="diagnostics">${escapeHtml(t("nav.diagnostics"))}</button>
           <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" data-nav="settings">${escapeHtml(t("nav.settings"))}</button>
         </nav>
         <div class="sidebar-footer">
@@ -621,19 +957,27 @@ function render() {
       </aside>
       <main class="main">${bodyHtml}</main>
     </div>
-    ${toastHtml}
   `;
+
+  const nextMain = root.querySelector<HTMLElement>(".main");
+  if (nextMain) {
+    nextMain.scrollTop = savedScroll;
+  }
 
   bindEvents();
 }
 
 function bindEvents() {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
-    el.addEventListener("click", () => {
+    el.addEventListener("click", async () => {
       const target = el.dataset.nav as TabId;
       if (target) {
+        const changed = state.tab !== target;
         state.tab = target;
-        render();
+        if (target === "diagnostics") {
+          await refreshDiagnostics();
+        }
+        render(changed);
       }
     });
   });
@@ -663,12 +1007,50 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-js-mode]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const m = el.dataset.jsMode as "new" | "merge";
+      if (m && m !== state.diagJsMode) {
+        state.diagJsMode = m;
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-copy-snippet]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const kind = el.dataset.copySnippet;
+      let text: string | undefined;
+      if (kind === "yaml") text = state.diagnostics?.yamlSnippet;
+      else if (kind === "v2rayn") text = state.diagnostics?.v2raynSnippet;
+      else if (kind === "singbox") text = state.diagnostics?.singboxSnippet;
+      else {
+        text =
+          state.diagJsMode === "merge"
+            ? state.diagnostics?.jsMergeSnippet
+            : state.diagnostics?.jsOverrideSnippet;
+      }
+      if (!text) return;
+      await navigator.clipboard.writeText(text);
+      showToast(t("msg.copied_text"));
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-connect-idx]").forEach((el) => {
     el.addEventListener("click", async (e) => {
       e.stopPropagation();
       const idx = Number(el.dataset.connectIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (peer) await connectPeer(peer);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-ping-idx]").forEach((el) => {
+    el.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.pingIdx);
+      const peer = state.overview?.tailscale.peers[idx];
+      if (peer) await runPingPeer(peer);
     });
   });
 
@@ -701,6 +1083,19 @@ function bindEvents() {
   const selfIdInput = document.getElementById("self-hosted-id") as HTMLInputElement | null;
   selfIdInput?.addEventListener("input", () => {
     state.selfHostedIdInput = selfIdInput.value;
+  });
+
+  const setMirror = document.getElementById("set-mirror") as HTMLSelectElement | null;
+  setMirror?.addEventListener("change", async () => {
+    const preset = setMirror.value;
+    const customWrap = document.getElementById("set-custom-mirror-wrap");
+    if (customWrap) customWrap.classList.toggle("hidden", preset !== "custom");
+    await saveConfig({ ...state.config, mirrorPreset: preset });
+  });
+
+  const setCustomMirror = document.getElementById("set-custom-mirror") as HTMLInputElement | null;
+  setCustomMirror?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, customMirrorPrefix: setCustomMirror.value.trim() });
   });
 
   // Wizard input bindings
@@ -744,6 +1139,11 @@ function bindEvents() {
         await refreshAll(false);
         return;
       }
+      if (action === "refresh-diag") {
+        await refreshDiagnostics();
+        await refreshAll(false);
+        return;
+      }
       if (action === "open-power") {
         await invoke("open_power_settings");
         return;
@@ -761,6 +1161,30 @@ function bindEvents() {
         await loadLocale(state.config.language);
         showToast(t("msg.locales_reloaded", { count: state.locales.length }));
         render();
+        return;
+      }
+      if (action === "check-update") {
+        await runUpdateCheck(false);
+        return;
+      }
+      if (action === "apply-update") {
+        const up = state.updateResult;
+        if (!up?.assetUrl || !up?.assetName) return;
+        state.busy = true;
+        showToast(t("msg.update_downloading"));
+        try {
+          const res = await invoke<ActionResult>("download_and_apply_update", {
+            assetUrl: up.assetUrl,
+            assetName: up.assetName,
+            sha256sumsUrl: up.sha256sumsUrl,
+          });
+          if (!res.success) {
+            showToast(res.details ? `${res.message} (${res.details})` : res.message, true);
+          }
+        } finally {
+          state.busy = false;
+          render();
+        }
         return;
       }
       if (action === "connect-id") {
@@ -881,6 +1305,16 @@ function bindEvents() {
           .value as ConnectionMode;
         const auto = (document.getElementById("set-autostart") as HTMLInputElement).checked;
         const closeToTray = (document.getElementById("set-close-tray") as HTMLInputElement).checked;
+        const mirrorPreset = (document.getElementById("set-mirror") as HTMLSelectElement).value;
+        const customMirrorPrefix = (
+          document.getElementById("set-custom-mirror") as HTMLInputElement
+        ).value.trim();
+        const autoCheckUpdates = (
+          document.getElementById("set-auto-update") as HTMLInputElement
+        ).checked;
+        const includePrerelease = (
+          document.getElementById("set-prerelease") as HTMLInputElement
+        ).checked;
 
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           showToast(t("msg.error_invalid_port"), true);
@@ -895,6 +1329,10 @@ function bindEvents() {
           defaultPort: port,
           connectionMode: connMode,
           closeToTray,
+          mirrorPreset,
+          customMirrorPrefix,
+          autoCheckUpdates,
+          includePrerelease,
         });
         await invoke("set_autostart_enabled", { enabled: auto });
         state.autostart = auto;
@@ -906,15 +1344,63 @@ function bindEvents() {
 }
 
 async function bootstrap() {
-  const [cfg, locales] = await Promise.all([
+  // Phase 1: Instant local initialization (< 15ms) -> paint themed shell & reveal window with 0 white flash
+  const [cfg, locales, runtime] = await Promise.all([
     invoke<AppConfig>("get_app_config"),
     loadLocalesList(),
+    invoke<RuntimeInfo>("get_runtime_info"),
   ]);
   state.config = cfg;
   state.locales = locales;
+  state.runtime = runtime;
   applyTheme(cfg.theme);
   await loadLocale(cfg.language);
-  await refreshAll(true);
+  render(true);
+  await invoke("reveal_main_window");
+
+  // Phase 2: Fast parallel fetch (Tailscale peers + RustDesk status)
+  try {
+    const fast = await invoke<EnvOverview>("get_fast_overview");
+    state.overview = fast;
+    syncWizardDefaults(fast);
+    if (!fast.setupComplete) {
+      state.tab = "wizard";
+    }
+    render();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+
+  // Phase 3: Background health checks (Firewall + Power + Proxy detection)
+  try {
+    const port = state.overview?.rustdesk.directAccessPort ?? cfg.defaultPort;
+    const [health, diag] = await Promise.all([
+      invoke<SystemHealthResult>("get_system_health", { port }),
+      invoke<ClashBypassSnippets>("get_network_diagnostics"),
+    ]);
+    state.diagnostics = diag;
+    if (state.overview) {
+      state.overview.firewall = health.firewall;
+      state.overview.power = health.power;
+      state.overview.setupComplete =
+        state.overview.tailscale.installed &&
+        state.overview.tailscale.loggedIn &&
+        state.overview.rustdesk.installed &&
+        state.overview.rustdesk.serviceRunning &&
+        state.overview.rustdesk.directIpEnabled &&
+        (!health.firewall.supported || health.firewall.strictModeActive);
+      if (!state.overview.setupComplete && state.tab === "dashboard") {
+        state.tab = "wizard";
+      }
+      render();
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+
+  if (cfg.autoCheckUpdates) {
+    void runUpdateCheck(true);
+  }
 }
 
 bootstrap();

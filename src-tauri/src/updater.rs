@@ -1,0 +1,629 @@
+use crate::config::{detect_runtime_mode, exe_dir};
+use crate::models::{ActionResult, AppConfig, RuntimeMode, UpdateCheckResult};
+#[cfg(not(target_os = "windows"))]
+use crate::platform;
+use reqwest::blocking::Client;
+use semver::Version;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const APP_REPO: &str = "yuzhoujun/RustDeskTailscale";
+const RUSTDESK_REPO: &str = "rustdesk/rustdesk";
+
+#[derive(Debug, Clone)]
+pub struct AtomRelease {
+    pub tag: String,
+    pub notes: String,
+    pub link: String,
+}
+
+pub fn apply_mirror(url: &str, preset: &str, custom_prefix: &str) -> String {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://github.com/")
+        || trimmed.starts_with("https://objects.githubusercontent.com/")
+        || trimmed.starts_with("https://raw.githubusercontent.com/"))
+    {
+        return trimmed.to_string();
+    }
+
+    match preset {
+        "ghfast" => format!("https://ghfast.top/{}", trimmed),
+        "gh_proxy" => format!("https://gh-proxy.org/{}", trimmed),
+        "custom" => {
+            let prefix = custom_prefix.trim();
+            if prefix.is_empty() {
+                trimmed.to_string()
+            } else if prefix.ends_with('/') {
+                format!("{}{}", prefix, trimmed)
+            } else {
+                format!("{}/{}", prefix, trimmed)
+            }
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
+fn http_client(timeout_secs: u64) -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent(format!("RustDeskTailscale/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_tag_text(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{}", tag);
+    let close = format!("</{}>", tag);
+    let start_pos = block.find(&open)?;
+    let after_open = block[start_pos..].find('>')? + start_pos + 1;
+    let end_pos = block[after_open..].find(&close)? + after_open;
+    Some(block[after_open..end_pos].trim().to_string())
+}
+
+fn extract_link_href(block: &str) -> Option<String> {
+    let pos = block.find("<link")?;
+    let end = block[pos..].find('>')? + pos;
+    let slice = &block[pos..end];
+    let href_idx = slice.find("href=\"")? + 6;
+    let href_end = slice[href_idx..].find('"')? + href_idx;
+    Some(slice[href_idx..href_end].to_string())
+}
+
+pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRelease> {
+    let mut rest = xml;
+    while let Some(entry_start) = rest.find("<entry>") {
+        let after_start = &rest[entry_start + 7..];
+        let Some(entry_end) = after_start.find("</entry>") else {
+            break;
+        };
+        let entry = &after_start[..entry_end];
+        rest = &after_start[entry_end + 8..];
+
+        let link = extract_link_href(entry).unwrap_or_default();
+        let id_text = extract_tag_text(entry, "id").unwrap_or_default();
+        let title = extract_tag_text(entry, "title").unwrap_or_default();
+
+        let tag = link
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .or_else(|| id_text.rsplit('/').next())
+            .unwrap_or(&title)
+            .trim()
+            .to_string();
+
+        if tag.is_empty() {
+            continue;
+        }
+        let ver_str = tag.trim_start_matches('v');
+        let is_pre = ver_str.contains('-');
+        if is_pre && !include_prerelease {
+            continue;
+        }
+
+        let content_raw = extract_tag_text(entry, "content").unwrap_or_default();
+        let decoded = content_raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"");
+        let notes = strip_html_tags(&decoded);
+
+        return Some(AtomRelease { tag, notes, link });
+    }
+    None
+}
+
+pub fn parse_sha256sums(content: &str, filename: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(file_part) = parts.next() else {
+            continue;
+        };
+        let clean_name = file_part.trim_start_matches('*');
+        if clean_name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash.to_lowercase());
+        }
+    }
+    None
+}
+
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Failed to open {} for SHA256 check: {}", path.display(), e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read file for SHA256: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected_hex.to_lowercase() {
+        return Err(format!(
+            "SHA256 mismatch: expected {}, got {}",
+            expected_hex, actual
+        ));
+    }
+    Ok(())
+}
+
+fn parse_semver(tag: &str) -> Option<Version> {
+    Version::parse(tag.trim().trim_start_matches('v')).ok()
+}
+
+fn expected_app_asset_name(ver_clean: &str) -> String {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    match os {
+        "windows" => {
+            if detect_runtime_mode() == RuntimeMode::Portable {
+                format!("RustDeskTailscale-{}-win-x64-portable.zip", ver_clean)
+            } else {
+                format!("RustDeskTailscale-{}-win-x64-setup.exe", ver_clean)
+            }
+        }
+        "linux" => format!("RustDeskTailscale-{}-linux-amd64.deb", ver_clean),
+        "macos" => {
+            if arch == "aarch64" {
+                format!("RustDeskTailscale-{}-macos-arm64.dmg", ver_clean)
+            } else {
+                format!("RustDeskTailscale-{}-macos-x64.dmg", ver_clean)
+            }
+        }
+        _ => format!("RustDeskTailscale-{}-win-x64-setup.exe", ver_clean),
+    }
+}
+
+pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
+    let current_str = env!("CARGO_PKG_VERSION").to_string();
+    let current_ver = parse_semver(&current_str).unwrap_or_else(|| Version::new(0, 2, 0));
+    let releases_page = format!("https://github.com/{}/releases", APP_REPO);
+
+    let client = match http_client(15) {
+        Ok(c) => c,
+        Err(e) => {
+            return UpdateCheckResult {
+                current_version: current_str.clone(),
+                latest_version: current_str,
+                has_update: false,
+                is_prerelease: false,
+                source: "error".to_string(),
+                asset_name: None,
+                asset_url: None,
+                sha256sums_url: None,
+                release_notes: String::new(),
+                release_page_url: releases_page,
+                error: Some(e),
+            };
+        }
+    };
+
+    // 1. Try GitHub Releases API
+    let api_url = format!("https://api.github.com/repos/{}/releases?per_page=10", APP_REPO);
+    if let Ok(resp) = client.get(&api_url).send() {
+        if resp.status().is_success() {
+            if let Ok(Value::Array(list)) = resp.json::<Value>() {
+                for rel in list {
+                    let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let pre = rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if draft || (pre && !cfg.include_prerelease) {
+                        continue;
+                    }
+                    let tag = rel
+                        .get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let Some(latest_ver) = parse_semver(&tag) else {
+                        continue;
+                    };
+                    let ver_clean = tag.trim_start_matches('v').to_string();
+                    let expected_name = expected_app_asset_name(&ver_clean);
+
+                    let mut asset_name = None;
+                    let mut asset_url = None;
+                    let mut sha_url = None;
+
+                    if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+                        for a in assets {
+                            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let url = a
+                                .get("browser_download_url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if name == "SHA256SUMS.txt" {
+                                sha_url = Some(url.to_string());
+                            }
+                            if name == expected_name {
+                                asset_name = Some(name.to_string());
+                                asset_url = Some(url.to_string());
+                            }
+                        }
+                    }
+
+                    let notes = rel
+                        .get("body")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let html_url = rel
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&releases_page)
+                        .to_string();
+
+                    return UpdateCheckResult {
+                        current_version: current_str,
+                        latest_version: ver_clean,
+                        has_update: latest_ver > current_ver,
+                        is_prerelease: pre,
+                        source: "github-api".to_string(),
+                        asset_name,
+                        asset_url,
+                        sha256sums_url: sha_url,
+                        release_notes: notes,
+                        release_page_url: html_url,
+                        error: None,
+                    };
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to GitHub Releases Atom feed (direct, then mirror)
+    let atom_direct = format!("https://github.com/{}/releases.atom", APP_REPO);
+    let atom_mirror = apply_mirror(&atom_direct, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+    let attempts = if atom_mirror != atom_direct {
+        vec![("github-atom", atom_direct), ("mirror-atom", atom_mirror)]
+    } else {
+        vec![("github-atom", atom_direct)]
+    };
+
+    for (src_label, url) in attempts {
+        if let Ok(resp) = client.get(&url).send() {
+            if resp.status().is_success() {
+                if let Ok(xml) = resp.text() {
+                    if let Some(atom) = parse_atom_releases(&xml, cfg.include_prerelease) {
+                        if let Some(latest_ver) = parse_semver(&atom.tag) {
+                            let ver_clean = atom.tag.trim_start_matches('v').to_string();
+                            let expected_name = expected_app_asset_name(&ver_clean);
+                            let base_dl = format!(
+                                "https://github.com/{}/releases/download/{}",
+                                APP_REPO, atom.tag
+                            );
+                            return UpdateCheckResult {
+                                current_version: current_str,
+                                latest_version: ver_clean,
+                                has_update: latest_ver > current_ver,
+                                is_prerelease: atom.tag.contains('-'),
+                                source: src_label.to_string(),
+                                asset_name: Some(expected_name.clone()),
+                                asset_url: Some(format!("{}/{}", base_dl, expected_name)),
+                                sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
+                                release_notes: atom.notes,
+                                release_page_url: if atom.link.is_empty() {
+                                    releases_page
+                                } else {
+                                    atom.link
+                                },
+                                error: None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    UpdateCheckResult {
+        current_version: current_str.clone(),
+        latest_version: current_str,
+        has_update: false,
+        is_prerelease: false,
+        source: "offline".to_string(),
+        asset_name: None,
+        asset_url: None,
+        sha256sums_url: None,
+        release_notes: String::new(),
+        release_page_url: releases_page,
+        error: Some("Unable to reach GitHub Releases or selected mirror.".to_string()),
+    }
+}
+
+fn download_to_file(client: &Client, url: &str, dest: &Path) -> Result<(), String> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("Download failed ({}): {}", url, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} downloading {}", resp.status(), url));
+    }
+    let mut out =
+        fs::File::create(dest).map_err(|e| format!("Failed to create {}: {}", dest.display(), e))?;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = resp
+            .read(&mut buf)
+            .map_err(|e| format!("Read stream error: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("Write file error: {}", e))?;
+    }
+    Ok(())
+}
+
+pub fn download_and_apply_update(
+    asset_url: &str,
+    asset_name: &str,
+    sha256sums_url: Option<&str>,
+    cfg: &AppConfig,
+) -> ActionResult {
+    let client = match http_client(180) {
+        Ok(c) => c,
+        Err(e) => return ActionResult::err("Failed to initialize downloader.", Some(e)),
+    };
+
+    let dl_url = apply_mirror(asset_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+    let temp_dir = std::env::temp_dir().join("RustDeskTailscaleUpdate");
+    let _ = fs::create_dir_all(&temp_dir);
+    let dest_path = temp_dir.join(asset_name);
+
+    if let Err(e) = download_to_file(&client, &dl_url, &dest_path) {
+        return ActionResult::err("Failed to download update package.", Some(e));
+    }
+
+    if let Some(sha_url) = sha256sums_url {
+        let mirror_sha = apply_mirror(sha_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+        if let Ok(resp) = client.get(&mirror_sha).send() {
+            if resp.status().is_success() {
+                if let Ok(txt) = resp.text() {
+                    if let Some(expected) = parse_sha256sums(&txt, asset_name) {
+                        if let Err(e) = verify_file_sha256(&dest_path, &expected) {
+                            let _ = fs::remove_file(&dest_path);
+                            return ActionResult::err("Update package checksum verification failed.", Some(e));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if detect_runtime_mode() == RuntimeMode::Portable && asset_name.ends_with(".zip") {
+            let current_exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(e) => return ActionResult::err("Cannot resolve executable path.", Some(e.to_string())),
+            };
+            let target_dir = exe_dir();
+            let ps_script = temp_dir.join("apply_portable_update.ps1");
+            let pid = std::process::id();
+            let script_body = format!(
+                r#"$ErrorActionPreference = 'Stop'
+$pidToWait = {pid}
+for ($i = 0; $i -lt 60; $i++) {{
+    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 300
+}}
+$extractDir = '{extract}'
+if (Test-Path $extractDir) {{ Remove-Item -Recurse -Force $extractDir }}
+Expand-Archive -Path '{zip}' -DestinationPath $extractDir -Force
+$newExe = Get-ChildItem -Path $extractDir -Filter '*.exe' | Select-Object -First 1
+if (-not $newExe) {{ throw 'No executable found in portable archive.' }}
+Copy-Item -Path $newExe.FullName -Destination '{exe}' -Force
+$newLocales = Join-Path $extractDir 'locales'
+if (Test-Path $newLocales) {{
+    New-Item -ItemType Directory -Force '{locales}' | Out-Null
+    Copy-Item -Path (Join-Path $newLocales '*.json') -Destination '{locales}' -Force
+}}
+Start-Process -FilePath '{exe}'
+"#,
+                pid = pid,
+                extract = temp_dir.join("extracted").to_string_lossy().replace('\'', "''"),
+                zip = dest_path.to_string_lossy().replace('\'', "''"),
+                exe = current_exe.to_string_lossy().replace('\'', "''"),
+                locales = target_dir.join("locales").to_string_lossy().replace('\'', "''"),
+            );
+            if let Err(e) = fs::write(&ps_script, script_body) {
+                return ActionResult::err("Failed to write portable updater script.", Some(e.to_string()));
+            }
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            match Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                    &ps_script.to_string_lossy(),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+            {
+                Ok(_) => ActionResult::ok("PORTABLE_UPDATE_READY", Some(dest_path.to_string_lossy().to_string())),
+                Err(e) => ActionResult::err("Failed to launch portable updater.", Some(e.to_string())),
+            }
+        } else {
+            match Command::new(&dest_path).spawn() {
+                Ok(_) => ActionResult::ok("INSTALLER_LAUNCHED", Some(dest_path.to_string_lossy().to_string())),
+                Err(e) => ActionResult::err("Failed to launch downloaded installer.", Some(e.to_string())),
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = platform::open_folder(&temp_dir);
+        ActionResult::ok(
+            format!("Update downloaded to {}", dest_path.display()),
+            None,
+        )
+    }
+}
+
+pub fn download_rustdesk_win_installer(cfg: &AppConfig) -> Result<PathBuf, String> {
+    let client = http_client(180)?;
+    let api_url = format!("https://api.github.com/repos/{}/releases/latest", RUSTDESK_REPO);
+    let mut chosen_url: Option<String> = None;
+    let mut chosen_name: Option<String> = None;
+
+    if let Ok(resp) = client.get(&api_url).send() {
+        if resp.status().is_success() {
+            if let Ok(rel) = resp.json::<Value>() {
+                if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+                    // Prefer x86_64.exe or x86_64.msi
+                    for ext in ["x86_64.exe", "x86_64.msi"] {
+                        for a in assets {
+                            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            if name.ends_with(ext) && !name.contains("sciter") {
+                                chosen_name = Some(name.to_string());
+                                chosen_url = a
+                                    .get("browser_download_url")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+                                break;
+                            }
+                        }
+                        if chosen_url.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback to releases.atom when GitHub API is rate-limited
+    if chosen_url.is_none() {
+        let atom_url = apply_mirror(
+            &format!("https://github.com/{}/releases.atom", RUSTDESK_REPO),
+            &cfg.mirror_preset,
+            &cfg.custom_mirror_prefix,
+        );
+        if let Ok(resp) = client.get(&atom_url).send() {
+            if resp.status().is_success() {
+                if let Ok(xml) = resp.text() {
+                    if let Some(atom) = parse_atom_releases(&xml, false) {
+                        let ver = atom.tag.trim_start_matches('v');
+                        let name = format!("rustdesk-{}-x86_64.exe", ver);
+                        chosen_url = Some(format!(
+                            "https://github.com/{}/releases/download/{}/{}",
+                            RUSTDESK_REPO, atom.tag, name
+                        ));
+                        chosen_name = Some(name);
+                    }
+                }
+            }
+        }
+    }
+
+    let raw_url = chosen_url.ok_or_else(|| "Could not resolve RustDesk release asset.".to_string())?;
+    let name = chosen_name.unwrap_or_else(|| "rustdesk-x86_64.exe".to_string());
+    let mirrored = apply_mirror(&raw_url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+
+    let dest = std::env::temp_dir().join(&name);
+    download_to_file(&client, &mirrored, &dest)?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applies_mirrors_only_to_github_urls() {
+        let gh = "https://github.com/yuzhoujun/RustDeskTailscale/releases/download/v0.1.0/app.exe";
+        assert_eq!(apply_mirror(gh, "github_direct", ""), gh);
+        assert_eq!(apply_mirror(gh, "ghfast", ""), format!("https://ghfast.top/{}", gh));
+        assert_eq!(apply_mirror(gh, "gh_proxy", ""), format!("https://gh-proxy.org/{}", gh));
+        assert_eq!(
+            apply_mirror(gh, "custom", "https://mirror.example.com"),
+            format!("https://mirror.example.com/{}", gh)
+        );
+        let non_gh = "https://pkgs.tailscale.com/stable/tailscale-setup.msi";
+        assert_eq!(apply_mirror(non_gh, "ghfast", ""), non_gh);
+    }
+
+    #[test]
+    fn parses_atom_releases_and_skips_prerelease_by_default() {
+        let xml = r#"<feed>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.3.0-beta.1</id>
+            <link rel="alternate" type="text/html" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.3.0-beta.1"/>
+            <title>v0.3.0-beta.1</title>
+            <content type="html">&lt;p&gt;Beta notes&lt;/p&gt;</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.2.0</id>
+            <link rel="alternate" type="text/html" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.2.0"/>
+            <title>v0.2.0</title>
+            <content type="html">&lt;ul&gt;&lt;li&gt;Mirror support&lt;/li&gt;&lt;/ul&gt;</content>
+          </entry>
+        </feed>"#;
+
+        let stable = parse_atom_releases(xml, false).unwrap();
+        assert_eq!(stable.tag, "v0.2.0");
+        assert_eq!(stable.notes, "Mirror support");
+
+        let pre = parse_atom_releases(xml, true).unwrap();
+        assert_eq!(pre.tag, "v0.3.0-beta.1");
+    }
+
+    #[test]
+    fn parses_sha256sums_correctly() {
+        let txt = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  RustDeskTailscale-0.2.0-win-x64-setup.exe\n";
+        let hash = parse_sha256sums(txt, "RustDeskTailscale-0.2.0-win-x64-setup.exe").unwrap();
+        assert_eq!(
+            hash,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert!(parse_sha256sums(txt, "other.zip").is_none());
+    }
+}

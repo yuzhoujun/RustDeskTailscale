@@ -14,26 +14,83 @@ impl Default for ConnectionMode {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RuntimeMode {
+    Portable,
+    Installed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub mode: RuntimeMode,
+    pub exe_dir: String,
+    pub config_dir: String,
+    pub locales_dir: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+}
+
+fn default_language() -> String {
+    "auto".to_string()
+}
+
+fn default_port() -> u16 {
+    21118
+}
+
+fn default_close_to_tray() -> bool {
+    true
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_mirror_preset() -> String {
+    "github_direct".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_port")]
     pub default_port: u16,
+    #[serde(default)]
     pub peer_ports: HashMap<String, u16>,
+    #[serde(default)]
     pub connection_mode: ConnectionMode,
+    #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_mirror_preset")]
+    pub mirror_preset: String,
+    #[serde(default)]
+    pub custom_mirror_prefix: String,
+    #[serde(default)]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub include_prerelease: bool,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            language: "auto".to_string(),
-            default_port: 21118,
+            language: default_language(),
+            default_port: default_port(),
             peer_ports: HashMap::new(),
             connection_mode: ConnectionMode::TailscaleDirect,
-            close_to_tray: true,
-            theme: "system".to_string(),
+            close_to_tray: default_close_to_tray(),
+            theme: default_theme(),
+            mirror_preset: default_mirror_preset(),
+            custom_mirror_prefix: String::new(),
+            auto_check_updates: false,
+            include_prerelease: false,
         }
     }
 }
@@ -48,6 +105,47 @@ pub struct PeerInfo {
     pub ipv6: Option<String>,
     pub dns_name: String,
     pub effective_port: u16,
+    pub connection_type: String,
+    pub cur_addr: Option<String>,
+    pub relay: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingResult {
+    pub ip: String,
+    pub reachable: bool,
+    pub mode: String,
+    pub endpoint: Option<String>,
+    pub latency_ms: Option<f64>,
+    pub raw_output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashBypassSnippets {
+    pub detected_proxies: Vec<String>,
+    pub yaml_snippet: String,
+    pub js_override_snippet: String,
+    pub js_merge_snippet: String,
+    pub v2rayn_snippet: String,
+    pub singbox_snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub is_prerelease: bool,
+    pub source: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub sha256sums_url: Option<String>,
+    pub release_notes: String,
+    pub release_page_url: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -119,6 +217,13 @@ pub struct EnvOverview {
     pub firewall: FirewallStatus,
     pub power: PowerHealthStatus,
     pub setup_complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemHealthResult {
+    pub firewall: FirewallStatus,
+    pub power: PowerHealthStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

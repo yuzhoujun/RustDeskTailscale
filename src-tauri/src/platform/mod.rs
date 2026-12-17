@@ -1,5 +1,6 @@
 use crate::models::{
-    ActionResult, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
+    RustDeskStatus,
 };
 
 #[cfg(target_os = "windows")]
@@ -21,6 +22,7 @@ pub fn os_name() -> String {
     std::env::consts::OS.to_string()
 }
 
+#[allow(dead_code)]
 pub fn is_admin() -> bool {
     imp::is_admin()
 }
@@ -53,8 +55,8 @@ pub fn set_tailscale_unattended(enabled: bool) -> ActionResult {
     imp::set_tailscale_unattended(enabled)
 }
 
-pub fn install_rustdesk() -> ActionResult {
-    imp::install_rustdesk()
+pub fn install_rustdesk(cfg: &AppConfig) -> ActionResult {
+    imp::install_rustdesk(cfg)
 }
 
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {

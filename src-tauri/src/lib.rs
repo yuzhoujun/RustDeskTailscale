@@ -2,9 +2,11 @@ mod commands;
 mod config;
 mod i18n;
 mod models;
+mod network;
 mod platform;
 mod rustdesk_toml;
 mod tailscale;
+mod updater;
 
 use commands::AppState;
 use models::{PeerInfo, RustDeskDeployOptions};
@@ -190,6 +192,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             exiting: AtomicBool::new(false),
+            start_in_tray: AtomicBool::new(start_in_tray),
+            revealed: AtomicBool::new(false),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
@@ -261,15 +265,13 @@ pub fn run() {
             }
             let _tray = tray_builder.build(app)?;
 
-            let cfg = config::load_config();
-            let handle_for_peers = handle.clone();
-            std::thread::spawn(move || {
-                let peers = tailscale::get_status(&cfg).peers;
-                let _ = tray_helper::refresh_tray_menu(&handle_for_peers, &peers);
-            });
-
-            if !start_in_tray {
-                show_main_window(&handle);
+            if start_in_tray {
+                let cfg = config::load_config();
+                let handle_for_peers = handle.clone();
+                std::thread::spawn(move || {
+                    let peers = tailscale::get_status(&cfg).peers;
+                    let _ = tray_helper::refresh_tray_menu(&handle_for_peers, &peers);
+                });
             }
 
             Ok(())
@@ -288,8 +290,16 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::reveal_main_window,
+            commands::get_runtime_info,
+            commands::get_fast_overview,
+            commands::get_system_health,
             commands::get_env_overview,
             commands::refresh_peers,
+            commands::ping_peer,
+            commands::get_network_diagnostics,
+            commands::check_app_update,
+            commands::download_and_apply_update,
             commands::get_app_config,
             commands::save_app_config,
             commands::list_locales,

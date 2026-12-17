@@ -23,6 +23,12 @@
   - 实时展示 tailnet 设备列表、系统类型、在线状态、Tailscale IP、MagicDNS 与单设备独立端口设置。
   - 双击任意在线设备即可拉起 `RustDesk --connect <ip>:<port>`。
   - 支持单实例互斥、`--tray` 静默开机自启、关闭窗口最小化到托盘。
+- **P2P / DERP 实时诊断与 Clash TUN 绕过**
+  - 直观展示每台设备的链路状态（`P2P 直连` 或 `DERP 中继`），支持一键 `tailscale ping` 测试实时延迟与打洞端点。
+  - 自动检测 Clash Verge / Mihomo / sing-box / v2rayN 等代理进程，生成可一键复制的 Clash YAML 规则与 Clash Verge 全局扩展 JS 脚本，防止 TUN 接管 `tailscaled.exe` UDP 打洞。
+- **国内镜像加速与安装版/便携版双形态自更新**
+  - 自动识别**安装版**（NSIS 原地升级）与**便携版**（存在 `.portable` 或 `data/` 时数据随目录，支持下载 `.zip` 自替换升级）。
+  - 严格离线优先的更新检测（GitHub API + `releases.atom` 限流兜底 + `SHA256SUMS.txt` 校验），支持 **GitHub 官方直连 / `ghfast.top` / `gh-proxy.org` / 自定义镜像前缀**，并同步用于加速拉取 RustDesk 官方安装包（安装前校验官方数字签名）。
 - **开放 JSON 语言包**
   - 内置 `en-US` 与 `zh-CN`，并支持免编译读取外置 `locales/*.json` 翻译文件。详见 [locales/README.md](locales/README.md)。
 - **跨平台架构准备**

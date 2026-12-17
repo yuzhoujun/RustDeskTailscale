@@ -1,11 +1,13 @@
 use crate::models::{
-    ActionResult, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
+    RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[allow(dead_code)]
 pub fn is_admin() -> bool {
     Command::new("id")
         .arg("-u")
@@ -141,7 +143,7 @@ pub fn set_tailscale_unattended(_enabled: bool) -> ActionResult {
     ActionResult::ok("Linux tailscaled runs as a systemd daemon by default.", None)
 }
 
-pub fn install_rustdesk() -> ActionResult {
+pub fn install_rustdesk(_cfg: &AppConfig) -> ActionResult {
     ActionResult::err(
         "Install the official .deb package from RustDesk GitHub Releases.",
         Some("https://github.com/rustdesk/rustdesk/releases/latest".to_string()),

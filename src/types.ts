@@ -1,4 +1,15 @@
 export type ConnectionMode = "tailscaleDirect" | "selfHostedPublic";
+export type RuntimeMode = "portable" | "installed";
+
+export interface RuntimeInfo {
+  mode: RuntimeMode;
+  exeDir: string;
+  configDir: string;
+  localesDir: string;
+  version: string;
+  os: string;
+  arch: string;
+}
 
 export interface AppConfig {
   language: string;
@@ -7,6 +18,10 @@ export interface AppConfig {
   connectionMode: ConnectionMode;
   closeToTray: boolean;
   theme: string;
+  mirrorPreset: string;
+  customMirrorPrefix: string;
+  autoCheckUpdates: boolean;
+  includePrerelease: boolean;
 }
 
 export interface PeerInfo {
@@ -17,6 +32,41 @@ export interface PeerInfo {
   ipv6: string | null;
   dnsName: string;
   effectivePort: number;
+  connectionType: string;
+  curAddr: string | null;
+  relay: string | null;
+}
+
+export interface PingResult {
+  ip: string;
+  reachable: boolean;
+  mode: string;
+  endpoint: string | null;
+  latencyMs: number | null;
+  rawOutput: string;
+}
+
+export interface ClashBypassSnippets {
+  detectedProxies: string[];
+  yamlSnippet: string;
+  jsOverrideSnippet: string;
+  jsMergeSnippet: string;
+  v2raynSnippet: string;
+  singboxSnippet: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  isPrerelease: boolean;
+  source: string;
+  assetName: string | null;
+  assetUrl: string | null;
+  sha256sumsUrl: string | null;
+  releaseNotes: string;
+  releasePageUrl: string;
+  error: string | null;
 }
 
 export interface TailscaleStatus {
@@ -76,6 +126,11 @@ export interface EnvOverview {
   firewall: FirewallStatus;
   power: PowerHealthStatus;
   setupComplete: boolean;
+}
+
+export interface SystemHealthResult {
+  firewall: FirewallStatus;
+  power: PowerHealthStatus;
 }
 
 export interface SelfHostedServerInput {

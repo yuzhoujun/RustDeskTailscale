@@ -1,11 +1,13 @@
 use crate::models::{
-    ActionResult, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
+    RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[allow(dead_code)]
 pub fn is_admin() -> bool {
     false
 }
@@ -109,7 +111,7 @@ pub fn set_tailscale_unattended(_enabled: bool) -> ActionResult {
     ActionResult::ok("Use macOS Tailscale menu bar app for background login item.", None)
 }
 
-pub fn install_rustdesk() -> ActionResult {
+pub fn install_rustdesk(_cfg: &AppConfig) -> ActionResult {
     ActionResult::err(
         "Install RustDesk via Homebrew (`brew install --cask rustdesk`) or GitHub Releases.",
         Some("https://github.com/rustdesk/rustdesk/releases/latest".to_string()),

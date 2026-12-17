@@ -1,18 +1,87 @@
 use crate::config;
 use crate::i18n;
 use crate::models::{
-    ActionResult, AppConfig, EnvOverview, LocalePack, LocaleSummary, RustDeskDeployOptions,
-    TailscaleStatus,
+    ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
+    LocaleSummary, PingResult, PowerHealthStatus, RuntimeInfo, RustDeskDeployOptions,
+    SystemHealthResult, TailscaleStatus, UpdateCheckResult,
 };
+use crate::network;
 use crate::platform;
 use crate::tailscale;
 use crate::tray_helper;
+use crate::updater;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
 pub struct AppState {
-    pub exiting: std::sync::atomic::AtomicBool,
+    pub exiting: AtomicBool,
+    pub start_in_tray: AtomicBool,
+    pub revealed: AtomicBool,
+}
+
+#[tauri::command]
+pub fn reveal_main_window(app: AppHandle, state: State<AppState>) {
+    if !state.start_in_tray.load(Ordering::SeqCst)
+        && !state.revealed.swap(true, Ordering::SeqCst)
+    {
+        crate::show_main_window(&app);
+    }
+}
+
+#[tauri::command]
+pub fn get_runtime_info() -> RuntimeInfo {
+    config::get_runtime_info()
+}
+
+#[tauri::command]
+pub async fn get_fast_overview(app: AppHandle) -> Result<EnvOverview, String> {
+    let cfg = config::load_config();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (ts, rd) = std::thread::scope(|s| {
+            let t_handle = s.spawn(|| tailscale::get_status(&cfg));
+            let r_handle = s.spawn(|| platform::get_rustdesk_status(cfg.default_port));
+            (t_handle.join().unwrap(), r_handle.join().unwrap())
+        });
+
+        let _ = tray_helper::refresh_tray_menu(&app_clone, &ts.peers);
+        let setup_complete =
+            ts.installed && ts.logged_in && rd.installed && rd.service_running && rd.direct_ip_enabled;
+
+        EnvOverview {
+            os: platform::os_name(),
+            is_admin: false,
+            tailscale: ts,
+            rustdesk: rd,
+            firewall: FirewallStatus {
+                supported: cfg!(target_os = "windows"),
+                details: "Checking...".to_string(),
+                ..Default::default()
+            },
+            power: PowerHealthStatus::default(),
+            setup_complete,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_system_health(port: Option<u16>) -> Result<SystemHealthResult, String> {
+    let cfg = config::load_config();
+    let target_port = port.unwrap_or(cfg.default_port);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (firewall, power) = std::thread::scope(|s| {
+            let f_handle = s.spawn(|| platform::get_firewall_status(target_port));
+            let p_handle = s.spawn(platform::get_power_health);
+            (f_handle.join().unwrap(), p_handle.join().unwrap())
+        });
+        SystemHealthResult { firewall, power }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -20,11 +89,18 @@ pub async fn get_env_overview(app: AppHandle) -> Result<EnvOverview, String> {
     let cfg = config::load_config();
     let app_clone = app.clone();
     let overview = tauri::async_runtime::spawn_blocking(move || {
-        let ts = tailscale::get_status(&cfg);
-        let rd = platform::get_rustdesk_status(cfg.default_port);
+        let (ts, rd, pwr) = std::thread::scope(|s| {
+            let t_handle = s.spawn(|| tailscale::get_status(&cfg));
+            let r_handle = s.spawn(|| platform::get_rustdesk_status(cfg.default_port));
+            let p_handle = s.spawn(platform::get_power_health);
+            (
+                t_handle.join().unwrap(),
+                r_handle.join().unwrap(),
+                p_handle.join().unwrap(),
+            )
+        });
         let port = rd.direct_access_port.unwrap_or(cfg.default_port);
         let fw = platform::get_firewall_status(port);
-        let pwr = platform::get_power_health();
 
         let setup_complete = ts.installed
             && ts.logged_in
@@ -37,7 +113,7 @@ pub async fn get_env_overview(app: AppHandle) -> Result<EnvOverview, String> {
 
         EnvOverview {
             os: platform::os_name(),
-            is_admin: platform::is_admin(),
+            is_admin: false,
             tailscale: ts,
             rustdesk: rd,
             firewall: fw,
@@ -65,6 +141,65 @@ pub async fn refresh_peers(app: AppHandle) -> Result<TailscaleStatus, String> {
 }
 
 #[tauri::command]
+pub async fn ping_peer(ip: String) -> Result<PingResult, String> {
+    tauri::async_runtime::spawn_blocking(move || tailscale::ping_peer(ip.trim()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_network_diagnostics() -> Result<ClashBypassSnippets, String> {
+    let cfg = config::load_config();
+    tauri::async_runtime::spawn_blocking(move || {
+        let rd = platform::get_rustdesk_status(cfg.default_port);
+        let port = rd.direct_access_port.unwrap_or(cfg.default_port);
+        network::generate_clash_bypass_snippets(port)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<UpdateCheckResult, String> {
+    let cfg = config::load_config();
+    tauri::async_runtime::spawn_blocking(move || updater::check_app_update(&cfg))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn download_and_apply_update(
+    app: AppHandle,
+    asset_url: String,
+    asset_name: String,
+    sha256sums_url: Option<String>,
+) -> Result<ActionResult, String> {
+    let cfg = config::load_config();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_apply_update(&asset_url, &asset_name, sha256sums_url.as_deref(), &cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if res.success
+        && (res.message == "PORTABLE_UPDATE_READY" || res.message == "INSTALLER_LAUNCHED")
+    {
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            let state = app_clone.state::<AppState>();
+            state.exiting.store(true, Ordering::SeqCst);
+            if let Some(w) = app_clone.get_webview_window("main") {
+                let _ = w.destroy();
+            }
+            app_clone.exit(0);
+        });
+    }
+
+    Ok(res)
+}
+
+#[tauri::command]
 pub fn get_app_config() -> AppConfig {
     config::load_config()
 }
@@ -81,8 +216,8 @@ pub fn list_locales() -> Vec<LocaleSummary> {
 }
 
 #[tauri::command]
-pub fn get_locale_pack(code: String) -> LocalePack {
-    i18n::get_locale_pack(&code)
+pub fn get_locale_pack(code: String, hint: Option<String>) -> LocalePack {
+    i18n::get_locale_pack(&code, hint.as_deref())
 }
 
 #[tauri::command]
@@ -114,7 +249,8 @@ pub async fn set_tailscale_unattended(enabled: bool) -> Result<ActionResult, Str
 
 #[tauri::command]
 pub async fn install_rustdesk() -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(platform::install_rustdesk)
+    let cfg = config::load_config();
+    tauri::async_runtime::spawn_blocking(move || platform::install_rustdesk(&cfg))
         .await
         .map_err(|e| e.to_string())
 }
@@ -195,9 +331,7 @@ pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<ActionResu
 
 #[tauri::command]
 pub fn exit_application(app: AppHandle, state: State<AppState>) {
-    state
-        .exiting
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.exiting.store(true, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.destroy();
     }

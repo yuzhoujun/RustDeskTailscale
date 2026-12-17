@@ -23,6 +23,12 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
   - Lists tailnet devices with online status, Tailscale IP, MagicDNS, and per-device editable ports.
   - Double-click any online peer to launch `RustDesk --connect <ip>:<port>`.
   - Single-instance enforcement, `--tray` silent autostart, and close-to-tray mode.
+- **P2P / DERP Diagnostics & Clash TUN Bypass**
+  - Displays live peer route status (`P2P Direct` vs `DERP Relay`) and provides one-click `tailscale ping` latency & endpoint testing.
+  - Detects active Clash/Mihomo/sing-box/v2rayN processes and generates copyable YAML rules & Clash Verge JS Global Override scripts so `tailscaled.exe` UDP hole-punching and `100.64.0.0/10` bypass TUN.
+- **Mirror Acceleration & Dual-Mode Self-Updater**
+  - Supports **Installed** (NSIS in-place upgrade) and **Portable** (`.portable` / `data/` self-contained + zip self-replace) runtime modes.
+  - Offline-first update checks via GitHub Releases API + `releases.atom` fallback + `SHA256SUMS.txt` verification, with selectable mirrors (`GitHub Direct`, `ghfast.top`, `gh-proxy.org`, or custom prefix) also applied to official RustDesk downloads (Authenticode-verified).
 - **Open JSON Language Packs**
   - Built-in `en-US` and `zh-CN` packs plus zero-recompile external `locales/*.json` loading. See [locales/README.md](locales/README.md).
 - **Cross-Platform Architecture**
@@ -44,8 +50,10 @@ RustDeskTailscale/
 │       ├── config.rs         # Persistent user config.json
 │       ├── i18n.rs           # Built-in + external locale loader
 │       ├── models.rs         # Shared typed models
+│       ├── network.rs        # Proxy detection & Clash TUN bypass generator
 │       ├── rustdesk_toml.rs  # Lossless toml_edit parser & patcher
-│       ├── tailscale.rs      # tailscale status --json CLI integration
+│       ├── tailscale.rs      # tailscale status --json & ping integration
+│       ├── updater.rs        # Mirror downloader & dual-mode self-updater
 │       └── platform/         # OS adapters (windows.rs, linux.rs, macos.rs)
 ├── docs/                     # Research & supplementary notes
 ├── legacy/                   # Archived .NET 4.8 WinForms & PowerShell prototypes

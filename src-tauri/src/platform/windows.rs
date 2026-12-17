@@ -1,8 +1,10 @@
 use crate::models::{
-    ActionResult, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
+    RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use crate::tailscale::configure_hidden_command;
+use crate::updater;
 use chrono::Local;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,7 @@ use std::process::Command;
 const FW_RULE_TCP: &str = "RustDeskTailscale - Direct IP (Tailscale Only)";
 const FW_RULE_UDP: &str = "RustDeskTailscale - Direct IP UDP (Tailscale Only)";
 
+#[allow(dead_code)]
 pub fn is_admin() -> bool {
     let mut cmd = Command::new("net");
     cmd.args(["session"]);
@@ -465,7 +468,44 @@ Write-Result $true 'Tailscale unattended mode updated.' $out
     run_elevated_powershell(&script)
 }
 
-pub fn install_rustdesk() -> ActionResult {
+pub fn install_rustdesk(cfg: &AppConfig) -> ActionResult {
+    if cfg.mirror_preset != "github_direct" {
+        if let Ok(installer_path) = updater::download_rustdesk_win_installer(cfg) {
+            let ext = installer_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let path_escaped = installer_path.to_string_lossy().replace('\'', "''");
+            let install_cmd = if ext == "msi" {
+                format!("$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i','{p}','/qn','/norestart') -Wait -PassThru", p = path_escaped)
+            } else {
+                format!("$p = Start-Process -FilePath '{p}' -ArgumentList @('--silent-install') -Wait -PassThru", p = path_escaped)
+            };
+            let script = format!(
+                r#"
+$file = '{p}'
+$sig = Get-AuthenticodeSignature -FilePath $file
+if ($sig.Status -ne 'Valid') {{
+    Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+    Write-Result $false "Installer digital signature check failed ($($sig.Status)). Aborted." $null
+    exit 1
+}}
+{install_cmd}
+Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+if ($p.ExitCode -ne 0) {{
+    Write-Result $false "RustDesk installer exited with code $($p.ExitCode)." $null
+    exit 1
+}}
+Write-Result $true 'Official RustDesk installed via mirror (signature verified).' "Signer: $($sig.SignerCertificate.Subject)"
+"#,
+                p = path_escaped,
+                install_cmd = install_cmd
+            );
+            return run_elevated_powershell(&script);
+        }
+    }
+
     let script = r#"
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 if (-not $winget) {

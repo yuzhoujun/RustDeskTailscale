@@ -1,5 +1,5 @@
-use crate::config::app_config_dir;
-use crate::models::{LocaleMeta, LocalePack, LocaleSummary};
+use crate::config::{app_config_dir, detect_runtime_mode, exe_dir};
+use crate::models::{LocaleMeta, LocalePack, LocaleSummary, RuntimeMode};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -9,13 +9,15 @@ const BUILTIN_EN_US: &str = include_str!("../../locales/en-US.json");
 const BUILTIN_ZH_CN: &str = include_str!("../../locales/zh-CN.json");
 
 pub fn user_locales_dir() -> PathBuf {
-    app_config_dir().join("locales")
+    if detect_runtime_mode() == RuntimeMode::Portable {
+        exe_dir().join("locales")
+    } else {
+        app_config_dir().join("locales")
+    }
 }
 
 fn exe_locales_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("locales")))
+    Some(exe_dir().join("locales"))
 }
 
 fn parse_locale_json(raw: &str, fallback_code: &str, source: &str) -> Result<LocalePack, String> {
@@ -122,64 +124,33 @@ pub fn list_locales() -> Vec<LocaleSummary> {
         .collect()
 }
 
-pub fn resolve_auto_locale() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(lang) = std::env::var("LANG") {
-            if lang.to_lowercase().starts_with("zh") {
-                return "zh-CN".to_string();
-            }
-        }
-        // Check Windows UI culture via GetUserDefaultUILanguage-friendly env/registry fallback
-        if let Some(code) = detect_windows_ui_lang() {
-            if code.to_lowercase().starts_with("zh") {
-                return "zh-CN".to_string();
-            }
+pub fn resolve_auto_locale(hint: Option<&str>) -> String {
+    if let Some(h) = hint {
+        if h.to_lowercase().starts_with("zh") {
+            return "zh-CN".to_string();
         }
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(val) = std::env::var(var) {
-                if val.to_lowercase().starts_with("zh") {
-                    return "zh-CN".to_string();
-                }
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            if val.to_lowercase().starts_with("zh") {
+                return "zh-CN".to_string();
             }
         }
     }
     "en-US".to_string()
 }
 
-#[cfg(target_os = "windows")]
-fn detect_windows_ui_lang() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "[System.Globalization.CultureInfo]::CurrentUICulture.Name",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if out.status.success() {
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !s.is_empty() {
-            return Some(s);
-        }
-    }
-    None
+pub fn get_locale_pack(requested_code: &str, hint: Option<&str>) -> LocalePack {
+    get_locale_pack_from_dirs(requested_code, hint, &default_search_dirs())
 }
 
-pub fn get_locale_pack(requested_code: &str) -> LocalePack {
-    get_locale_pack_from_dirs(requested_code, &default_search_dirs())
-}
-
-pub fn get_locale_pack_from_dirs(requested_code: &str, dirs: &[PathBuf]) -> LocalePack {
+pub fn get_locale_pack_from_dirs(
+    requested_code: &str,
+    hint: Option<&str>,
+    dirs: &[PathBuf],
+) -> LocalePack {
     let code = if requested_code == "auto" || requested_code.trim().is_empty() {
-        resolve_auto_locale()
+        resolve_auto_locale(hint)
     } else {
         requested_code.to_string()
     };
@@ -235,7 +206,7 @@ mod tests {
         }"#;
         fs::write(tmp.join("ja-JP.json"), custom).unwrap();
 
-        let pack = get_locale_pack_from_dirs("ja-JP", &[tmp.clone()]);
+        let pack = get_locale_pack_from_dirs("ja-JP", None, &[tmp.clone()]);
         assert_eq!(pack.meta.code, "ja-JP");
         assert_eq!(pack.source, "external");
         assert_eq!(pack.messages.get("nav.dashboard").unwrap(), "ダッシュボード");

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### Added
+- **Mirror-Accelerated Downloads & RustDesk Signature Check**: Added configurable download sources (`GitHub Official Direct`, `ghfast.top`, `gh-proxy.org`, and `Custom Mirror Prefix`) for both app updates and official RustDesk installer downloads, verifying Windows Authenticode digital signatures (`Get-AuthenticodeSignature`) before running downloaded installers.
+- **Dual-Mode Runtime (Installed vs. Portable) & Offline-First Updater**:
+  - Automatically detects Portable mode (when `.portable` or `data/` exists next to the executable) versus Installed mode (`%APPDATA%\RustDeskTailscale\`), isolating portable `config.json` and `locales/` cleanly.
+  - Added offline-first self-update checks (manual or opt-in startup check) using GitHub Releases API with `releases.atom` fallback (direct or mirrored), `SHA256SUMS.txt` verification, NSIS in-place upgrade launch, and self-replacing Portable `.zip` update script.
+- **P2P / DERP Diagnostics & Clash TUN Bypass Generator**:
+  - Added live peer route badges (`P2P Direct` vs `DERP Relay`) from `tailscale status --json` and inline `tailscale ping` latency/endpoint probing.
+  - Added a dedicated **P2P & Proxy** diagnostics tab that detects common proxy clients (Clash Verge, Mihomo, sing-box, v2rayN) and generates all-in-one Clash/Mihomo YAML rules, Clash Verge / Mihomo Party JS Global Scripts (New & Merge modes with 3-step guide), plus v2rayN and sing-box bypass snippets to keep `tailscaled.exe` UDP traversal and `100.64.0.0/10` direct.
+
+### Changed
+- Updated Ubuntu GitHub Actions dependencies to include `libssl-dev` and `pkg-config` for `reqwest` (`native-tls`).
+- Eliminated startup white flash and slow PowerShell locale probe by loading system locale hints from the frontend, revealing the window after the first themed frame, and parallelizing `get_fast_overview` + background `get_system_health`.
+
+### Fixed
+- Fixed scroll jumping on copy/toast actions across all views by decoupling `#toast-root` from full-page re-renders and preserving `.main` scroll position.
+- Improved `tailscale ping` parsing (`--c 8`) to accurately report direct P2P endpoints and latencies whenever DISCO NAT traversal upgrades past initial DERP packets.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added
@@ -34,5 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.1.0

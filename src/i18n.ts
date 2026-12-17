@@ -9,7 +9,10 @@ export async function loadLocalesList(): Promise<LocaleSummary[]> {
 }
 
 export async function loadLocale(code: string): Promise<LocalePack> {
-  const pack = await invoke<LocalePack>("get_locale_pack", { code });
+  const pack = await invoke<LocalePack>("get_locale_pack", {
+    code,
+    hint: navigator.language || null,
+  });
   currentMessages = pack.messages;
   currentCode = pack.meta.code;
   return pack;
