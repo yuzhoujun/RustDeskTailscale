@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       sync_release_tag:
@@ -42,7 +40,7 @@ jobs:
           git remote remove gitcode 2>/dev/null || true
           git remote add gitcode "https://${GITCODE_OWNER}:${ATOMGIT}@gitcode.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
           git push --force gitcode "refs/remotes/origin/main:refs/heads/main"
-          git push --tags gitcode
+          git push --force --tags gitcode
 
       - name: Backfill GitHub Release assets to AtomGit (optional)
         if: github.event_name == 'workflow_dispatch' && inputs.sync_release_tag != ''
