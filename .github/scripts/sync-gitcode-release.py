@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -80,37 +81,49 @@ def delete_existing_asset_if_needed(base_api: str, token: str, tag: str, release
                 print(f"[gitcode] Note: delete response: {d_data}")
 
 
-def upload_asset(base_api: str, token: str, tag: str, filepath: Path):
+def upload_asset(base_api: str, token: str, tag: str, filepath: Path, max_attempts: int = 3):
     filename = filepath.name
     tag_q = urllib.parse.quote(tag, safe="")
     name_q = urllib.parse.quote(filename, safe="")
-    u_status, u_data = api_request(
-        "GET",
-        f"{base_api}/releases/{tag_q}/upload_url?file_name={name_q}",
-        token,
-    )
-    if u_status != 200 or not isinstance(u_data, dict):
-        raise RuntimeError(f"Failed to get upload_url for {filename}: HTTP {u_status} -> {u_data}")
-
-    upload_url = u_data.get("url") or u_data.get("upload_url")
-    if not upload_url:
-        raise RuntimeError(f"upload_url response missing 'url' for {filename}: {u_data}")
-
-    cmd = ["curl", "-fsSL", "-X", "PUT", "--upload-file", str(filepath)]
-    extra_headers = u_data.get("headers")
-    if isinstance(extra_headers, dict):
-        for k, v in extra_headers.items():
-            cmd.extend(["-H", f"{k}: {v}"])
-    cmd.append(upload_url)
-
     size_mb = filepath.stat().st_size / (1024 * 1024)
-    print(f"[gitcode] Uploading {filename} ({size_mb:.2f} MiB)...")
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(
-            f"curl upload failed for {filename} (exit {res.returncode}): {res.stderr.strip()}"
+
+    last_err = None
+    for attempt in range(1, max_attempts + 1):
+        u_status, u_data = api_request(
+            "GET",
+            f"{base_api}/releases/{tag_q}/upload_url?file_name={name_q}",
+            token,
         )
-    print(f"[gitcode] Uploaded {filename}.")
+        if u_status != 200 or not isinstance(u_data, dict):
+            last_err = f"Failed to get upload_url for {filename}: HTTP {u_status} -> {u_data}"
+            if attempt < max_attempts:
+                print(f"[gitcode] Retry {attempt}/{max_attempts} for {filename}: {last_err}")
+                time.sleep(attempt * 3)
+                continue
+            raise RuntimeError(last_err)
+
+        upload_url = u_data.get("url") or u_data.get("upload_url")
+        if not upload_url:
+            raise RuntimeError(f"upload_url response missing 'url' for {filename}: {u_data}")
+
+        cmd = ["curl", "-fsSL", "-X", "PUT", "--upload-file", str(filepath)]
+        extra_headers = u_data.get("headers")
+        if isinstance(extra_headers, dict):
+            for k, v in extra_headers.items():
+                cmd.extend(["-H", f"{k}: {v}"])
+        cmd.append(upload_url)
+
+        print(f"[gitcode] Uploading {filename} ({size_mb:.2f} MiB, attempt {attempt}/{max_attempts})...")
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode == 0:
+            print(f"[gitcode] Uploaded {filename}.")
+            return
+        last_err = f"curl upload failed for {filename} (exit {res.returncode}): {res.stderr.strip()}"
+        if attempt < max_attempts:
+            print(f"[gitcode] Transient error for {filename}, retrying in {attempt * 3}s: {last_err}")
+            time.sleep(attempt * 3)
+
+    raise RuntimeError(last_err or f"Failed to upload {filename}")
 
 
 def main() -> int:
@@ -138,6 +151,7 @@ def main() -> int:
     base_api = f"https://api.gitcode.com/api/v5/repos/{args.owner}/{args.repo}"
     release_obj = ensure_release(base_api, token, args.tag, args.tag, body, args.target)
 
+    failed = []
     if args.assets_dir:
         adir = Path(args.assets_dir)
         if not adir.is_dir():
@@ -146,8 +160,16 @@ def main() -> int:
         files = sorted(p for p in adir.iterdir() if p.is_file())
         print(f"[gitcode] Found {len(files)} asset(s) to upload.")
         for f in files:
-            delete_existing_asset_if_needed(base_api, token, args.tag, release_obj, f.name)
-            upload_asset(base_api, token, args.tag, f)
+            try:
+                delete_existing_asset_if_needed(base_api, token, args.tag, release_obj, f.name)
+                upload_asset(base_api, token, args.tag, f)
+            except Exception as exc:
+                print(f"[gitcode] ERROR uploading {f.name}: {exc}", file=sys.stderr)
+                failed.append(f.name)
+
+    if failed:
+        print(f"[gitcode] Sync completed with {len(failed)} failed asset(s): {', '.join(failed)}", file=sys.stderr)
+        return 1
 
     print(f"[gitcode] Sync finished for {args.owner}/{args.repo}@{args.tag}.")
     return 0
