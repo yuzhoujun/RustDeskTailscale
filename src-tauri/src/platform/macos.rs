@@ -168,44 +168,60 @@ pub fn install_rustdesk(_app: Option<&AppHandle>, _cfg: &AppConfig) -> ActionRes
 }
 
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
+    if let Some(ref pwd) = opts.permanent_password {
+        if !pwd.is_empty() {
+            if let Err(e) = rustdesk_toml::validate_permanent_password(pwd) {
+                return ActionResult::err(e, None);
+            }
+        }
+    }
+
     let Some(path) = user_rustdesk_toml_path() else {
         return ActionResult::err("Could not determine RustDesk config directory.", None);
     };
     let existing = fs::read_to_string(&path).unwrap_or_default();
-    match rustdesk_toml::patch_toml(&existing, opts) {
-        Ok(patched) => {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
+    let patched = match rustdesk_toml::patch_toml(&existing, opts) {
+        Ok(p) => p,
+        Err(e) => return ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
+    };
+
+    // If a permanent password change requires elevation, perform it BEFORE writing user TOML
+    // so cancelling macOS admin authorization leaves zero partial changes.
+    if let Some(ref pwd) = opts.permanent_password {
+        if !pwd.is_empty() {
+            let Some(rd_bin) = find_rustdesk_binary() else {
+                return ActionResult::err(
+                    "RustDesk binary not found; cannot set permanent password.",
+                    None,
+                );
+            };
+            let tmp = std::env::temp_dir().join(format!("rdts_pw_{}", std::process::id()));
+            if let Err(e) = fs::write(&tmp, pwd.as_bytes()) {
+                return ActionResult::err(
+                    "Failed to write temporary password file.",
+                    Some(e.to_string()),
+                );
             }
-            match fs::write(&path, patched) {
-                Ok(_) => {
-                    if let Some(ref pwd) = opts.permanent_password {
-                        let trimmed = pwd.trim();
-                        if !trimmed.is_empty() {
-                            if let Some(rd_bin) = find_rustdesk_binary() {
-                                let tmp = std::env::temp_dir().join(format!(
-                                    "rdts_pw_{}",
-                                    std::process::id()
-                                ));
-                                if fs::write(&tmp, trimmed.as_bytes()).is_ok() {
-                                    let tmp_esc = tmp.to_string_lossy().replace('\'', "'\\''");
-                                    let rd_esc = rd_bin.replace('\'', "'\\''");
-                                    let _ = run_elevated_shell(&format!(
-                                        "RDTS_PW=$(cat '{tmp}') && rm -f '{tmp}' && '{rd}' --password \"$RDTS_PW\"",
-                                        tmp = tmp_esc,
-                                        rd = rd_esc
-                                    ));
-                                    let _ = fs::remove_file(tmp);
-                                }
-                            }
-                        }
-                    }
-                    ActionResult::ok(format!("Updated {}", path.display()), None)
-                }
-                Err(e) => ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string())),
+            let tmp_esc = tmp.to_string_lossy().replace('\'', "'\\''");
+            let rd_esc = rd_bin.replace('\'', "'\\''");
+            let pw_res = run_elevated_shell(&format!(
+                "RDTS_PW=$(cat '{tmp}') && rm -f '{tmp}' && '{rd}' --password \"$RDTS_PW\"",
+                tmp = tmp_esc,
+                rd = rd_esc
+            ));
+            let _ = fs::remove_file(tmp);
+            if !pw_res.success {
+                return pw_res;
             }
         }
-        Err(e) => ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
+    }
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match fs::write(&path, patched) {
+        Ok(_) => ActionResult::ok(format!("Updated {}", path.display()), None),
+        Err(e) => ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string())),
     }
 }
 

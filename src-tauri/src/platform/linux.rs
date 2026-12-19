@@ -6,10 +6,65 @@ use crate::models::{
 use crate::rustdesk_toml;
 use crate::updater;
 use chrono::Local;
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::AppHandle;
+
+const ROOT_RUSTDESK_TOML: &str = "/root/.config/rustdesk/RustDesk2.toml";
+const ROOT_RUSTDESK_IDENTITY_TOML: &str = "/root/.config/rustdesk/RustDesk.toml";
+
+/// Non-secret verification snapshot written by root after an elevated deploy
+/// so unprivileged refreshes reflect `/root/.config/rustdesk` and `ufw` accurately.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinuxHostState {
+    #[serde(default)]
+    ufw_installed: bool,
+    #[serde(default)]
+    ufw_active: bool,
+    #[serde(default)]
+    ufw_strict_port: Option<u16>,
+    #[serde(default)]
+    has_root_password: bool,
+    #[serde(default)]
+    root_direct_enabled: bool,
+    #[serde(default)]
+    root_direct_port: Option<u16>,
+}
+
+fn linux_host_state_path() -> PathBuf {
+    config::app_config_dir().join("linux-host-state.json")
+}
+
+fn load_linux_host_state() -> Option<LinuxHostState> {
+    let raw = fs::read_to_string(linux_host_state_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn current_uid_gid() -> (String, String) {
+    let uid = Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1000".to_string());
+    let gid = Command::new("id")
+        .arg("-g")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| uid.clone());
+    (uid, gid)
+}
+
+fn shell_escape_single(s: &str) -> String {
+    s.replace('\'', "'\\''")
+}
 
 #[allow(dead_code)]
 pub fn is_admin() -> bool {
@@ -55,11 +110,11 @@ pub fn find_rustdesk_binary() -> Option<String> {
 }
 
 fn user_rustdesk_toml_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("rustdesk").join("config").join("RustDesk2.toml"))
+    dirs::config_dir().map(|d| d.join("rustdesk").join("RustDesk2.toml"))
 }
 
 fn user_rustdesk_identity_toml_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("rustdesk").join("config").join("RustDesk.toml"))
+    dirs::config_dir().map(|d| d.join("rustdesk").join("RustDesk.toml"))
 }
 
 fn run_elevated_shell(script_body: &str) -> ActionResult {
@@ -118,6 +173,11 @@ fn run_elevated_shell(script_body: &str) -> ActionResult {
 }
 
 pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
+    if let Some(p) = load_linux_host_state().and_then(|s| s.root_direct_port) {
+        if p > 0 {
+            return p;
+        }
+    }
     user_rustdesk_toml_path()
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|raw| rustdesk_toml::inspect_toml(&raw).direct_access_port)
@@ -140,7 +200,11 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         .map(|raw| rustdesk_toml::inspect_toml(&raw))
         .unwrap_or_default();
 
-    let check_port = parsed.direct_access_port.unwrap_or(fallback_port);
+    let host_state = load_linux_host_state().unwrap_or_default();
+    let direct_ip_enabled = parsed.direct_ip_enabled || host_state.root_direct_enabled;
+    let direct_access_port = host_state.root_direct_port.or(parsed.direct_access_port);
+
+    let check_port = direct_access_port.unwrap_or(fallback_port);
     let port_listening = Command::new("ss")
         .args(["-ltn"])
         .output()
@@ -150,51 +214,100 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         })
         .unwrap_or(false);
 
-    let has_permanent_password = user_rustdesk_identity_toml_path()
+    let user_has_password = user_rustdesk_identity_toml_path()
         .and_then(|p| fs::read_to_string(p).ok())
         .map(|raw| rustdesk_toml::has_permanent_password(&raw))
         .unwrap_or(false);
+
+    let root_has_password = if is_admin() {
+        fs::read_to_string(ROOT_RUSTDESK_IDENTITY_TOML)
+            .map(|raw| rustdesk_toml::has_permanent_password(&raw))
+            .unwrap_or(false)
+    } else {
+        host_state.has_root_password
+    };
 
     RustDeskStatus {
         installed,
         binary_path,
         service_running,
-        direct_ip_enabled: parsed.direct_ip_enabled,
-        direct_access_port: parsed.direct_access_port,
+        direct_ip_enabled,
+        direct_access_port,
         port_listening,
         user_config_path: user_path.map(|p| p.to_string_lossy().to_string()),
-        service_config_path: None,
+        service_config_path: Some(ROOT_RUSTDESK_TOML.to_string()),
         server_config: parsed.server_config,
         allow_remote_config_modification: parsed.allow_remote_config_modification,
         verification_method: parsed.verification_method,
-        has_permanent_password,
+        has_permanent_password: user_has_password || root_has_password,
     }
 }
 
 pub fn get_firewall_status(port: u16) -> FirewallStatus {
-    let out = Command::new("ufw").arg("status").output();
+    let out = Command::new("ufw").env("LC_ALL", "C").arg("status").output();
     match out {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout).to_string();
-            let has_ts = text.contains("tailscale0") && text.contains(&port.to_string());
+            let active = text
+                .lines()
+                .any(|l| l.trim().eq_ignore_ascii_case("Status: active"));
+            let has_ts = text
+                .lines()
+                .any(|l| l.contains("tailscale0") && l.contains(&port.to_string()));
             FirewallStatus {
                 supported: true,
                 tailscale_rule_present: has_ts,
                 tailscale_rule_port: if has_ts { Some(port) } else { None },
-                strict_mode_active: has_ts,
+                strict_mode_active: active && has_ts,
                 broad_rustdesk_rules_count: 0,
-                details: if has_ts {
+                details: if active && has_ts {
                     format!("UFW rule allowing tailscale0 on port {} detected.", port)
-                } else {
+                } else if has_ts {
+                    format!(
+                        "UFW rule added on tailscale0:{}, but UFW is currently inactive.",
+                        port
+                    )
+                } else if active {
                     "UFW active; Tailscale-only RustDesk rule not detected.".to_string()
+                } else {
+                    "UFW is installed but inactive.".to_string()
                 },
             }
         }
-        _ => FirewallStatus {
-            supported: false,
-            details: "UFW status requires elevated permissions or is not installed.".to_string(),
-            ..Default::default()
-        },
+        _ => {
+            if let Some(state) = load_linux_host_state() {
+                if state.ufw_installed {
+                    let rule_matches = state.ufw_strict_port == Some(port);
+                    let strict_active = state.ufw_active && rule_matches;
+                    let details = if strict_active {
+                        format!("UFW Tailscale-only rule verified on port {}.", port)
+                    } else if rule_matches {
+                        format!(
+                            "UFW rule added on tailscale0:{}, but UFW is currently inactive.",
+                            port
+                        )
+                    } else if state.ufw_active {
+                        "UFW active; Tailscale-only RustDesk rule not verified for this port."
+                            .to_string()
+                    } else {
+                        "UFW is installed but inactive.".to_string()
+                    };
+                    return FirewallStatus {
+                        supported: true,
+                        tailscale_rule_present: rule_matches,
+                        tailscale_rule_port: if rule_matches { Some(port) } else { None },
+                        strict_mode_active: strict_active,
+                        broad_rustdesk_rules_count: 0,
+                        details,
+                    };
+                }
+            }
+            FirewallStatus {
+                supported: false,
+                details: "Run Apply Configuration (admin) to verify and configure UFW.".to_string(),
+                ..Default::default()
+            }
+        }
     }
 }
 
@@ -321,65 +434,236 @@ pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResul
 }
 
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
-    let Some(path) = user_rustdesk_toml_path() else {
+    if opts.direct_port == 0 {
+        return ActionResult::err("Direct access port must be between 1 and 65535.", None);
+    }
+
+    let requested_pwd = opts
+        .permanent_password
+        .as_deref()
+        .filter(|s| !s.is_empty());
+    if let Some(pwd) = requested_pwd {
+        if let Err(e) = rustdesk_toml::validate_permanent_password(pwd) {
+            return ActionResult::err(e, None);
+        }
+    }
+
+    let Some(user_toml_path) = user_rustdesk_toml_path() else {
         return ActionResult::err("Could not determine RustDesk config directory.", None);
     };
-    let existing = fs::read_to_string(&path).unwrap_or_default();
-    if path.exists() {
-        let bak = format!(
-            "{}.bak_{}",
-            path.display(),
-            Local::now().format("%Y%m%d-%H%M%S")
-        );
-        let _ = fs::copy(&path, bak);
+    let Some(user_dir) = user_toml_path.parent() else {
+        return ActionResult::err("Could not determine RustDesk config directory.", None);
+    };
+
+    // Build a sanitized copy of options (never write plaintext password to JSON).
+    let mut sanitized_opts = opts.clone();
+    sanitized_opts.permanent_password = None;
+    let opts_json = match serde_json::to_string_pretty(&sanitized_opts) {
+        Ok(j) => j,
+        Err(e) => return ActionResult::err("Failed to serialize options.", Some(e.to_string())),
+    };
+
+    let existing_user = fs::read_to_string(&user_toml_path).unwrap_or_default();
+    let fallback_patched = match rustdesk_toml::patch_toml(&existing_user, &sanitized_opts) {
+        Ok(p) => p,
+        Err(e) => return ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
+    };
+
+    let stamp = format!(
+        "{}_{}",
+        std::process::id(),
+        Local::now().format("%Y%m%d%H%M%S%3f")
+    );
+    let temp_dir = std::env::temp_dir();
+    let opts_tmp = temp_dir.join(format!("rdts_opts_{}.json", stamp));
+    let fallback_tmp = temp_dir.join(format!("rdts_toml_{}.toml", stamp));
+    let mut pw_tmp: Option<PathBuf> = None;
+
+    if let Err(e) = fs::write(&opts_tmp, opts_json.as_bytes()) {
+        return ActionResult::err("Failed to write temporary options file.", Some(e.to_string()));
     }
-    match rustdesk_toml::patch_toml(&existing, opts) {
-        Ok(patched) => {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Err(e) = fs::write(&path, patched) {
-                return ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string()));
-            }
-            let mut script_parts = Vec::new();
-            let mut pw_tmp: Option<PathBuf> = None;
-            if let Some(ref pwd) = opts.permanent_password {
-                let trimmed = pwd.trim();
-                if !trimmed.is_empty() {
-                    if let Some(rd_bin) = find_rustdesk_binary() {
-                        let tmp = std::env::temp_dir().join(format!(
-                            "rdts_pw_{}_{}",
-                            std::process::id(),
-                            Local::now().format("%Y%m%d%H%M%S%3f")
-                        ));
-                        if fs::write(&tmp, trimmed.as_bytes()).is_ok() {
-                            let tmp_esc = tmp.to_string_lossy().replace('\'', "'\\''");
-                            let rd_esc = rd_bin.replace('\'', "'\\''");
-                            script_parts.push(format!(
-                                "RDTS_PW=$(cat '{tmp}') && rm -f '{tmp}' && '{rd}' --password \"$RDTS_PW\" || true",
-                                tmp = tmp_esc,
-                                rd = rd_esc
-                            ));
-                            pw_tmp = Some(tmp);
-                        }
-                    }
-                }
-            }
-            if opts.apply_tailscale_firewall && find_in_path("ufw").is_some() {
-                script_parts.push(format!(
-                    "ufw allow in on tailscale0 to any port {}",
-                    opts.direct_port
-                ));
-            }
-            script_parts.push("systemctl restart rustdesk || true".to_string());
-            let _ = run_elevated_shell(&script_parts.join("\n"));
-            if let Some(tmp) = pw_tmp {
-                let _ = fs::remove_file(tmp);
-            }
-            ActionResult::ok(format!("Updated {}", path.display()), None)
+    if let Err(e) = fs::write(&fallback_tmp, fallback_patched.as_bytes()) {
+        let _ = fs::remove_file(&opts_tmp);
+        return ActionResult::err("Failed to write temporary config file.", Some(e.to_string()));
+    }
+
+    if let Some(pwd) = requested_pwd {
+        if find_rustdesk_binary().is_none() {
+            let _ = fs::remove_file(&opts_tmp);
+            let _ = fs::remove_file(&fallback_tmp);
+            return ActionResult::err(
+                "RustDesk binary not found; cannot set permanent password.",
+                None,
+            );
         }
-        Err(e) => ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
+        let tmp = temp_dir.join(format!("rdts_pw_{}", stamp));
+        if let Err(e) = fs::write(&tmp, pwd.as_bytes()) {
+            let _ = fs::remove_file(&opts_tmp);
+            let _ = fs::remove_file(&fallback_tmp);
+            return ActionResult::err(
+                "Failed to prepare temporary password file.",
+                Some(e.to_string()),
+            );
+        }
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        pw_tmp = Some(tmp);
     }
+
+    let (uid, gid) = current_uid_gid();
+    let exe_opt = std::env::current_exe().ok();
+    let in_appimage = std::env::var_os("APPIMAGE").is_some()
+        || exe_opt
+            .as_ref()
+            .map(|p| p.to_string_lossy().contains("/.mount_"))
+            .unwrap_or(false);
+
+    let bak_stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let user_dir_esc = shell_escape_single(&user_dir.to_string_lossy());
+    let user_toml_esc = shell_escape_single(&user_toml_path.to_string_lossy());
+    let root_toml_esc = shell_escape_single(ROOT_RUSTDESK_TOML);
+    let root_id_esc = shell_escape_single(ROOT_RUSTDESK_IDENTITY_TOML);
+    let opts_tmp_esc = shell_escape_single(&opts_tmp.to_string_lossy());
+    let fallback_tmp_esc = shell_escape_single(&fallback_tmp.to_string_lossy());
+    let state_path = linux_host_state_path();
+    let state_dir_esc = shell_escape_single(
+        &state_path
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".".to_string()),
+    );
+    let state_path_esc = shell_escape_single(&state_path.to_string_lossy());
+
+    let mut script_parts = Vec::new();
+    script_parts.push(format!("mkdir -p /root/.config/rustdesk '{}'", user_dir_esc));
+
+    // Backup existing configs before patching.
+    script_parts.push(format!(
+        "if [ -f '{rt}' ]; then cp -a '{rt}' '{rt}.bak_{bak}'; fi",
+        rt = root_toml_esc,
+        bak = bak_stamp
+    ));
+    script_parts.push(format!(
+        "if [ -f '{ut}' ]; then cp -a '{ut}' '{ut}.bak_{bak}'; chown '{uid}:{gid}' '{ut}.bak_{bak}'; fi",
+        ut = user_toml_esc,
+        bak = bak_stamp,
+        uid = uid,
+        gid = gid
+    ));
+
+    // Patch BOTH root (service) and user RustDesk2.toml atomically inside the elevated step.
+    if let Some(ref exe) = exe_opt {
+        if !in_appimage && exe.exists() {
+            let exe_esc = shell_escape_single(&exe.to_string_lossy());
+            script_parts.push(format!(
+                "'{exe}' --apply-toml '{rt}' '{opts}'",
+                exe = exe_esc,
+                rt = root_toml_esc,
+                opts = opts_tmp_esc
+            ));
+            script_parts.push(format!(
+                "'{exe}' --apply-toml '{ut}' '{opts}'",
+                exe = exe_esc,
+                ut = user_toml_esc,
+                opts = opts_tmp_esc
+            ));
+        } else {
+            script_parts.push(format!("cp '{fb}' '{rt}'", fb = fallback_tmp_esc, rt = root_toml_esc));
+            script_parts.push(format!("cp '{fb}' '{ut}'", fb = fallback_tmp_esc, ut = user_toml_esc));
+        }
+    } else {
+        script_parts.push(format!("cp '{fb}' '{rt}'", fb = fallback_tmp_esc, rt = root_toml_esc));
+        script_parts.push(format!("cp '{fb}' '{ut}'", fb = fallback_tmp_esc, ut = user_toml_esc));
+    }
+    script_parts.push(format!(
+        "chown '{uid}:{gid}' '{ud}' '{ut}'",
+        uid = uid,
+        gid = gid,
+        ud = user_dir_esc,
+        ut = user_toml_esc
+    ));
+
+    // Set permanent password strictly (never swallow failures) and verify persistence in root config.
+    if let Some(ref tmp) = pw_tmp {
+        let rd_bin = find_rustdesk_binary().unwrap_or_else(|| "/usr/bin/rustdesk".to_string());
+        let tmp_esc = shell_escape_single(&tmp.to_string_lossy());
+        let rd_esc = shell_escape_single(&rd_bin);
+        script_parts.push(format!(
+            "RDTS_PW=$(cat '{tmp}')\nrm -f '{tmp}'\nsystemctl stop rustdesk >/dev/null 2>&1 || true\nHOME=/root '{rd}' --password \"$RDTS_PW\"\nunset RDTS_PW\nif [ ! -f '{rid}' ] || ! grep -Eq \"^password[[:space:]]*=[[:space:]]*['\\\"][^'\\\"]+['\\\"]\" '{rid}'; then\n  echo \"RustDesk did not persist the permanent password. Check password rules or set it in RustDesk Settings -> Security.\" >&2\n  exit 1\nfi",
+            tmp = tmp_esc,
+            rd = rd_esc,
+            rid = root_id_esc
+        ));
+    }
+
+    // Apply UFW rule only (do NOT force-enable ufw to avoid SSH lockout on remote servers).
+    if opts.apply_tailscale_firewall {
+        script_parts.push(format!(
+            "if command -v ufw >/dev/null 2>&1; then ufw allow in on tailscale0 to any port {} >/dev/null; fi",
+            opts.direct_port
+        ));
+    }
+
+    // Restart RustDesk service cleanly if systemd unit exists.
+    script_parts.push(
+        "if systemctl list-unit-files rustdesk.service >/dev/null 2>&1; then systemctl restart rustdesk; fi\nsleep 1"
+            .to_string(),
+    );
+
+    // Record zero-secret host verification snapshot readable by unprivileged UI refreshes.
+    script_parts.push(format!(
+        r#"HAS_ROOT_PWD=false
+if [ -f '{rid}' ] && grep -Eq "^password[[:space:]]*=[[:space:]]*['\"][^'\"]+['\"]" '{rid}'; then HAS_ROOT_PWD=true; fi
+ROOT_DIRECT_ENABLED=false
+if [ -f '{rt}' ] && grep -Eq "^direct-server[[:space:]]*=[[:space:]]*['\"]?[Yy]" '{rt}'; then ROOT_DIRECT_ENABLED=true; fi
+UFW_INSTALLED=false
+UFW_ACTIVE=false
+UFW_STRICT_PORT=null
+if command -v ufw >/dev/null 2>&1; then
+  UFW_INSTALLED=true
+  UFW_OUT=$(LC_ALL=C ufw status 2>/dev/null || true)
+  if printf '%s\n' "$UFW_OUT" | grep -qi "^Status:[[:space:]]*active"; then
+    UFW_ACTIVE=true
+    if printf '%s\n' "$UFW_OUT" | grep "tailscale0" | grep -q "{port}"; then UFW_STRICT_PORT={port}; fi
+  else
+    UFW_ADDED=$(LC_ALL=C ufw show added 2>/dev/null || true)
+    if printf '%s\n' "$UFW_ADDED" | grep "tailscale0" | grep -q "{port}"; then UFW_STRICT_PORT={port}; fi
+  fi
+fi
+mkdir -p '{sdir}'
+cat > '{spath}' <<EOF
+{{"ufwInstalled":$UFW_INSTALLED,"ufwActive":$UFW_ACTIVE,"ufwStrictPort":$UFW_STRICT_PORT,"hasRootPassword":$HAS_ROOT_PWD,"rootDirectEnabled":$ROOT_DIRECT_ENABLED,"rootDirectPort":{port}}}
+EOF
+chown '{uid}:{gid}' '{sdir}' '{spath}'
+chmod 644 '{spath}'"#,
+        rid = root_id_esc,
+        rt = root_toml_esc,
+        port = opts.direct_port,
+        sdir = state_dir_esc,
+        spath = state_path_esc,
+        uid = uid,
+        gid = gid,
+    ));
+
+    let res = run_elevated_shell(&script_parts.join("\n"));
+
+    let _ = fs::remove_file(&opts_tmp);
+    let _ = fs::remove_file(&fallback_tmp);
+    if let Some(tmp) = pw_tmp {
+        let _ = fs::remove_file(tmp);
+    }
+
+    if !res.success {
+        return res;
+    }
+
+    ActionResult::ok(
+        format!(
+            "Updated {} and {}",
+            ROOT_RUSTDESK_TOML,
+            user_toml_path.display()
+        ),
+        None,
+    )
 }
 
 pub fn restart_rustdesk_service() -> ActionResult {

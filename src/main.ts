@@ -623,7 +623,39 @@ async function runUpdateCheck(silentIfUpToDate = false) {
   }
 }
 
+function validatePermanentPassword(pwd: string): boolean {
+  return (
+    pwd.length >= 8 &&
+    !/\s/.test(pwd) &&
+    /[A-Z]/.test(pwd) &&
+    /[a-z]/.test(pwd) &&
+    /[0-9]/.test(pwd) &&
+    /[^A-Za-z0-9\s]/.test(pwd)
+  );
+}
+
+function getFirewallPresentation(env: EnvOverview): {
+  ok: boolean;
+  badgeClass: string;
+  label: string;
+} {
+  if (!env.firewall.supported) {
+    if (env.os === "macos") {
+      return { ok: false, badgeClass: "badge-muted", label: t("status.fw_os_managed") };
+    }
+    return { ok: false, badgeClass: "badge-muted", label: t("status.fw_unverified") };
+  }
+  if (env.firewall.strictModeActive) {
+    return { ok: true, badgeClass: "badge-ok", label: t("status.strict_active") };
+  }
+  return { ok: false, badgeClass: "badge-warn", label: t("status.strict_missing") };
+}
+
 async function handleActionResult(res: ActionResult, refreshAfter = true) {
+  if (res.needsElevationCancelled) {
+    showToast(t("msg.elevation_cancelled"), true);
+    return;
+  }
   const text = res.details ? `${res.message} (${res.details})` : res.message;
   showToast(text, !res.success);
   if (refreshAfter) {
@@ -679,11 +711,8 @@ function renderStatusCards(env: EnvOverview): string {
     ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
     : `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`;
 
-  const fwBadge = !env.firewall.supported
-    ? `<span class="badge badge-muted">${escapeHtml(env.os)}</span>`
-    : env.firewall.strictModeActive
-    ? `<span class="badge badge-ok">${escapeHtml(t("status.strict_active"))}</span>`
-    : `<span class="badge badge-warn">${escapeHtml(t("status.strict_missing"))}</span>`;
+  const fw = getFirewallPresentation(env);
+  const fwBadge = `<span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>`;
 
   const port = env.rustdesk.directAccessPort ?? state.config.defaultPort;
   const portBadge = env.rustdesk.portListening
@@ -708,11 +737,7 @@ function renderStatusCards(env: EnvOverview): string {
       </div>
       <div class="card">
         <div class="card-label">${escapeHtml(t("status.firewall"))} ${fwBadge}</div>
-        <div class="card-value">${
-          env.firewall.strictModeActive
-            ? escapeHtml(t("status.strict_active"))
-            : escapeHtml(t("status.strict_missing"))
-        }</div>
+        <div class="card-value">${escapeHtml(fw.label)}</div>
         <div class="card-sub">${
           env.firewall.broadRustdeskRulesCount > 0
             ? `<span class="badge badge-warn">${escapeHtml(t("status.broad_rules_warning"))} (${env.firewall.broadRustdeskRulesCount})</span>`
@@ -824,7 +849,12 @@ function renderWizard(env: EnvOverview): string {
   const tsOk = env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running;
   const rdOk = env.rustdesk.installed && env.rustdesk.serviceRunning;
   const portOk = env.rustdesk.directIpEnabled && env.rustdesk.portListening;
-  const fwOk = !env.firewall.supported || env.firewall.strictModeActive;
+  const fw = getFirewallPresentation(env);
+  const step3Badge = !env.firewall.supported
+    ? `<span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>`
+    : env.rustdesk.directIpEnabled && fw.ok
+    ? `<span class="badge badge-ok">${escapeHtml(t("status.strict_active"))}</span>`
+    : `<span class="badge badge-warn">${escapeHtml(t("status.strict_missing"))}</span>`;
 
   const detectedServer =
     env.rustdesk.serverConfig.customRendezvousServer ||
@@ -892,11 +922,7 @@ function renderWizard(env: EnvOverview): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("wizard.step3.title"))}</h2>
-        ${
-          env.rustdesk.directIpEnabled && fwOk
-            ? `<span class="badge badge-ok">${escapeHtml(t("status.strict_active"))}</span>`
-            : `<span class="badge badge-warn">${escapeHtml(t("status.strict_missing"))}</span>`
-        }
+        ${step3Badge}
       </div>
       <p class="panel-desc">${escapeHtml(t("wizard.step3.desc"))}</p>
 
@@ -930,6 +956,17 @@ function renderWizard(env: EnvOverview): string {
           <div class="field">
             <label for="wiz-permanent-pwd">${escapeHtml(t("wizard.step3.pwd_label"))}</label>
             <input id="wiz-permanent-pwd" type="password" autocomplete="new-password" value="${escapeHtml(state.wizardPermanentPassword)}" placeholder="${escapeHtml(t("wizard.step3.pwd_placeholder"))}" />
+            <div id="wiz-pwd-rule-hint" class="card-sub" style="font-size:11.5px;margin-top:4px;color:${
+              state.wizardPermanentPassword.length === 0
+                ? "var(--text-muted)"
+                : validatePermanentPassword(state.wizardPermanentPassword)
+                ? "var(--ok)"
+                : "var(--err)"
+            }">${escapeHtml(
+              state.wizardPermanentPassword.length > 0 && validatePermanentPassword(state.wizardPermanentPassword)
+                ? t("wizard.step3.pwd_valid")
+                : t("wizard.step3.pwd_rules")
+            )}</div>
           </div>
           <div class="field">
             <label for="wiz-verify-method">${escapeHtml(t("wizard.step3.verify_label"))}</label>
@@ -1012,7 +1049,7 @@ function renderWizard(env: EnvOverview): string {
         </div>
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_fw"))}</span>
-          <span class="badge ${fwOk ? "badge-ok" : "badge-warn"}">${escapeHtml(fwOk ? t("status.strict_active") : t("status.strict_missing"))}</span>
+          <span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>
         </div>
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_pwd"))}</span>
@@ -1371,7 +1408,7 @@ function renderSettings(): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.2")} • MIT</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.3")} • MIT</span>
       </div>
       <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
@@ -1528,7 +1565,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.2")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.3")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1807,7 +1844,22 @@ function bindEvents() {
   const wizKey = document.getElementById("wiz-key") as HTMLInputElement | null;
   wizKey?.addEventListener("input", () => (state.wizardKey = wizKey.value));
   const wizPwd = document.getElementById("wiz-permanent-pwd") as HTMLInputElement | null;
-  wizPwd?.addEventListener("input", () => (state.wizardPermanentPassword = wizPwd.value));
+  wizPwd?.addEventListener("input", () => {
+    state.wizardPermanentPassword = wizPwd.value;
+    const hint = document.getElementById("wiz-pwd-rule-hint");
+    if (hint) {
+      if (wizPwd.value.length === 0) {
+        hint.textContent = t("wizard.step3.pwd_rules");
+        hint.style.color = "var(--text-muted)";
+      } else if (validatePermanentPassword(wizPwd.value)) {
+        hint.textContent = t("wizard.step3.pwd_valid");
+        hint.style.color = "var(--ok)";
+      } else {
+        hint.textContent = t("wizard.step3.pwd_rules");
+        hint.style.color = "var(--err)";
+      }
+    }
+  });
   const wizVerify = document.getElementById("wiz-verify-method") as HTMLSelectElement | null;
   wizVerify?.addEventListener("change", () => (state.wizardVerificationMethod = wizVerify.value));
   const wizAllowCfg = document.getElementById("wiz-allow-remote-cfg") as HTMLInputElement | null;
@@ -1898,7 +1950,7 @@ function bindEvents() {
             sha256sumsUrl: up.sha256sumsUrl,
           });
           if (!res.success) {
-            showToast(res.details ? `${res.message} (${res.details})` : res.message, true);
+            await handleActionResult(res, false);
           }
         } finally {
           state.busy = false;
@@ -2027,7 +2079,11 @@ function bindEvents() {
           serverConfigAction = { type: "preserve" };
         }
 
-        const pwdTrimmed = state.wizardPermanentPassword.trim();
+        const pwdRaw = state.wizardPermanentPassword;
+        if (pwdRaw.length > 0 && !validatePermanentPassword(pwdRaw)) {
+          showToast(t("msg.error_invalid_password"), true);
+          return;
+        }
         const opts: RustDeskDeployOptions = {
           enableDirectIp: state.wizardEnableDirect,
           directPort: port,
@@ -2036,7 +2092,7 @@ function bindEvents() {
           serverConfigAction,
           allowRemoteConfigModification: state.wizardAllowRemoteCfg,
           verificationMethod: state.wizardVerificationMethod || null,
-          permanentPassword: pwdTrimmed.length > 0 ? pwdTrimmed : null,
+          permanentPassword: pwdRaw.length > 0 ? pwdRaw : null,
         };
 
         state.busy = true;
@@ -2045,13 +2101,14 @@ function bindEvents() {
         showToast(t("msg.deploy_running"));
         try {
           const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
-          state.wizardPermanentPassword = "";
-          if (res.success && state.config.defaultPort !== port) {
-            await saveConfig({ ...state.config, defaultPort: port });
+          if (res.success) {
+            state.wizardPermanentPassword = "";
+            if (state.config.defaultPort !== port) {
+              await saveConfig({ ...state.config, defaultPort: port });
+            }
           }
           await handleActionResult(res);
         } finally {
-          state.wizardPermanentPassword = "";
           state.busy = false;
           state.activeAction = null;
           render();

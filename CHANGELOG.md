@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-19
+
+### Added
+- **Permanent Password Complexity Rules & Validation**: Added live password rule hints and client/backend complexity validation (`validate_permanent_password`) requiring at least 8 characters with uppercase, lowercase, digit, symbol, and no whitespace before requesting elevation.
+- **Linux Host Verification Snapshot**: Writes a zero-secret JSON snapshot (`linux-host-state.json`, booleans and ports only) after elevated Linux deployment so unprivileged UI refreshes accurately reflect root-owned RustDesk configuration and `ufw` status.
+
+### Fixed
+- **Linux RustDesk Config Paths & Listening Port**: Fixed Linux config paths from `~/.config/rustdesk/config/` to `~/.config/rustdesk/` and patched both `/root/.config/rustdesk/RustDesk2.toml` (used by `rustdesk.service`) and user config atomically inside one `pkexec` call so direct port listening and permanent password status stay accurate.
+- **Dashboard vs Wizard Firewall Status Consistency**: Replaced the misleading green `Tailscale-Only` fallback when firewall status is unverified with consistent muted badges (`Needs Admin Check` on Linux, `OS Managed` on macOS) across Dashboard, Setup Wizard Step 3, and Step 4.
+- **Elevation Cancellation Rollback & Error Toast**: Stopped discarding `pkexec` / `osascript` errors on Linux and macOS, avoided writing user TOML before elevation succeeds, enforced `LC_ALL=C` when parsing `ufw`, verified `rustdesk --password` persistence strictly on Windows and Linux (no silent `|| true`), and surfaced a localized bottom-right error toast whenever admin authorization is cancelled.
+
 ## [0.5.2] - 2026-12-19
 
 ### Added

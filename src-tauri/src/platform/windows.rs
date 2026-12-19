@@ -986,6 +986,14 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
         return ActionResult::err("Port must be between 1 and 65535.", None);
     }
 
+    if let Some(ref pwd) = opts.permanent_password {
+        if !pwd.is_empty() {
+            if let Err(e) = rustdesk_toml::validate_permanent_password(pwd) {
+                return ActionResult::err(e, None);
+            }
+        }
+    }
+
     let exe_path = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => return ActionResult::err("Failed to resolve executable path.", Some(e.to_string())),
@@ -1035,17 +1043,19 @@ foreach ($target in $targets) {{
 
 $fwDetails = @()
 $optsObj = Get-Content -Path $optsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($optsObj.permanentPassword -and $optsObj.permanentPassword.Trim().Length -gt 0) {{
+if ($optsObj.permanentPassword -and $optsObj.permanentPassword.Length -gt 0) {{
     if ($rdBin -and (Test-Path $rdBin)) {{
-        $pwArg = $optsObj.permanentPassword.Trim()
+        $pwArg = $optsObj.permanentPassword
         $pwProc = Start-Process -FilePath $rdBin -ArgumentList @('--password', $pwArg) -Wait -PassThru -WindowStyle Hidden
         if ($pwProc.ExitCode -eq 0) {{
             $fwDetails += 'Permanent password updated.'
         }} else {{
-            $fwDetails += "RustDesk --password exited with code $($pwProc.ExitCode)."
+            Write-Result $false "Failed to set RustDesk permanent password (exit $($pwProc.ExitCode)). Ensure password meets complexity rules." $null
+            exit 1
         }}
     }} else {{
-        $fwDetails += 'RustDesk binary not found; skipped password update.'
+        Write-Result $false 'RustDesk binary not found; cannot set permanent password.' $null
+        exit 1
     }}
 }}
 
@@ -1077,6 +1087,7 @@ if ({disable_broad}) {{
 $svc = Get-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
 if ($svc) {{
     Restart-Service -Name 'RustDesk' -Force
+    Start-Sleep -Milliseconds 600
     $fwDetails += 'Restarted RustDesk service.'
 }} else {{
     $fwDetails += 'RustDesk service not found; skipped restart.'
