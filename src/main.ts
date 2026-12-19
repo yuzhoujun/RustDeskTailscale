@@ -17,6 +17,7 @@ import type {
   RustDeskDeployOptions,
   ServerConfigAction,
   SystemHealthResult,
+  TailscaleStatus,
   UpdateCheckResult,
 } from "./types";
 
@@ -27,6 +28,7 @@ interface UiState {
   runtime: RuntimeInfo | null;
   overview: EnvOverview | null;
   diagnostics: ClashBypassSnippets | null;
+  diagLoading: boolean;
   selectedProxyId: string | null;
   showGenericRules: boolean;
   diagJsMode: "new" | "merge";
@@ -38,6 +40,7 @@ interface UiState {
   autostart: boolean;
   busy: boolean;
   refreshing: boolean;
+  autoSwitchedToWizard: boolean;
   activeAction: string | null;
   pingingIps: Record<string, boolean>;
   selfHostedIdInput: string;
@@ -58,6 +61,7 @@ const state: UiState = {
   runtime: null,
   overview: null,
   diagnostics: null,
+  diagLoading: false,
   selectedProxyId: null,
   showGenericRules: false,
   diagJsMode: "new",
@@ -84,6 +88,7 @@ const state: UiState = {
   autostart: false,
   busy: false,
   refreshing: false,
+  autoSwitchedToWizard: false,
   activeAction: null,
   pingingIps: {},
   selfHostedIdInput: "",
@@ -115,6 +120,10 @@ let toastTimer: number | undefined;
 let progressHideTimer: number | undefined;
 let tipTimer: number | undefined;
 let loginPollTimer: number | undefined;
+let bootPollTimer: number | undefined;
+let bootPollAttempts = 0;
+let lastRefreshAt = 0;
+let refreshInFlight: Promise<void> | null = null;
 
 function installNativeDesktopGuards() {
   document.addEventListener("contextmenu", (e) => {
@@ -272,28 +281,110 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardKey = env.rustdesk.serverConfig.key ?? "";
 }
 
-async function autoPingOnlinePeers(peers: PeerInfo[]) {
+async function autoPingOnlinePeers(peers: PeerInfo[], showSpinners = false) {
   const online = peers.filter((p) => p.online);
   if (online.length === 0) return;
+  if (showSpinners) {
+    for (const p of online) {
+      state.pingingIps[p.tailscaleIp] = true;
+    }
+    render();
+  }
   await Promise.all(
     online.map(async (p) => {
       try {
         const res = await invoke<PingResult>("ping_peer", { ip: p.tailscaleIp });
         state.pingMap[p.tailscaleIp] = res;
-        if (res.reachable && res.mode === "direct") {
-          p.connectionType = "direct";
-          if (res.endpoint) p.curAddr = res.endpoint;
+        if (res.reachable) {
+          p.connectionType = res.mode;
+          if (res.mode === "direct" && res.endpoint) {
+            p.curAddr = res.endpoint;
+          } else if (res.mode === "relay" && res.endpoint) {
+            p.relay = res.endpoint.replace(/^DERP\(/, "").replace(/\)$/, "");
+          }
         }
       } catch {
         // Silent background probe
+      } finally {
+        state.pingingIps[p.tailscaleIp] = false;
+        render();
       }
     })
   );
-  render();
+}
+
+function maybeScheduleBootRecovery(env: EnvOverview) {
+  const ts = env.tailscale;
+  const needsRecovery =
+    ts.installed &&
+    (!ts.running || !ts.loggedIn || ts.peers.length === 0 || ts.peers.every((p) => !p.online));
+
+  if (!needsRecovery) {
+    if (bootPollTimer !== undefined) {
+      window.clearInterval(bootPollTimer);
+      bootPollTimer = undefined;
+    }
+    return;
+  }
+
+  if (bootPollTimer !== undefined || bootPollAttempts >= 12) return;
+
+  bootPollTimer = window.setInterval(async () => {
+    bootPollAttempts += 1;
+    try {
+      const nextTs = await invoke<TailscaleStatus>("refresh_peers");
+      if (!state.overview) return;
+
+      const prevOnline = new Set(
+        state.overview.tailscale.peers.filter((p) => p.online).map((p) => p.tailscaleIp)
+      );
+      state.overview.tailscale = nextTs;
+
+      const newlyOnline = nextTs.peers.filter(
+        (p) => p.online && (!prevOnline.has(p.tailscaleIp) || !state.pingMap[p.tailscaleIp])
+      );
+
+      state.overview.setupComplete =
+        nextTs.installed &&
+        nextTs.loggedIn &&
+        state.overview.rustdesk.installed &&
+        state.overview.rustdesk.serviceRunning &&
+        state.overview.rustdesk.directIpEnabled &&
+        (!state.overview.firewall.supported || state.overview.firewall.strictModeActive);
+
+      if (state.autoSwitchedToWizard && state.overview.setupComplete) {
+        state.tab = "dashboard";
+        state.autoSwitchedToWizard = false;
+        render(true);
+      } else {
+        render();
+      }
+
+      if (nextTs.loggedIn && loginPollTimer) {
+        window.clearInterval(loginPollTimer);
+        loginPollTimer = undefined;
+      }
+
+      if (state.config.autoPingOnOpen && newlyOnline.length > 0) {
+        void autoPingOnlinePeers(newlyOnline, false);
+      }
+
+      if ((nextTs.running && nextTs.peers.some((p) => p.online)) || bootPollAttempts >= 12) {
+        window.clearInterval(bootPollTimer);
+        bootPollTimer = undefined;
+      }
+    } catch {
+      if (bootPollAttempts >= 12) {
+        window.clearInterval(bootPollTimer);
+        bootPollTimer = undefined;
+      }
+    }
+  }, 4000);
 }
 
 async function refreshDiagnostics() {
-  state.refreshing = true;
+  if (state.diagLoading) return;
+  state.diagLoading = true;
   render();
   try {
     const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
@@ -301,44 +392,108 @@ async function refreshDiagnostics() {
   } catch (err) {
     showToast(String(err), true);
   } finally {
-    state.refreshing = false;
+    state.diagLoading = false;
     render();
   }
 }
 
-async function refreshAll(showWizardIfIncomplete = false) {
-  state.refreshing = true;
-  render();
-  try {
-    const [overview, cfg, autostart, runtime] = await Promise.all([
-      invoke<EnvOverview>("get_env_overview"),
-      invoke<AppConfig>("get_app_config"),
-      invoke<boolean>("get_autostart_enabled"),
-      invoke<RuntimeInfo>("get_runtime_info"),
-    ]);
-    state.overview = overview;
-    state.config = cfg;
-    state.autostart = autostart;
-    state.runtime = runtime;
-    applyTheme(cfg.theme);
-    syncWizardDefaults(overview);
-    if (showWizardIfIncomplete && !overview.setupComplete) {
-      state.tab = "wizard";
-    }
-    if (overview.tailscale.loggedIn && loginPollTimer) {
-      window.clearInterval(loginPollTimer);
-      loginPollTimer = undefined;
-    }
-    if (state.tab === "diagnostics" || !state.diagnostics) {
-      const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
-      syncDiagnosticsSelection(diag);
-    }
-  } catch (err) {
-    showToast(String(err), true);
-  } finally {
-    state.refreshing = false;
+async function refreshAll(
+  opts: boolean | { showWizardIfIncomplete?: boolean; pingPeers?: boolean } = {}
+): Promise<void> {
+  if (refreshInFlight) return refreshInFlight;
+
+  const normalized =
+    typeof opts === "boolean"
+      ? { showWizardIfIncomplete: opts, pingPeers: false }
+      : {
+          showWizardIfIncomplete: opts.showWizardIfIncomplete ?? false,
+          pingPeers: opts.pingPeers ?? false,
+        };
+
+  refreshInFlight = (async () => {
+    state.refreshing = true;
     render();
-  }
+    let fast: EnvOverview | null = null;
+    try {
+      const [overview, cfg, autostart, runtime] = await Promise.all([
+        invoke<EnvOverview>("get_fast_overview"),
+        invoke<AppConfig>("get_app_config"),
+        invoke<boolean>("get_autostart_enabled"),
+        invoke<RuntimeInfo>("get_runtime_info"),
+      ]);
+      if (state.overview) {
+        overview.firewall = state.overview.firewall;
+        overview.power = state.overview.power;
+        overview.setupComplete =
+          overview.tailscale.installed &&
+          overview.tailscale.loggedIn &&
+          overview.rustdesk.installed &&
+          overview.rustdesk.serviceRunning &&
+          overview.rustdesk.directIpEnabled &&
+          (!overview.firewall.supported || overview.firewall.strictModeActive);
+      }
+      fast = overview;
+      state.overview = overview;
+      state.config = cfg;
+      state.autostart = autostart;
+      state.runtime = runtime;
+      lastRefreshAt = Date.now();
+      applyTheme(cfg.theme);
+      syncWizardDefaults(overview);
+      if (normalized.showWizardIfIncomplete && !overview.setupComplete) {
+        state.tab = "wizard";
+        state.autoSwitchedToWizard = true;
+      } else if (state.autoSwitchedToWizard && overview.setupComplete) {
+        state.tab = "dashboard";
+        state.autoSwitchedToWizard = false;
+      }
+      if (overview.tailscale.loggedIn && loginPollTimer) {
+        window.clearInterval(loginPollTimer);
+        loginPollTimer = undefined;
+      }
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      state.refreshing = false;
+      render();
+    }
+
+    if (fast) {
+      if (normalized.pingPeers && fast.tailscale.loggedIn) {
+        void autoPingOnlinePeers(fast.tailscale.peers, true);
+      }
+      maybeScheduleBootRecovery(fast);
+
+      try {
+        const port = fast.rustdesk.directAccessPort ?? state.config.defaultPort;
+        const health = await invoke<SystemHealthResult>("get_system_health", { port });
+        if (state.overview) {
+          state.overview.firewall = health.firewall;
+          state.overview.power = health.power;
+          state.overview.setupComplete =
+            state.overview.tailscale.installed &&
+            state.overview.tailscale.loggedIn &&
+            state.overview.rustdesk.installed &&
+            state.overview.rustdesk.serviceRunning &&
+            state.overview.rustdesk.directIpEnabled &&
+            (!health.firewall.supported || health.firewall.strictModeActive);
+          if (state.autoSwitchedToWizard && state.overview.setupComplete) {
+            state.tab = "dashboard";
+            state.autoSwitchedToWizard = false;
+            render(true);
+          } else {
+            render();
+          }
+        }
+      } catch {
+        // Ignore background health check error
+      }
+    }
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+
+  return refreshInFlight;
 }
 
 async function saveConfig(next: AppConfig, notify = false) {
@@ -453,12 +608,26 @@ function renderRouteBadge(peer: PeerInfo): string {
   return `<span class="badge badge-ok">${escapeHtml(t("status.online"))}</span>`;
 }
 
+function renderTailscaleBadge(env: EnvOverview, showIpWhenReady = false): string {
+  const ts = env.tailscale;
+  if (!ts.installed) {
+    return `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`;
+  }
+  if (ts.running && ts.loggedIn) {
+    const label = showIpWhenReady ? ts.localIp ?? t("status.logged_in") : t("status.logged_in");
+    return `<span class="badge badge-ok">${escapeHtml(label)}</span>`;
+  }
+  if (ts.backendState === "Starting") {
+    return `<span class="badge badge-warn">${escapeHtml(t("status.starting"))}</span>`;
+  }
+  if (ts.backendState === "Stopped") {
+    return `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`;
+  }
+  return `<span class="badge badge-warn">${escapeHtml(t("status.needs_login"))}</span>`;
+}
+
 function renderStatusCards(env: EnvOverview): string {
-  const tsBadge = !env.tailscale.installed
-    ? `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
-    : env.tailscale.loggedIn && env.tailscale.running
-    ? `<span class="badge badge-ok">${escapeHtml(t("status.logged_in"))}</span>`
-    : `<span class="badge badge-warn">${escapeHtml(t("status.needs_login"))}</span>`;
+  const tsBadge = renderTailscaleBadge(env, false);
 
   const rdBadge = !env.rustdesk.installed
     ? `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
@@ -634,13 +803,7 @@ function renderWizard(env: EnvOverview): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("wizard.step1.title"))}</h2>
-        ${
-          tsOk
-            ? `<span class="badge badge-ok">${escapeHtml(env.tailscale.localIp ?? t("status.logged_in"))}</span>`
-            : env.tailscale.installed
-            ? `<span class="badge badge-warn">${escapeHtml(t("status.needs_login"))}</span>`
-            : `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
-        }
+        ${renderTailscaleBadge(env, true)}
       </div>
       <p class="panel-desc">${escapeHtml(t("wizard.step1.desc"))}</p>
       <div class="guide-box">
@@ -881,7 +1044,9 @@ function renderDiagnostics(env: EnvOverview): string {
   let proxyHeaderRight = "";
   let proxyBody = "";
 
-  if (clients.length > 0) {
+  if (state.diagLoading && clients.length === 0) {
+    proxyHeaderRight = `<span class="badge badge-muted" style="display:inline-flex;align-items:center;gap:6px"><span class="spinner"></span><span>${escapeHtml(t("diag.scanning"))}</span></span>`;
+  } else if (clients.length > 0) {
     const activeId = state.selectedProxyId ?? clients[0].id;
     proxyHeaderRight = `
       <div class="proxy-bubbles">
@@ -933,7 +1098,7 @@ function renderDiagnostics(env: EnvOverview): string {
   return `
     <div class="page-header">
       <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
-      <button class="btn" data-action="refresh-diag" ${state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("diag.btn_refresh"))}</button>
+      <button class="btn" data-action="refresh-diag" ${state.refreshing || state.diagLoading ? "disabled" : ""}>${btnContent(state.refreshing || state.diagLoading, t("diag.btn_refresh"))}</button>
     </div>
 
     <div class="panel-card">
@@ -1203,7 +1368,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.3.0")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.3.1")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1230,16 +1395,15 @@ function render(resetScroll = false) {
 
 function bindEvents() {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
-    el.addEventListener("click", async () => {
+    el.addEventListener("click", () => {
       const target = el.dataset.nav as TabId;
       if (target) {
         const changed = state.tab !== target;
         state.tab = target;
-        if (target === "diagnostics") {
-          const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
-          syncDiagnosticsSelection(diag);
-        }
         render(changed);
+        if (target === "diagnostics") {
+          void refreshDiagnostics();
+        }
       }
     });
   });
@@ -1499,12 +1663,14 @@ function bindEvents() {
         return;
       }
       if (action === "refresh") {
-        await refreshAll(false);
+        bootPollAttempts = 0;
+        await refreshAll({ pingPeers: true });
         return;
       }
       if (action === "refresh-diag") {
-        await refreshDiagnostics();
-        await refreshAll(false);
+        bootPollAttempts = 0;
+        void refreshDiagnostics();
+        await refreshAll({ pingPeers: true });
         return;
       }
       if (action === "open-power") {
@@ -1692,6 +1858,18 @@ async function bootstrap() {
     if (el) el.checked = event.payload;
   });
 
+  void listen("window-shown", () => {
+    bootPollAttempts = 0;
+    void refreshAll({ pingPeers: state.config.autoPingOnOpen });
+  });
+
+  window.addEventListener("focus", () => {
+    if (!document.hidden && !state.busy && Date.now() - lastRefreshAt > 20_000) {
+      bootPollAttempts = 0;
+      void refreshAll({ pingPeers: state.config.autoPingOnOpen });
+    }
+  });
+
   const [cfg, locales, runtime, autostart] = await Promise.all([
     invoke<AppConfig>("get_app_config"),
     loadLocalesList(),
@@ -1711,14 +1889,17 @@ async function bootstrap() {
   try {
     const fast = await invoke<EnvOverview>("get_fast_overview");
     state.overview = fast;
+    lastRefreshAt = Date.now();
     syncWizardDefaults(fast);
     if (!fast.setupComplete) {
       state.tab = "wizard";
+      state.autoSwitchedToWizard = true;
     }
     render();
     if (cfg.autoPingOnOpen && fast.tailscale.loggedIn) {
-      void autoPingOnlinePeers(fast.tailscale.peers);
+      void autoPingOnlinePeers(fast.tailscale.peers, false);
     }
+    maybeScheduleBootRecovery(fast);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -1742,6 +1923,10 @@ async function bootstrap() {
         (!health.firewall.supported || health.firewall.strictModeActive);
       if (!state.overview.setupComplete && state.tab === "dashboard") {
         state.tab = "wizard";
+        state.autoSwitchedToWizard = true;
+      } else if (state.autoSwitchedToWizard && state.overview.setupComplete) {
+        state.tab = "dashboard";
+        state.autoSwitchedToWizard = false;
       }
       render();
     }

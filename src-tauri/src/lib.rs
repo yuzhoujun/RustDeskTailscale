@@ -163,6 +163,7 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        let _ = app.emit("window-shown", ());
     }
 }
 
@@ -314,8 +315,28 @@ pub fn run() {
                 let cfg = config::load_config();
                 let handle_for_peers = handle.clone();
                 std::thread::spawn(move || {
-                    let peers = tailscale::get_status(&cfg).peers;
-                    let _ = tray_helper::refresh_tray_menu(&handle_for_peers, &peers);
+                    let mut last_state = String::new();
+                    let mut last_count = usize::MAX;
+                    for attempt in 0..15 {
+                        if handle_for_peers
+                            .state::<AppState>()
+                            .exiting
+                            .load(Ordering::SeqCst)
+                        {
+                            break;
+                        }
+                        let ts = tailscale::get_status(&cfg);
+                        let online_count = ts.peers.iter().filter(|p| p.online).count();
+                        if attempt == 0 || ts.backend_state != last_state || online_count != last_count {
+                            last_state = ts.backend_state.clone();
+                            last_count = online_count;
+                            let _ = tray_helper::refresh_tray_menu(&handle_for_peers, &ts.peers);
+                        }
+                        if ts.running && online_count > 0 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                    }
                 });
             }
 

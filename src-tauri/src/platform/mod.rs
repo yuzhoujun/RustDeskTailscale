@@ -36,6 +36,10 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
     imp::get_rustdesk_status(fallback_port)
 }
 
+pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
+    imp::get_configured_direct_port(fallback_port)
+}
+
 pub fn get_firewall_status(port: u16) -> FirewallStatus {
     imp::get_firewall_status(port)
 }

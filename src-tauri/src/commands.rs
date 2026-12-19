@@ -154,8 +154,7 @@ pub async fn ping_peer(ip: String) -> Result<PingResult, String> {
 pub async fn get_network_diagnostics() -> Result<ClashBypassSnippets, String> {
     let cfg = config::load_config();
     tauri::async_runtime::spawn_blocking(move || {
-        let rd = platform::get_rustdesk_status(cfg.default_port);
-        let port = rd.direct_access_port.unwrap_or(cfg.default_port);
+        let port = platform::get_configured_direct_port(cfg.default_port);
         network::generate_clash_bypass_snippets(port)
     })
     .await

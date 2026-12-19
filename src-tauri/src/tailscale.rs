@@ -154,16 +154,8 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
     })
 }
 
-pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
-    let Some(bin) = platform::find_tailscale_binary() else {
-        return TailscaleStatus {
-            installed: false,
-            backend_state: "NotInstalled".to_string(),
-            ..Default::default()
-        };
-    };
-
-    let mut cmd = Command::new(&bin);
+fn query_status_once(bin: &str, cfg: &AppConfig) -> TailscaleStatus {
+    let mut cmd = Command::new(bin);
     cmd.args(["status", "--json"]);
     configure_hidden_command(&mut cmd);
 
@@ -172,12 +164,12 @@ pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
             let stdout = String::from_utf8_lossy(&out.stdout);
             match parse_status_json(&stdout, cfg) {
                 Ok(mut st) => {
-                    st.binary_path = Some(bin);
+                    st.binary_path = Some(bin.to_string());
                     st
                 }
                 Err(e) => TailscaleStatus {
                     installed: true,
-                    binary_path: Some(bin),
+                    binary_path: Some(bin.to_string()),
                     backend_state: "ParseError".to_string(),
                     error: Some(e),
                     ..Default::default()
@@ -188,7 +180,7 @@ pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if let Ok(mut st) = parse_status_json(&stdout, cfg) {
-                st.binary_path = Some(bin);
+                st.binary_path = Some(bin.to_string());
                 if st.error.is_none() && !stderr.is_empty() {
                     st.error = Some(stderr);
                 }
@@ -197,7 +189,7 @@ pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
             let combined = if stderr.is_empty() { stdout } else { stderr };
             TailscaleStatus {
                 installed: true,
-                binary_path: Some(bin),
+                binary_path: Some(bin.to_string()),
                 running: false,
                 logged_in: false,
                 backend_state: if combined.contains("NeedsLogin") {
@@ -215,12 +207,32 @@ pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
         }
         Err(e) => TailscaleStatus {
             installed: true,
-            binary_path: Some(bin),
+            binary_path: Some(bin.to_string()),
             backend_state: "Error".to_string(),
             error: Some(format!("Failed to execute tailscale CLI: {}", e)),
             ..Default::default()
         },
     }
+}
+
+pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
+    let Some(bin) = platform::find_tailscale_binary() else {
+        return TailscaleStatus {
+            installed: false,
+            backend_state: "NotInstalled".to_string(),
+            ..Default::default()
+        };
+    };
+
+    let first = query_status_once(&bin, cfg);
+    if !first.running
+        && first.backend_state != "NeedsLogin"
+        && first.backend_state != "Starting"
+    {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        return query_status_once(&bin, cfg);
+    }
+    first
 }
 
 pub fn parse_ping_output(ip: &str, raw: &str) -> PingResult {
@@ -249,6 +261,9 @@ pub fn parse_ping_output(ip: &str, raw: &str) -> PingResult {
                     None
                 };
 
+                if ep.eq_ignore_ascii_case("TSMP") || ep.eq_ignore_ascii_case("ICMP") {
+                    continue;
+                }
                 if ep.starts_with("DERP(") {
                     relay_endpoint = Some(ep.to_string());
                     if let Some(ms) = ms_val {
@@ -294,8 +309,21 @@ pub fn ping_peer(ip: &str) -> PingResult {
         };
     };
 
+    // Wake up idle WireGuard/DERP tunnel first via TSMP ping so Disco can immediately punch P2P
+    let mut tsmp_cmd = Command::new(&bin);
+    tsmp_cmd.args(["ping", "--tsmp", "--c", "1", "--timeout", "2s", ip]);
+    configure_hidden_command(&mut tsmp_cmd);
+    let tsmp_ok = tsmp_cmd
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains("pong from"))
+        .unwrap_or(false);
+
     let mut cmd = Command::new(&bin);
-    cmd.args(["ping", "--c", "8", "--timeout", "5s", ip]);
+    if tsmp_ok {
+        cmd.args(["ping", "--c", "5", "--timeout", "3s", ip]);
+    } else {
+        cmd.args(["ping", "--c", "2", "--timeout", "2s", ip]);
+    }
     configure_hidden_command(&mut cmd);
 
     match cmd.output() {
@@ -392,5 +420,16 @@ mod tests {
         assert_eq!(res3.mode, "direct");
         assert_eq!(res3.endpoint.as_deref(), Some("[240c:db8::1]:41641"));
         assert!((res3.latency_ms.unwrap() - 3.0).abs() < 0.01);
+
+        let tsmp_only = "pong from tuf (100.64.0.20, 55476) via TSMP in 175ms\n";
+        let res4 = parse_ping_output("100.64.0.20", tsmp_only);
+        assert_ne!(res4.mode, "direct");
+        assert_eq!(res4.endpoint, None);
+
+        let icmp_mixed = "pong from tuf (100.64.0.20) via ICMP in 12ms\npong from tuf (100.64.0.20) via DERP(hkg) in 250ms\n";
+        let res5 = parse_ping_output("100.64.0.20", icmp_mixed);
+        assert!(res5.reachable);
+        assert_eq!(res5.mode, "relay");
+        assert_eq!(res5.endpoint.as_deref(), Some("DERP(hkg)"));
     }
 }

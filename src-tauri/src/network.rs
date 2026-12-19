@@ -17,6 +17,29 @@ fn push_unique(vec: &mut Vec<String>, val: String) {
     }
 }
 
+#[allow(dead_code)]
+pub(crate) fn parse_reg_display_names(raw: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("DisplayName") {
+            continue;
+        }
+        let after_key = trimmed["DisplayName".len()..].trim_start();
+        let val = if let Some(rest) = after_key.strip_prefix("REG_EXPAND_SZ") {
+            rest.trim()
+        } else if let Some(rest) = after_key.strip_prefix("REG_SZ") {
+            rest.trim()
+        } else {
+            continue;
+        };
+        if !val.is_empty() {
+            names.push(val.to_string());
+        }
+    }
+    names
+}
+
 pub fn detect_proxy_clients() -> Vec<DetectedProxyClient> {
     let mut map: BTreeMap<&'static str, ClientAcc> = BTreeMap::new();
     let mut register = |id: &'static str, label: &'static str, name: String, is_running: bool| {
@@ -51,11 +74,41 @@ pub fn detect_proxy_clients() -> Vec<DetectedProxyClient> {
             ("sing-box.exe", "singbox", "sing-box"),
         ];
 
-        let mut cmd = Command::new("tasklist");
-        cmd.args(["/FO", "CSV", "/NH"]);
-        configure_hidden_command(&mut cmd);
-        if let Ok(out) = cmd.output() {
-            let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        let (tasklist_out, reg_outputs) = std::thread::scope(|s| {
+            let t_handle = s.spawn(|| {
+                let mut cmd = Command::new("tasklist");
+                cmd.args(["/FO", "CSV", "/NH"]);
+                configure_hidden_command(&mut cmd);
+                cmd.output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
+            });
+            let roots = [
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            ];
+            let r_handles: Vec<_> = roots
+                .into_iter()
+                .map(|root| {
+                    s.spawn(move || {
+                        let mut rcmd = Command::new("reg.exe");
+                        rcmd.args(["query", root, "/s", "/v", "DisplayName"]);
+                        configure_hidden_command(&mut rcmd);
+                        rcmd.output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                            .unwrap_or_default()
+                    })
+                })
+                .collect();
+            let t_res = t_handle.join().unwrap_or(None);
+            let r_res: Vec<String> = r_handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect();
+            (t_res, r_res)
+        });
+
+        if let Some(text) = tasklist_out {
             for (proc_name, id, label) in running_rules {
                 let needle = format!("\"{}\"", proc_name.to_lowercase());
                 if text.contains(&needle) {
@@ -65,39 +118,28 @@ pub fn detect_proxy_clients() -> Vec<DetectedProxyClient> {
         }
 
         // Also check Windows Uninstall registry for installed (not currently running) proxy clients
-        let ps = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$roots = @(
-  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-)
-Get-ItemProperty $roots | Where-Object {
-  $_.DisplayName -match 'Clash|Mihomo|v2rayN|sing-box|FlClash'
-} | Select-Object -ExpandProperty DisplayName | Sort-Object -Unique
-"#;
-        let mut rcmd = Command::new("powershell.exe");
-        rcmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
-        configure_hidden_command(&mut rcmd);
-        if let Ok(out) = rcmd.output() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let name = line.trim();
-                if name.is_empty() {
-                    continue;
-                }
+        for raw in reg_outputs {
+            for name in parse_reg_display_names(&raw) {
                 let lower = name.to_lowercase();
-                if lower.contains("verge")
-                    || lower.contains("party")
-                    || lower.contains("nyanpasu")
+                if lower.contains("clash")
+                    || lower.contains("mihomo")
+                    || lower.contains("v2rayn")
+                    || lower.contains("sing-box")
                     || lower.contains("flclash")
                 {
-                    register("clash_verge", "Clash Verge / Mihomo", name.to_string(), false);
-                } else if lower.contains("clash") || lower.contains("mihomo") {
-                    register("clash_yaml", "Clash / Mihomo YAML", name.to_string(), false);
-                } else if lower.contains("v2rayn") {
-                    register("v2rayn", "v2rayN", name.to_string(), false);
-                } else if lower.contains("sing-box") {
-                    register("singbox", "sing-box", name.to_string(), false);
+                    if lower.contains("verge")
+                        || lower.contains("party")
+                        || lower.contains("nyanpasu")
+                        || lower.contains("flclash")
+                    {
+                        register("clash_verge", "Clash Verge / Mihomo", name, false);
+                    } else if lower.contains("clash") || lower.contains("mihomo") {
+                        register("clash_yaml", "Clash / Mihomo YAML", name, false);
+                    } else if lower.contains("v2rayn") {
+                        register("v2rayn", "v2rayN", name, false);
+                    } else if lower.contains("sing-box") {
+                        register("singbox", "sing-box", name, false);
+                    }
                 }
             }
         }
@@ -327,5 +369,21 @@ mod tests {
             .contains("function applyTailscaleBypass(config)"));
         assert!(snippets.v2rayn_snippet.contains("tailscaled.exe"));
         assert!(snippets.singbox_snippet.contains("route_exclude_address"));
+    }
+
+    #[test]
+    fn parses_reg_display_names() {
+        let raw = r#"
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClashVerge
+    DisplayName    REG_SZ    Clash Verge
+
+HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\v2rayN
+    DisplayName    REG_EXPAND_SZ    v2rayN 7.x
+    DisplayNameEmpty    REG_SZ    Ignore Me
+
+End of search: 2 match(es) found.
+"#;
+        let names = parse_reg_display_names(raw);
+        assert_eq!(names, vec!["Clash Verge", "v2rayN 7.x"]);
     }
 }

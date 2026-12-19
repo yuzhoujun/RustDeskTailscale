@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-19
+
+### Added
+- **Window-Open & Focus Auto-Refresh**: Automatically refreshes device status (and pings online peers when `autoPingOnOpen` is enabled) whenever the main window is shown from the tray (`window-shown` event) or regains focus after 20+ seconds idle.
+- **Boot Recovery Polling & Tray Retry Loop**: Added background recovery polling in both the UI (4s intervals, up to 12 attempts) and `--tray` autostart startup (4s intervals, up to 15 attempts) so Tailscale peers appear automatically once `tailscaled` finishes starting after reboot.
+
+### Changed
+- **Refresh Button Now Pings Online Peers**: Clicking Refresh on the Dashboard or Network Optimization page now probes all online peers in parallel with live per-peer spinners and incremental latency updates.
+- **Instant Network Optimization Tab Switching**: Made switching to Network Optimization render immediately and scan proxy clients asynchronously with a `"Scanning..."` badge instead of blocking navigation for 2+ seconds.
+
+### Fixed
+- **Cold DERP(hkg) Ping Stuck on Idle Peers**: Added a lightweight `tailscale ping --tsmp --c 1 --timeout 2s` WireGuard wakeup probe before the Disco ping so idle peers upgrade straight to direct P2P endpoints without needing a manual RustDesk screen connection first. Filtered `via TSMP` and `via ICMP` lines out of `parse_ping_output`.
+- **Slow Proxy Detection (PowerShell Cold Start)**: Replaced the `powershell.exe` Uninstall registry scan with parallel `reg.exe query` calls alongside `tasklist` via `std::thread::scope`, and added a fast config-only `get_configured_direct_port` helper to avoid unnecessary `sc`/`netstat` invocations.
+- **Tailscale Boot Detection Resilience**: Added `%ProgramW6432%` and `sc qc Tailscale` binary discovery fallbacks on Windows, a 250ms transient retry in `tailscale::get_status`, and distinct `Starting...` / `Stopped` status badges.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
@@ -81,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.1.0...v0.2.0

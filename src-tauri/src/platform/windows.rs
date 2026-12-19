@@ -38,6 +38,25 @@ fn find_via_where(exe: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn find_tailscale_via_service() -> Option<String> {
+    let mut cmd = Command::new("sc");
+    cmd.args(["qc", "Tailscale"]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let daemon_path = parse_sc_qc_binary_path(&text)?;
+    let dir = Path::new(&daemon_path).parent()?;
+    let cli = dir.join("tailscale.exe");
+    if cli.exists() {
+        Some(cli.to_string_lossy().to_string())
+    } else {
+        None
+    }
+}
+
 pub fn find_tailscale_binary() -> Option<String> {
     let candidates = [
         r"C:\Program Files\Tailscale\tailscale.exe",
@@ -47,6 +66,15 @@ pub fn find_tailscale_binary() -> Option<String> {
         if Path::new(p).exists() {
             return Some(p.to_string());
         }
+    }
+    if let Ok(prog_w64) = std::env::var("ProgramW6432") {
+        let p = PathBuf::from(prog_w64).join("Tailscale").join("tailscale.exe");
+        if p.exists() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    if let Some(p) = find_tailscale_via_service() {
+        return Some(p);
     }
     find_via_where("tailscale.exe")
 }
@@ -212,6 +240,25 @@ fn is_tcp_port_listening(port: u16) -> bool {
         let upper = line.to_uppercase();
         upper.contains("LISTENING") && line.split_whitespace().nth(1).map_or(false, |addr| addr.ends_with(&needle))
     })
+}
+
+pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
+    let svc_path = service_rustdesk_toml_path();
+    if svc_path.exists() {
+        if let Ok(raw) = fs::read_to_string(&svc_path) {
+            return rustdesk_toml::inspect_toml(&raw)
+                .direct_access_port
+                .unwrap_or(fallback_port);
+        }
+    }
+    if let Some(up) = user_rustdesk_toml_path() {
+        if let Ok(raw) = fs::read_to_string(&up) {
+            return rustdesk_toml::inspect_toml(&raw)
+                .direct_access_port
+                .unwrap_or(fallback_port);
+        }
+    }
+    fallback_port
 }
 
 pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {

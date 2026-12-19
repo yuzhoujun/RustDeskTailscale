@@ -58,6 +58,13 @@ fn user_rustdesk_toml_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("rustdesk").join("config").join("RustDesk2.toml"))
 }
 
+pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
+    user_rustdesk_toml_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|raw| rustdesk_toml::inspect_toml(&raw).direct_access_port)
+        .unwrap_or(fallback_port)
+}
+
 pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
     let binary_path = find_rustdesk_binary();
     let installed = binary_path.is_some();
