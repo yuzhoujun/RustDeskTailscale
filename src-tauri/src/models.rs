@@ -224,6 +224,9 @@ pub struct RustDeskStatus {
     pub user_config_path: Option<String>,
     pub service_config_path: Option<String>,
     pub server_config: RustDeskServerConfig,
+    pub allow_remote_config_modification: bool,
+    pub verification_method: Option<String>,
+    pub has_permanent_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -290,6 +293,12 @@ pub struct RustDeskDeployOptions {
     pub apply_tailscale_firewall: bool,
     pub disable_broad_firewall_rules: bool,
     pub server_config_action: ServerConfigAction,
+    #[serde(default)]
+    pub allow_remote_config_modification: Option<bool>,
+    #[serde(default)]
+    pub verification_method: Option<String>,
+    #[serde(default)]
+    pub permanent_password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

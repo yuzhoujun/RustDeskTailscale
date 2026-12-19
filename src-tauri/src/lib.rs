@@ -169,6 +169,38 @@ pub fn show_main_window(app: &AppHandle) {
 
 fn maybe_handle_cli_helper() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
+
+    #[cfg(target_os = "windows")]
+    if let Some(pos) = args.iter().position(|a| a == "--run-elevated-ps") {
+        let Some(script_path) = args.get(pos + 1) else {
+            return Some(2);
+        };
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script_path,
+        ]);
+        tailscale::configure_hidden_command(&mut cmd);
+        return match cmd.status() {
+            Ok(s) => Some(s.code().unwrap_or(1)),
+            Err(_) => Some(1),
+        };
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(pos) = args.iter().position(|a| a == "--run-elevated-sh") {
+        let Some(script_path) = args.get(pos + 1) else {
+            return Some(2);
+        };
+        return match std::process::Command::new("/bin/sh").arg(script_path).status() {
+            Ok(s) => Some(s.code().unwrap_or(1)),
+            Err(_) => Some(1),
+        };
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--apply-toml") {
         let Some(toml_path) = args.get(pos + 1) else {
             eprintln!("Missing <toml_path> argument.");

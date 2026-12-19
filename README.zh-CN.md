@@ -32,7 +32,8 @@
 - **四步引导式部署向导与离线新手教程**
   - **Tailscale 账户与安装引导**：一键安装官方客户端（`winget` / `pkexec curl | sh`）；点击「登录账号」时同步弹出软件内 4 步离线指引卡片（授权成功后自动关闭），并附在线教程与官方文档入口。
   - **RustDesk 安装与服务校验**：内置带进度条的官方包下载（Windows `.exe` / Ubuntu `.deb`）与后台服务状态校验。
-  - **自定义直连端口与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml` 中的 `direct-server` 与 `direct-access-port`，修改前自动生成带时间戳的 `.bak` 备份。
+  - **自定义直连端口、安全密码与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml`（直连端口、`allow-remote-config-modification`、`verification-method`），支持检测与通过官方 `rustdesk --password` 设置固定访问密码（零明文留存），修改前自动 `.bak` 备份。
+  - **零黑框本软件名义提权**：Windows 直接通过 Win32 `ShellExecuteExW` 隐藏提权拉起自身（UAC 显示 `RustDeskTailscale.exe`，告别 PowerShell 闪框），Linux 通过 `pkexec` 自调用（兼容 `.AppImage` 回退），macOS 通过 `osascript` 提示软件名提权。
   - **仅限 Tailscale 的严格防火墙加固**：自动创建 Windows Defender / Linux `ufw` 入站规则，仅放行 Tailscale CGNAT 网段（`100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`）访问直连端口，并可一键禁用过宽的 `Any` 入站规则。
   - **自部署公网节点兼容**：默认无损保留现有 `custom-rendezvous-server`、`relay-server`、`api-server`、`key` 配置，同时支持更新/重置与主面板 ID 快速直连。
   - **防休眠自检**：检测 Windows 插电状态睡眠/休眠超时，提前提醒避免主机休眠掉线。

@@ -44,6 +44,39 @@ fn user_rustdesk_toml_path() -> Option<PathBuf> {
     })
 }
 
+fn user_rustdesk_identity_toml_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| {
+        h.join("Library")
+            .join("Preferences")
+            .join("com.carriez.RustDesk")
+            .join("RustDesk.toml")
+    })
+}
+
+fn run_elevated_shell(script_body: &str) -> ActionResult {
+    let escaped = script_body.replace('\\', "\\\\").replace('"', "\\\"");
+    let apple_script = format!(
+        "do shell script \"{}\" with administrator privileges with prompt \"RustDeskTailscale needs administrator privileges to apply system settings.\"",
+        escaped
+    );
+    match Command::new("osascript").args(["-e", &apple_script]).output() {
+        Ok(o) if o.status.success() => ActionResult::ok("Elevated task completed.", None),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if err.contains("-128") || err.to_lowercase().contains("cancel") {
+                return ActionResult {
+                    success: false,
+                    message: "Administrator authorization was cancelled.".to_string(),
+                    details: None,
+                    needs_elevation_cancelled: true,
+                };
+            }
+            ActionResult::err("Elevated task failed.", Some(err))
+        }
+        Err(e) => ActionResult::err("Failed to launch osascript.", Some(e.to_string())),
+    }
+}
+
 pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
     user_rustdesk_toml_path()
         .and_then(|p| fs::read_to_string(p).ok())
@@ -68,6 +101,11 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         .map(|o| o.status.success() && !o.stdout.is_empty())
         .unwrap_or(false);
 
+    let has_permanent_password = user_rustdesk_identity_toml_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|raw| rustdesk_toml::has_permanent_password(&raw))
+        .unwrap_or(false);
+
     RustDeskStatus {
         installed,
         binary_path,
@@ -78,6 +116,9 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         user_config_path: user_path.map(|p| p.to_string_lossy().to_string()),
         service_config_path: None,
         server_config: parsed.server_config,
+        allow_remote_config_modification: parsed.allow_remote_config_modification,
+        verification_method: parsed.verification_method,
+        has_permanent_password,
     }
 }
 
@@ -137,7 +178,30 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
                 let _ = fs::create_dir_all(parent);
             }
             match fs::write(&path, patched) {
-                Ok(_) => ActionResult::ok(format!("Updated {}", path.display()), None),
+                Ok(_) => {
+                    if let Some(ref pwd) = opts.permanent_password {
+                        let trimmed = pwd.trim();
+                        if !trimmed.is_empty() {
+                            if let Some(rd_bin) = find_rustdesk_binary() {
+                                let tmp = std::env::temp_dir().join(format!(
+                                    "rdts_pw_{}",
+                                    std::process::id()
+                                ));
+                                if fs::write(&tmp, trimmed.as_bytes()).is_ok() {
+                                    let tmp_esc = tmp.to_string_lossy().replace('\'', "'\\''");
+                                    let rd_esc = rd_bin.replace('\'', "'\\''");
+                                    let _ = run_elevated_shell(&format!(
+                                        "RDTS_PW=$(cat '{tmp}') && rm -f '{tmp}' && '{rd}' --password \"$RDTS_PW\"",
+                                        tmp = tmp_esc,
+                                        rd = rd_esc
+                                    ));
+                                    let _ = fs::remove_file(tmp);
+                                }
+                            }
+                        }
+                    }
+                    ActionResult::ok(format!("Updated {}", path.display()), None)
+                }
                 Err(e) => ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string())),
             }
         }

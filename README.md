@@ -32,7 +32,8 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
 - **4-Step Guided Setup Wizard & Offline Onboarding**
   - **Tailscale Onboarding**: One-click official installation (`winget` / `pkexec curl | sh`), offline 4-step registration modal that auto-opens on **Sign In** and auto-closes once connected, live login polling, and unattended mode toggle.
   - **RustDesk Deployment**: Official installation with download progress bar (Windows `.exe` / Ubuntu `.deb`) and service status verification.
-  - **Custom Direct IP Port & Lossless TOML Patching**: Configures `direct-server = 'Y'` and custom `direct-access-port` in `RustDesk2.toml` using `toml_edit` with timestamped `.bak` backups.
+  - **Custom Direct IP Port, Security & Lossless TOML Patching**: Configures `direct-server = 'Y'`, `direct-access-port`, `allow-remote-config-modification`, `verification-method`, and optional permanent password (via official `rustdesk --password`, never storing plaintext) with timestamped `.bak` backups.
+  - **Zero-Window App-Branded Elevation**: Uses direct Win32 `ShellExecuteExW` (`SW_HIDE`, UAC shows `RustDeskTailscale.exe`), Linux `pkexec` self-helper (with `.AppImage` fallback), and macOS `osascript` branded prompt.
   - **Strict Tailscale-Only Firewall Hardening**: Restricts inbound access on the chosen port **only to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`** (Windows Defender Firewall / Linux `ufw`), with one-click cleanup for broad `Any`-IP RustDesk rules.
   - **Self-Hosted Public Node Compatibility**: Preserves existing `custom-rendezvous-server`, `relay-server`, `api-server`, and `key` settings by default, with optional update/reset and quick-connect by ID.
   - **Anti-Sleep Health Check**: Detects Windows AC sleep/hibernate timeouts so unattended machines stay reachable.

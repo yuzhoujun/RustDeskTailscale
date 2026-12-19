@@ -58,6 +58,65 @@ fn user_rustdesk_toml_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("rustdesk").join("config").join("RustDesk2.toml"))
 }
 
+fn user_rustdesk_identity_toml_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("rustdesk").join("config").join("RustDesk.toml"))
+}
+
+fn run_elevated_shell(script_body: &str) -> ActionResult {
+    let stamp = format!(
+        "{}_{}",
+        std::process::id(),
+        Local::now().format("%Y%m%d%H%M%S%3f")
+    );
+    let script_path = std::env::temp_dir().join(format!("rdts_elev_{}.sh", stamp));
+    if let Err(e) = fs::write(&script_path, format!("#!/bin/sh\nset -e\n{}\n", script_body)) {
+        return ActionResult::err("Failed to write temporary elevation script.", Some(e.to_string()));
+    }
+
+    let exe_opt = std::env::current_exe().ok();
+    let in_appimage = std::env::var_os("APPIMAGE").is_some()
+        || exe_opt
+            .as_ref()
+            .map(|p| p.to_string_lossy().contains("/.mount_"))
+            .unwrap_or(false);
+
+    let mut cmd = Command::new("pkexec");
+    if let Some(ref exe) = exe_opt {
+        if !in_appimage && exe.exists() {
+            cmd.arg(exe).arg("--run-elevated-sh").arg(&script_path);
+        } else {
+            cmd.arg("/bin/sh").arg(&script_path);
+        }
+    } else {
+        cmd.arg("/bin/sh").arg(&script_path);
+    }
+
+    let out = cmd.output();
+    let _ = fs::remove_file(&script_path);
+
+    match out {
+        Ok(o) if o.status.success() => ActionResult::ok("Elevated task completed.", None),
+        Ok(o) if matches!(o.status.code(), Some(126) | Some(127)) => ActionResult {
+            success: false,
+            message: "Administrator authorization (polkit) was cancelled.".to_string(),
+            details: None,
+            needs_elevation_cancelled: true,
+        },
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            ActionResult::err(
+                "Elevated task failed.",
+                if err.is_empty() {
+                    Some(format!("Exit code: {:?}", o.status.code()))
+                } else {
+                    Some(err)
+                },
+            )
+        }
+        Err(e) => ActionResult::err("Failed to run pkexec.", Some(e.to_string())),
+    }
+}
+
 pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
     user_rustdesk_toml_path()
         .and_then(|p| fs::read_to_string(p).ok())
@@ -91,6 +150,11 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         })
         .unwrap_or(false);
 
+    let has_permanent_password = user_rustdesk_identity_toml_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|raw| rustdesk_toml::has_permanent_password(&raw))
+        .unwrap_or(false);
+
     RustDeskStatus {
         installed,
         binary_path,
@@ -101,6 +165,9 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         user_config_path: user_path.map(|p| p.to_string_lossy().to_string()),
         service_config_path: None,
         server_config: parsed.server_config,
+        allow_remote_config_modification: parsed.allow_remote_config_modification,
+        verification_method: parsed.verification_method,
+        has_permanent_password,
     }
 }
 
@@ -154,44 +221,24 @@ pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
             message: Some("curl -fsSL https://tailscale.com/install.sh | sh".to_string()),
         },
     );
-    let out = Command::new("pkexec")
-        .args(["sh", "-c", "curl -fsSL https://tailscale.com/install.sh | sh"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            updater::emit_progress(
-                app,
-                DownloadProgressEvent {
-                    task_id: "install-ts".to_string(),
-                    filename: "Tailscale".to_string(),
-                    downloaded_bytes: 0,
-                    total_bytes: None,
-                    percent: Some(100.0),
-                    speed_bps: 0.0,
-                    stage: "done".to_string(),
-                    message: None,
-                },
-            );
-            ActionResult::ok("Official Tailscale installed.", None)
-        }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            updater::emit_progress(
-                app,
-                DownloadProgressEvent {
-                    task_id: "install-ts".to_string(),
-                    filename: "Tailscale".to_string(),
-                    downloaded_bytes: 0,
-                    total_bytes: None,
-                    percent: None,
-                    speed_bps: 0.0,
-                    stage: "error".to_string(),
-                    message: Some(err.clone()),
-                },
-            );
-            ActionResult::err("Failed to install Tailscale.", Some(err))
-        }
-        Err(e) => ActionResult::err("Failed to run pkexec.", Some(e.to_string())),
+    let res = run_elevated_shell("curl -fsSL https://tailscale.com/install.sh | sh");
+    updater::emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-ts".to_string(),
+            filename: "Tailscale".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: if res.success { Some(100.0) } else { None },
+            speed_bps: 0.0,
+            stage: if res.success { "done" } else { "error" }.to_string(),
+            message: if res.success { None } else { Some(res.message.clone()) },
+        },
+    );
+    if res.success {
+        ActionResult::ok("Official Tailscale installed.", None)
+    } else {
+        res
     }
 }
 
@@ -250,44 +297,26 @@ pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResul
 
     let escaped = deb_path.to_string_lossy().replace('\'', "'\\''");
     let install_cmd = format!("apt-get update && apt-get install -y '{}'", escaped);
-    let out = Command::new("pkexec").args(["sh", "-c", &install_cmd]).output();
+    let res = run_elevated_shell(&install_cmd);
     let _ = fs::remove_file(&deb_path);
 
-    match out {
-        Ok(o) if o.status.success() => {
-            updater::emit_progress(
-                app,
-                DownloadProgressEvent {
-                    task_id: "install-rd".to_string(),
-                    filename: fname,
-                    downloaded_bytes: 0,
-                    total_bytes: None,
-                    percent: Some(100.0),
-                    speed_bps: 0.0,
-                    stage: "done".to_string(),
-                    message: None,
-                },
-            );
-            ActionResult::ok("Official RustDesk installed.", None)
-        }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            updater::emit_progress(
-                app,
-                DownloadProgressEvent {
-                    task_id: "install-rd".to_string(),
-                    filename: fname,
-                    downloaded_bytes: 0,
-                    total_bytes: None,
-                    percent: None,
-                    speed_bps: 0.0,
-                    stage: "error".to_string(),
-                    message: Some(err.clone()),
-                },
-            );
-            ActionResult::err("Failed to install RustDesk .deb package.", Some(err))
-        }
-        Err(e) => ActionResult::err("Failed to run pkexec.", Some(e.to_string())),
+    updater::emit_progress(
+        app,
+        DownloadProgressEvent {
+            task_id: "install-rd".to_string(),
+            filename: fname,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: if res.success { Some(100.0) } else { None },
+            speed_bps: 0.0,
+            stage: if res.success { "done" } else { "error" }.to_string(),
+            message: if res.success { None } else { Some(res.message.clone()) },
+        },
+    );
+    if res.success {
+        ActionResult::ok("Official RustDesk installed.", None)
+    } else {
+        res
     }
 }
 
@@ -312,16 +341,41 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
             if let Err(e) = fs::write(&path, patched) {
                 return ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string()));
             }
-            let mut script_parts = vec!["systemctl restart rustdesk || true".to_string()];
-            if opts.apply_tailscale_firewall && find_in_path("ufw").is_some() {
-                script_parts.insert(
-                    0,
-                    format!("ufw allow in on tailscale0 to any port {}", opts.direct_port),
-                );
+            let mut script_parts = Vec::new();
+            let mut pw_tmp: Option<PathBuf> = None;
+            if let Some(ref pwd) = opts.permanent_password {
+                let trimmed = pwd.trim();
+                if !trimmed.is_empty() {
+                    if let Some(rd_bin) = find_rustdesk_binary() {
+                        let tmp = std::env::temp_dir().join(format!(
+                            "rdts_pw_{}_{}",
+                            std::process::id(),
+                            Local::now().format("%Y%m%d%H%M%S%3f")
+                        ));
+                        if fs::write(&tmp, trimmed.as_bytes()).is_ok() {
+                            let tmp_esc = tmp.to_string_lossy().replace('\'', "'\\''");
+                            let rd_esc = rd_bin.replace('\'', "'\\''");
+                            script_parts.push(format!(
+                                "RDTS_PW=$(cat '{tmp}') && rm -f '{tmp}' && '{rd}' --password \"$RDTS_PW\" || true",
+                                tmp = tmp_esc,
+                                rd = rd_esc
+                            ));
+                            pw_tmp = Some(tmp);
+                        }
+                    }
+                }
             }
-            let _ = Command::new("pkexec")
-                .args(["sh", "-c", &script_parts.join(" && ")])
-                .status();
+            if opts.apply_tailscale_firewall && find_in_path("ufw").is_some() {
+                script_parts.push(format!(
+                    "ufw allow in on tailscale0 to any port {}",
+                    opts.direct_port
+                ));
+            }
+            script_parts.push("systemctl restart rustdesk || true".to_string());
+            let _ = run_elevated_shell(&script_parts.join("\n"));
+            if let Some(tmp) = pw_tmp {
+                let _ = fs::remove_file(tmp);
+            }
             ActionResult::ok(format!("Updated {}", path.display()), None)
         }
         Err(e) => ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
@@ -329,13 +383,11 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
 }
 
 pub fn restart_rustdesk_service() -> ActionResult {
-    match Command::new("pkexec")
-        .args(["systemctl", "restart", "rustdesk"])
-        .status()
-    {
-        Ok(s) if s.success() => ActionResult::ok("Restarted rustdesk systemd service.", None),
-        Ok(s) => ActionResult::err(format!("systemctl exited with code {:?}", s.code()), None),
-        Err(e) => ActionResult::err("Failed to restart rustdesk service.", Some(e.to_string())),
+    let res = run_elevated_shell("systemctl restart rustdesk");
+    if res.success {
+        ActionResult::ok("Restarted rustdesk systemd service.", None)
+    } else {
+        res
     }
 }
 

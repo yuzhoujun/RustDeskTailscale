@@ -217,6 +217,22 @@ fn service_rustdesk_toml_path() -> PathBuf {
     )
 }
 
+fn user_rustdesk_identity_toml_path() -> Option<PathBuf> {
+    dirs::config_dir()
+        .map(|d| d.join("RustDesk").join("config").join("RustDesk.toml"))
+        .or_else(|| {
+            std::env::var("APPDATA")
+                .ok()
+                .map(|a| PathBuf::from(a).join("RustDesk").join("config").join("RustDesk.toml"))
+        })
+}
+
+fn service_rustdesk_identity_toml_path() -> PathBuf {
+    PathBuf::from(
+        r"C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk.toml",
+    )
+}
+
 fn is_rustdesk_service_running() -> bool {
     let mut cmd = Command::new("sc");
     cmd.args(["query", "RustDesk"]);
@@ -297,6 +313,20 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         false
     };
 
+    let svc_id_path = service_rustdesk_identity_toml_path();
+    let user_id_path = user_rustdesk_identity_toml_path();
+    let has_permanent_password = if svc_id_path.exists() {
+        fs::read_to_string(&svc_id_path)
+            .map(|r| rustdesk_toml::has_permanent_password(&r))
+            .unwrap_or(false)
+    } else if let Some(ref uid) = user_id_path {
+        fs::read_to_string(uid)
+            .map(|r| rustdesk_toml::has_permanent_password(&r))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
     RustDeskStatus {
         installed,
         binary_path,
@@ -307,6 +337,9 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         user_config_path: user_path.map(|p| p.to_string_lossy().to_string()),
         service_config_path: Some(svc_path.to_string_lossy().to_string()),
         server_config: parsed.server_config,
+        allow_remote_config_modification: parsed.allow_remote_config_modification,
+        verification_method: parsed.verification_method,
+        has_permanent_password,
     }
 }
 
@@ -452,6 +485,136 @@ pub fn get_power_health() -> PowerHealthStatus {
     }
 }
 
+#[repr(C)]
+#[allow(non_snake_case)]
+struct SHELLEXECUTEINFOW {
+    cbSize: u32,
+    fMask: u32,
+    hwnd: *mut std::ffi::c_void,
+    lpVerb: *const u16,
+    lpFile: *const u16,
+    lpParameters: *const u16,
+    lpDirectory: *const u16,
+    nShow: i32,
+    hInstApp: *mut std::ffi::c_void,
+    lpIDList: *mut std::ffi::c_void,
+    lpClass: *const u16,
+    hkeyClass: *mut std::ffi::c_void,
+    dwHotKey: u32,
+    hIconOrMonitor: *mut std::ffi::c_void,
+    hProcess: *mut std::ffi::c_void,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteExW(p_exec_info: *mut SHELLEXECUTEINFOW) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+    fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(pv_reserved: *mut std::ffi::c_void, dw_co_init: u32) -> i32;
+    fn CoUninitialize();
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn launch_self_elevated_ps(ps_path: &Path) -> Result<i32, String> {
+    if is_admin() {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &ps_path.to_string_lossy(),
+        ]);
+        configure_hidden_command(&mut cmd);
+        return cmd
+            .status()
+            .map(|s| s.code().unwrap_or(1))
+            .map_err(|e| e.to_string());
+    }
+
+    let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
+    let params = format!("--run-elevated-ps \"{}\"", ps_path.to_string_lossy());
+
+    let verb_w = to_wide_null("runas");
+    let file_w = to_wide_null(&exe_path.to_string_lossy());
+    let params_w = to_wide_null(&params);
+
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
+    const SW_HIDE: i32 = 0;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const ERROR_CANCELLED: u32 = 1223;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+
+    unsafe {
+        let hr = CoInitializeEx(
+            std::ptr::null_mut(),
+            COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+        );
+        let need_uninit = hr >= 0;
+
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            hwnd: std::ptr::null_mut(),
+            lpVerb: verb_w.as_ptr(),
+            lpFile: file_w.as_ptr(),
+            lpParameters: params_w.as_ptr(),
+            lpDirectory: std::ptr::null(),
+            nShow: SW_HIDE,
+            hInstApp: std::ptr::null_mut(),
+            lpIDList: std::ptr::null_mut(),
+            lpClass: std::ptr::null(),
+            hkeyClass: std::ptr::null_mut(),
+            dwHotKey: 0,
+            hIconOrMonitor: std::ptr::null_mut(),
+            hProcess: std::ptr::null_mut(),
+        };
+
+        let ok = ShellExecuteExW(&mut sei);
+        if ok == 0 {
+            let code = GetLastError();
+            if need_uninit {
+                CoUninitialize();
+            }
+            if code == ERROR_CANCELLED {
+                return Ok(1223);
+            }
+            return Err(format!("ShellExecuteExW failed with error code {}", code));
+        }
+
+        let mut exit_code: u32 = 0;
+        if !sei.hProcess.is_null() {
+            WaitForSingleObject(sei.hProcess, INFINITE);
+            GetExitCodeProcess(sei.hProcess, &mut exit_code);
+            CloseHandle(sei.hProcess);
+        }
+
+        if need_uninit {
+            CoUninitialize();
+        }
+        Ok(exit_code as i32)
+    }
+}
+
 fn run_elevated_powershell(script_body: &str) -> ActionResult {
     let stamp = format!(
         "{}_{}",
@@ -488,39 +651,19 @@ try {{
         );
     }
 
-    let launcher = format!(
-        r#"
-try {{
-    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{ps}') -Verb RunAs -WindowStyle Hidden -Wait -PassThru
-    exit $p.ExitCode
-}} catch {{
-    if ($_.Exception.Message -match 'canceled|cancelled|1223') {{
-        exit 1223
-    }}
-    Write-Error $_.Exception.Message
-    exit 1
-}}
-"#,
-        ps = ps_path.to_string_lossy().replace('\'', "''")
-    );
-
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &launcher]);
-    configure_hidden_command(&mut cmd);
-
-    let out = cmd.output();
+    let exec_res = launch_self_elevated_ps(&ps_path);
     let result_json = fs::read_to_string(&res_path).ok();
     let _ = fs::remove_file(&ps_path);
     let _ = fs::remove_file(&res_path);
 
-    match out {
-        Ok(o) if o.status.code() == Some(1223) => ActionResult {
+    match exec_res {
+        Ok(1223) => ActionResult {
             success: false,
             message: "Administrator permission prompt (UAC) was cancelled.".to_string(),
             details: None,
             needs_elevation_cancelled: true,
         },
-        Ok(o) => {
+        Ok(code) => {
             if let Some(raw) = result_json {
                 let clean = raw.trim_start_matches('\u{feff}').trim();
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(clean) {
@@ -542,14 +685,16 @@ try {{
                     };
                 }
             }
-            if o.status.success() {
+            if code == 0 {
                 ActionResult::ok("Elevated task completed.", None)
             } else {
-                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                ActionResult::err("Elevated task failed.", Some(err))
+                ActionResult::err(
+                    "Elevated task failed.",
+                    Some(format!("Exit code: {}", code)),
+                )
             }
         }
-        Err(e) => ActionResult::err("Failed to launch elevated PowerShell.", Some(e.to_string())),
+        Err(e) => ActionResult::err("Failed to launch elevated helper.", Some(e)),
     }
 }
 
@@ -864,9 +1009,12 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Roaming\RustDesk\config\RustDesk2.toml"));
     let svc_toml = service_rustdesk_toml_path();
 
+    let rd_bin = find_rustdesk_binary().unwrap_or_default();
+
     let script = format!(
         r#"
 $exe = '{exe}'
+$rdBin = '{rd_bin}'
 $optsFile = '{opts_file}'
 $userToml = '{user_toml}'
 $svcToml = '{svc_toml}'
@@ -886,6 +1034,21 @@ foreach ($target in $targets) {{
 }}
 
 $fwDetails = @()
+$optsObj = Get-Content -Path $optsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($optsObj.permanentPassword -and $optsObj.permanentPassword.Trim().Length -gt 0) {{
+    if ($rdBin -and (Test-Path $rdBin)) {{
+        $pwArg = $optsObj.permanentPassword.Trim()
+        $pwProc = Start-Process -FilePath $rdBin -ArgumentList @('--password', $pwArg) -Wait -PassThru -WindowStyle Hidden
+        if ($pwProc.ExitCode -eq 0) {{
+            $fwDetails += 'Permanent password updated.'
+        }} else {{
+            $fwDetails += "RustDesk --password exited with code $($pwProc.ExitCode)."
+        }}
+    }} else {{
+        $fwDetails += 'RustDesk binary not found; skipped password update.'
+    }}
+}}
+
 if ({apply_fw}) {{
     $tailscaleCidrs = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
     Get-NetFirewallRule -DisplayName '{fw_tcp}', '{fw_udp}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
@@ -922,6 +1085,7 @@ if ($svc) {{
 Write-Result $true 'RustDesk configuration deployed successfully.' ($fwDetails -join ' ')
 "#,
         exe = exe_path.to_string_lossy().replace('\'', "''"),
+        rd_bin = rd_bin.replace('\'', "''"),
         opts_file = opts_path.to_string_lossy().replace('\'', "''"),
         user_toml = user_toml.to_string_lossy().replace('\'', "''"),
         svc_toml = svc_toml.to_string_lossy().replace('\'', "''"),
@@ -1011,5 +1175,11 @@ mod tests {
             parse_sc_qc_binary_path(unquoted).as_deref(),
             Some("C:\\RustDesk\\rustdesk.exe")
         );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn shellexecuteinfow_has_expected_x64_size() {
+        assert_eq!(std::mem::size_of::<SHELLEXECUTEINFOW>(), 112);
     }
 }

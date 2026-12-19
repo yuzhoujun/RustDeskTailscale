@@ -123,6 +123,9 @@ export interface RustDeskStatus {
   userConfigPath: string | null;
   serviceConfigPath: string | null;
   serverConfig: RustDeskServerConfig;
+  allowRemoteConfigModification: boolean;
+  verificationMethod: string | null;
+  hasPermanentPassword: boolean;
 }
 
 export interface FirewallStatus {
@@ -174,6 +177,9 @@ export interface RustDeskDeployOptions {
   applyTailscaleFirewall: boolean;
   disableBroadFirewallRules: boolean;
   serverConfigAction: ServerConfigAction;
+  allowRemoteConfigModification?: boolean | null;
+  verificationMethod?: string | null;
+  permanentPassword?: string | null;
 }
 
 export interface ActionResult {

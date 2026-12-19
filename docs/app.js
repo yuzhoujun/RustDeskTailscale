@@ -1,7 +1,7 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
   const GITCODE_REPO = "yuzhoujun111/RustDeskTailscale";
-  let currentVersion = "0.4.1";
+  let currentVersion = "0.5.0";
 
   const I18N = {
     zh: {
@@ -57,7 +57,7 @@
       "g2.l1": "打开「部署向导」安装 RustDesk，确保后台服务处于「运行中」。",
       "g2.l2": "勾选「开启 IP 直接访问」与「仅放行 Tailscale 网段（100.64.0.0/10）」，默认端口 21118。",
       "g2.l3": "点击「应用配置」通过 UAC 授权，工具会自动备份并更新 RustDesk2.toml 与 Defender 防火墙。",
-      "g2.l4": "如有自建公网节点，保持「保留现有配置」即可无损共存。",
+      "g2.l4": "建议在向导「安全与访问密码」中设置固定密码（否则重启/锁屏后无法无人值守直连），并按需勾选「允许远程修改 RustDesk 配置」。",
       "g3.t": "Ubuntu / Linux：系统级安装 vs AppImage",
       "g3.l1": "个人桌面 / 有 sudo 权限的服务器：推荐安装 .deb 包，并在向导中通过 pkexec/sudo 安装 Tailscale 与 RustDesk 系统服务，以支持开机即连、真实 tailscale0 网卡与 ufw 防火墙。",
       "g3.l2": "仅作主控端 / 无 root 权限：下载 Linux 专用单文件 .AppImage，执行 chmod +x RustDeskTailscale-*.AppImage 后直接运行，无需解压 dpkg -x 或修改 .bashrc。",
@@ -122,7 +122,7 @@
       "g2.l1": "Install RustDesk via the Setup Wizard and confirm its background service is Running.",
       "g2.l2": "Enable Direct IP Access and Tailscale-only Firewall (100.64.0.0/10) on port 21118.",
       "g2.l3": "Click Apply Configuration (UAC prompt) to back up and update RustDesk2.toml and Windows Defender Firewall.",
-      "g2.l4": "If you already run a self-hosted RustDesk server, leave Preserve enabled to keep it intact.",
+      "g2.l4": "Set a permanent password in Security & Access Password for unattended access, and toggle Allow remote configuration modification as needed.",
       "g3.t": "Ubuntu / Linux: System Install vs AppImage",
       "g3.l1": "Personal desktop / sudo server: install the .deb package and use pkexec/sudo in the wizard for boot-time access, tailscale0, and ufw rules.",
       "g3.l2": "Unprivileged client only: download the Linux .AppImage, run chmod +x RustDeskTailscale-*.AppImage, and launch directly—no dpkg -x or .bashrc edits needed.",

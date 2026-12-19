@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+### Added
+- **RustDesk Security & Access Password Controls**: Added permanent password presence detection (reads only whether `RustDesk.toml` `password` is non-empty—never reads, stores, or logs plaintext), in-app permanent password setup via official `rustdesk --password`, `verification-method` selector (`use-both-passwords` / `use-permanent-password`), and `allow-remote-config-modification` toggle in Setup Wizard Step 3, plus a Permanent Password row in Step 4 Verification.
+
+### Changed
+- **Zero-Window App-Branded Elevation**:
+  - **Windows**: Replaced `powershell.exe -Verb RunAs` with direct Win32 `ShellExecuteExW("runas", current_exe, "--run-elevated-ps ...", SW_HIDE)` so UAC prompts display `RustDeskTailscale.exe` with zero flashing console windows.
+  - **Ubuntu / Linux**: Routes `.deb` privileged operations through `pkexec <current_exe> --run-elevated-sh` (with automatic safe fallback to `pkexec /bin/sh` when running from an `.AppImage` FUSE mount).
+  - **macOS**: Uses `osascript` `with administrator privileges with prompt "RustDeskTailscale needs administrator privileges to apply system settings."`.
+
 ## [0.4.1] - 2026-12-19
 
 ### Fixed
@@ -116,7 +127,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.0...v0.3.1

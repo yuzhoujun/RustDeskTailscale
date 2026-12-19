@@ -27,7 +27,7 @@
 
     <main id="top" class="container">
       <section class="hero">
-        <div class="pill" id="version-pill">v0.4.1 · MIT</div>
+        <div class="pill" id="version-pill">v0.5.0 · MIT</div>
         <h1 data-i18n="hero.title">用 Tailscale 私有内网直连你的 RustDesk 设备</h1>
         <p data-i18n="hero.desc">
           跨平台轻量化 GUI 工具：自动部署直连端口与专属防火墙、TSMP 唤醒 P2P 打洞、代理 TUN 绕过规则与镜像加速更新。无需自建公网中继，保留 Tailscale 与 RustDesk 各自官方协议与安全。
@@ -158,7 +158,7 @@
                 <li data-i18n="g2.l1">打开「部署向导」安装 RustDesk，确保后台服务处于「运行中」。</li>
                 <li data-i18n="g2.l2">勾选「开启 IP 直接访问」与「仅放行 Tailscale 网段（100.64.0.0/10）」，默认端口 <code>21118</code>。</li>
                 <li data-i18n="g2.l3">点击「应用配置」通过 UAC 授权，工具会自动备份并更新 <code>RustDesk2.toml</code> 与 Defender 防火墙。</li>
-                <li data-i18n="g2.l4">如有自建公网节点，保持「保留现有配置」即可无损共存。</li>
+                <li data-i18n="g2.l4">建议在向导「安全与访问密码」中设置固定密码（否则重启/锁屏后无法无人值守直连），并按需勾选「允许远程修改 RustDesk 配置」。</li>
               </ul>
             </div>
           </div>

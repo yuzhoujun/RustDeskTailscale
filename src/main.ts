@@ -54,6 +54,9 @@ interface UiState {
   wizardRelayServer: string;
   wizardApiServer: string;
   wizardKey: string;
+  wizardAllowRemoteCfg: boolean;
+  wizardVerificationMethod: string;
+  wizardPermanentPassword: string;
   wizardInitializedFromEnv: boolean;
 }
 
@@ -103,6 +106,9 @@ const state: UiState = {
   wizardRelayServer: "",
   wizardApiServer: "",
   wizardKey: "",
+  wizardAllowRemoteCfg: false,
+  wizardVerificationMethod: "",
+  wizardPermanentPassword: "",
   wizardInitializedFromEnv: false,
 };
 
@@ -286,6 +292,9 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardRelayServer = env.rustdesk.serverConfig.relayServer ?? "";
   state.wizardApiServer = env.rustdesk.serverConfig.apiServer ?? "";
   state.wizardKey = env.rustdesk.serverConfig.key ?? "";
+  state.wizardAllowRemoteCfg = !!env.rustdesk.allowRemoteConfigModification;
+  state.wizardVerificationMethod = env.rustdesk.verificationMethod ?? "";
+  state.wizardPermanentPassword = "";
 }
 
 async function autoPingOnlinePeers(peers: PeerInfo[], showSpinners = false) {
@@ -886,6 +895,35 @@ function renderWizard(env: EnvOverview): string {
       </label>
 
       <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong>${escapeHtml(t("wizard.step3.security_title"))}</strong>
+          <span class="badge ${env.rustdesk.hasPermanentPassword ? "badge-ok" : "badge-warn"}">${escapeHtml(env.rustdesk.hasPermanentPassword ? t("wizard.step3.pwd_set") : t("wizard.step3.pwd_missing"))}</span>
+        </div>
+        <p style="margin:0">${escapeHtml(t("wizard.step3.pwd_hint"))}</p>
+        <div class="form-grid">
+          <div class="field">
+            <label for="wiz-permanent-pwd">${escapeHtml(t("wizard.step3.pwd_label"))}</label>
+            <input id="wiz-permanent-pwd" type="password" autocomplete="new-password" value="${escapeHtml(state.wizardPermanentPassword)}" placeholder="${escapeHtml(t("wizard.step3.pwd_placeholder"))}" />
+          </div>
+          <div class="field">
+            <label for="wiz-verify-method">${escapeHtml(t("wizard.step3.verify_label"))}</label>
+            <select id="wiz-verify-method">
+              <option value="" ${state.wizardVerificationMethod === "" ? "selected" : ""}>${escapeHtml(t("wizard.step3.verify_keep"))}</option>
+              <option value="use-both-passwords" ${state.wizardVerificationMethod === "use-both-passwords" ? "selected" : ""}>${escapeHtml(t("wizard.step3.verify_both"))}</option>
+              <option value="use-permanent-password" ${state.wizardVerificationMethod === "use-permanent-password" ? "selected" : ""}>${escapeHtml(t("wizard.step3.verify_permanent"))}</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <label class="check-row">
+            <input type="checkbox" id="wiz-allow-remote-cfg" ${state.wizardAllowRemoteCfg ? "checked" : ""} />
+            <span>${escapeHtml(t("wizard.step3.allow_remote_cfg"))}</span>
+          </label>
+          <button class="btn btn-sm" data-action="open-rd" ${!env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_open_rustdesk"))}</button>
+        </div>
+      </div>
+
+      <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <strong>${escapeHtml(t("wizard.step3.self_hosted_title"))}</strong>
           <span class="mono" style="font-size:11.5px">${escapeHtml(serverInfoText)}</span>
@@ -949,6 +987,10 @@ function renderWizard(env: EnvOverview): string {
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_fw"))}</span>
           <span class="badge ${fwOk ? "badge-ok" : "badge-warn"}">${escapeHtml(fwOk ? t("status.strict_active") : t("status.strict_missing"))}</span>
+        </div>
+        <div class="check-item">
+          <span>${escapeHtml(t("wizard.step4.check_pwd"))}</span>
+          <span class="badge ${env.rustdesk.hasPermanentPassword ? "badge-ok" : "badge-warn"}">${escapeHtml(env.rustdesk.hasPermanentPassword ? t("status.configured") : t("status.not_configured"))}</span>
         </div>
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_power"))}</span>
@@ -1442,7 +1484,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.4.1")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.0")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1711,6 +1753,12 @@ function bindEvents() {
   wizApiSrv?.addEventListener("input", () => (state.wizardApiServer = wizApiSrv.value));
   const wizKey = document.getElementById("wiz-key") as HTMLInputElement | null;
   wizKey?.addEventListener("input", () => (state.wizardKey = wizKey.value));
+  const wizPwd = document.getElementById("wiz-permanent-pwd") as HTMLInputElement | null;
+  wizPwd?.addEventListener("input", () => (state.wizardPermanentPassword = wizPwd.value));
+  const wizVerify = document.getElementById("wiz-verify-method") as HTMLSelectElement | null;
+  wizVerify?.addEventListener("change", () => (state.wizardVerificationMethod = wizVerify.value));
+  const wizAllowCfg = document.getElementById("wiz-allow-remote-cfg") as HTMLInputElement | null;
+  wizAllowCfg?.addEventListener("change", () => (state.wizardAllowRemoteCfg = wizAllowCfg.checked));
 
   const guideBackdrop = document.getElementById("guide-modal-backdrop");
   guideBackdrop?.addEventListener("click", (e) => {
@@ -1912,12 +1960,16 @@ function bindEvents() {
           serverConfigAction = { type: "preserve" };
         }
 
+        const pwdTrimmed = state.wizardPermanentPassword.trim();
         const opts: RustDeskDeployOptions = {
           enableDirectIp: state.wizardEnableDirect,
           directPort: port,
           applyTailscaleFirewall: state.wizardStrictFw,
           disableBroadFirewallRules: state.wizardDisableBroadFw,
           serverConfigAction,
+          allowRemoteConfigModification: state.wizardAllowRemoteCfg,
+          verificationMethod: state.wizardVerificationMethod || null,
+          permanentPassword: pwdTrimmed.length > 0 ? pwdTrimmed : null,
         };
 
         state.busy = true;
@@ -1926,11 +1978,13 @@ function bindEvents() {
         showToast(t("msg.deploy_running"));
         try {
           const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
+          state.wizardPermanentPassword = "";
           if (res.success && state.config.defaultPort !== port) {
             await saveConfig({ ...state.config, defaultPort: port });
           }
           await handleActionResult(res);
         } finally {
+          state.wizardPermanentPassword = "";
           state.busy = false;
           state.activeAction = null;
           render();

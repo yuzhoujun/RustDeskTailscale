@@ -6,6 +6,8 @@ pub struct ParsedRustDeskToml {
     pub direct_ip_enabled: bool,
     pub direct_access_port: Option<u16>,
     pub server_config: RustDeskServerConfig,
+    pub allow_remote_config_modification: bool,
+    pub verification_method: Option<String>,
 }
 
 fn get_option_str(doc: &DocumentMut, key: &str) -> Option<String> {
@@ -50,6 +52,13 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
         || api_server.is_some()
         || key.is_some();
 
+    let allow_remote_cfg_str = get_option_str(&doc, "allow-remote-config-modification");
+    let allow_remote_config_modification = matches!(
+        allow_remote_cfg_str.as_deref(),
+        Some("Y") | Some("y") | Some("true") | Some("1")
+    );
+    let verification_method = get_option_str(&doc, "verification-method");
+
     ParsedRustDeskToml {
         direct_ip_enabled,
         direct_access_port,
@@ -61,7 +70,18 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
             key,
             has_self_hosted,
         },
+        allow_remote_config_modification,
+        verification_method,
     }
+}
+
+/// Checks whether RustDesk's identity file (`RustDesk.toml`) has a non-empty encrypted password.
+/// Never returns or logs the secret value itself.
+pub fn has_permanent_password(rustdesk_toml: &str) -> bool {
+    let Ok(doc) = rustdesk_toml.parse::<DocumentMut>() else {
+        return false;
+    };
+    get_root_str(&doc, "password").is_some()
 }
 
 fn set_or_remove_option(tbl: &mut Table, key: &str, val: &str) {
@@ -100,6 +120,20 @@ pub fn patch_toml(existing: &str, opts: &RustDeskDeployOptions) -> Result<String
             value(if opts.enable_direct_ip { "Y" } else { "N" }),
         );
         options.insert("direct-access-port", value(opts.direct_port.to_string()));
+
+        if let Some(allow) = opts.allow_remote_config_modification {
+            options.insert(
+                "allow-remote-config-modification",
+                value(if allow { "Y" } else { "N" }),
+            );
+        }
+
+        if let Some(ref vm) = opts.verification_method {
+            let trimmed = vm.trim();
+            if !trimmed.is_empty() {
+                options.insert("verification-method", value(trimmed));
+            }
+        }
 
         match &opts.server_config_action {
             ServerConfigAction::Preserve => {}
@@ -156,6 +190,9 @@ direct-access-port = '21118'
             apply_tailscale_firewall: true,
             disable_broad_firewall_rules: true,
             server_config_action: ServerConfigAction::Preserve,
+            allow_remote_config_modification: None,
+            verification_method: None,
+            permanent_password: None,
         };
         let updated = patch_toml(SAMPLE_TOML, &opts).unwrap();
         assert!(updated.contains("# User RustDesk Config"));
@@ -193,6 +230,9 @@ direct-access-port = '21118'
                 api_server: "".to_string(),
                 key: "new-key=".to_string(),
             }),
+            allow_remote_config_modification: None,
+            verification_method: None,
+            permanent_password: None,
         };
         let updated = patch_toml("", &opts_update).unwrap();
         let parsed = inspect_toml(&updated);
@@ -208,11 +248,46 @@ direct-access-port = '21118'
             apply_tailscale_firewall: false,
             disable_broad_firewall_rules: false,
             server_config_action: ServerConfigAction::ClearToDefault,
+            allow_remote_config_modification: None,
+            verification_method: None,
+            permanent_password: None,
         };
         let cleared = patch_toml(&updated, &opts_clear).unwrap();
         let parsed_cleared = inspect_toml(&cleared);
         assert!(!parsed_cleared.server_config.has_self_hosted);
         assert!(parsed_cleared.direct_ip_enabled);
         assert_eq!(parsed_cleared.direct_access_port, Some(21118));
+    }
+
+    #[test]
+    fn patches_security_options_and_detects_password() {
+        let opts = RustDeskDeployOptions {
+            enable_direct_ip: true,
+            direct_port: 21118,
+            apply_tailscale_firewall: false,
+            disable_broad_firewall_rules: false,
+            server_config_action: ServerConfigAction::Preserve,
+            allow_remote_config_modification: Some(true),
+            verification_method: Some("use-both-passwords".to_string()),
+            permanent_password: None,
+        };
+        let updated = patch_toml(SAMPLE_TOML, &opts).unwrap();
+        let parsed = inspect_toml(&updated);
+        assert!(parsed.allow_remote_config_modification);
+        assert_eq!(
+            parsed.verification_method.as_deref(),
+            Some("use-both-passwords")
+        );
+
+        let opts_off = RustDeskDeployOptions {
+            allow_remote_config_modification: Some(false),
+            ..opts
+        };
+        let updated_off = patch_toml(&updated, &opts_off).unwrap();
+        assert!(!inspect_toml(&updated_off).allow_remote_config_modification);
+
+        assert!(!has_permanent_password("password = ''\n"));
+        assert!(!has_permanent_password("enc_id = 'abc'\n"));
+        assert!(has_permanent_password("password = 'encrypted-blob'\n"));
     }
 }
