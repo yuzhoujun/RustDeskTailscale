@@ -1,59 +1,83 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [官网与双语教程](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh)
+[English](README.md) | [简体中文](README.zh-CN.md) | [官网与双语教程](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh) | [AtomGit 国内镜像](https://gitcode.com/yuzhoujun111/RustDeskTailscale) | [Releases 下载](https://github.com/yuzhoujun/RustDeskTailscale/releases)
 
 # RustDeskTailscale
 
 基于 **Tauri v2 + Rust** 的轻量级开源编排平台与系统托盘启动器，用于一键打通 **Tailscale + RustDesk IP 直连**。
 
-面向个人用户提供友好的引导式部署向导：从官方渠道部署 Tailscale 与 RustDesk、引导个人注册免费 Tailscale 账户、配置自定义安全监听端口与 **仅限 Tailscale 网段的严格防火墙规则**，同时无损兼容 **自部署公网节点**（`hbbs` / `hbbr`）。
+面向个人用户提供友好的引导式部署向导：从官方渠道部署 Tailscale 与 RustDesk、引导个人注册免费 Tailscale 账户、配置自定义安全监听端口与 **仅限 Tailscale 网段的严格防火墙规则**、解决代理 / TUN 干扰与冷启动 DERP 中继问题，同时无损兼容 **自部署公网节点**（`hbbs` / `hbbr`）。
 
 > **开源协议与合规声明**：本仓库仅包含编排界面与自动化脚本（MIT 协议），**绝不打包、不二次分发** RustDesk 或 Tailscale 本体；两者均通过官方渠道安装，完整保留各自原始数字签名与原始许可协议。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
-## 核心特性
+## 下载与支持平台
 
-- **四步引导式部署向导（Setup Wizard）**
-  - **Tailscale 账户与安装引导**：通过 `winget` 一键安装官方 Tailscale（失败时自动跳转官网），提供 3 步免费个人账户注册指引、`tailscale up` 自动拉起浏览器登录与状态轮询、以及无人值守模式开关。
-  - **RustDesk 安装与服务校验**：一键安装官方 RustDesk 并检测系统后台服务运行状态。
-  - **自定义直连端口与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml` 中的 `direct-server` 与 `direct-access-port`，修改前自动生成带时间戳的 `.bak` 备份。
-  - **仅限 Tailscale 的严格防火墙加固**：自动创建 Windows Defender 入站规则，仅放行 Tailscale CGNAT 网段（`100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`）访问直连端口，并可一键禁用 RustDesk 默认的 `Any` 宽泛放行规则。
-  - **自部署公网节点兼容**：自动识别现有的 `custom-rendezvous-server`、`relay-server`、`api-server`、`key` 配置，默认**无损保留不动**，也支持在向导中更新或重置，并在主面板提供 ID 快速连接入口。
-  - **防休眠自检**：检测 Windows 插电状态睡眠/休眠超时，提前提醒避免主机休眠导致 Tailscale 断连。
-- **设备面板与原生桌面体验**
-  - 支持侧栏收缩（`212px` / `64px`）与状态持久化、Tailscale / RustDesk 绿红环状态徽章、`简`/`En` 紧凑语言简写、禁用网页选中/右键，以及支持悬停暂停的右下角软提示。
-  - 实时展示 tailnet 设备列表、系统类型、在线状态、IPv4/IPv6 上下堆叠与点击复制、MagicDNS 与单设备独立端口设置，并支持启动后自动测速。
-  - 双击任意在线设备即可拉起 `RustDesk --connect <ip>:<port>`。
-  - 支持单实例互斥、全本地化托盘菜单、`--tray` 静默开机自启实时双向同步与关闭最小化到托盘。
-- **网络优化（P2P / DERP 实时诊断与代理 TUN 绕过）**
-  - 顶部提供一键 `tailscale ping` 实时链路与 IPv4/IPv6 节点延迟探测（`P2P 直连` / `DERP 中继`）。
-  - 自动扫描正在运行及系统已安装的 Clash Verge / Mihomo / sing-box / v2rayN 客户端，以气泡形式按“运行中 > 已安装”排序展示，点击即可查看对应绕过规则与 3 步配置指南。
-- **智能镜像测速与双形态自更新**
-  - 默认采用 `自动优选` 并行测速（在 GitHub 直连、`ghfast.top`、`gh-proxy.org` 与自定义前缀间自动择优），同步加速自更新与 RustDesk 官方安装包下载。
-  - 自动识别**安装版**（NSIS 原地升级）与**便携版**（存在 `.portable` 或 `data/` 时数据随目录，支持 `.zip` 自替换升级），全程校验 `SHA256SUMS.txt` 与数字签名。
-- **开放 JSON 语言包**
-  - 内置 `en-US` 与 `zh-CN`（支持 `_meta.shortCode` 简写），设置页点击文件夹图标打开外置 `locales` 目录时自动生成说明文档，支持免编译热重载。
-- **安全卸载保护**：Windows 安装版在手动卸载时提供可选卸载 RustDesk / Tailscale（**默认均不勾选**），在版本原地更新（`/UPDATE`）或静默模式下自动跳过，绝不误删。
-- **跨平台支持**
-  - **Windows (x64)**：完整功能实现并验证通过（NSIS 安装版与 ZIP 便携版）。
-  - **Ubuntu / Linux**：有 `sudo` 权限推荐使用 `.deb` 部署系统级服务实现开机即连与 `ufw` 防火墙；无权限仅作主控端可直接运行 `.AppImage`。
-  - **macOS (Apple Silicon)**：提供 `.dmg` 安装包与 `platform/macos.rs` 适配。
+| 平台 | 安装包 | 说明 |
+| --- | --- | --- |
+| **Windows x64** | `.exe`（NSIS 安装版） | 支持原地 `/UPDATE` 更新；手动卸载时可选移除关联软件（**默认不勾选**）。 |
+| **Windows x64** | `.zip`（便携版） | 解压即用，配置随目录保存，支持内置自替换升级。 |
+| **Ubuntu / Debian** | `.deb` | 推荐个人桌面与有 `sudo` 权限的服务器（支持开机即连、`tailscale0`、`ufw`）。 |
+| **Linux x86_64** | `.AppImage` | Linux 专用单文件便携包，无 root 权限即可直接作为主控端运行。 |
+| **macOS（Apple Silicon）** | `.dmg` | 拖入 Applications 即可使用。 |
+| **Android / iOS** | 官方 App | 直接配合官方 Tailscale + RustDesk 使用，详见 [docs/ANDROID-REMOTE.md](docs/ANDROID-REMOTE.md)。 |
+
+- **在线官网（内置镜像源切换）**：[yuzhoujun.github.io/RustDeskTailscale](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh)
+- **GitHub Releases**：[github.com/yuzhoujun/RustDeskTailscale/releases](https://github.com/yuzhoujun/RustDeskTailscale/releases)
+- **AtomGit / GitCode 国内镜像**：[gitcode.com/yuzhoujun111/RustDeskTailscale](https://gitcode.com/yuzhoujun111/RustDeskTailscale) *（由 GitHub Actions 自动同步代码与 Releases）*
 
 ---
 
-## 构建与运行
+## 核心特性
 
-### 环境要求（Windows）
+- **四步引导式部署向导与离线新手教程**
+  - **Tailscale 账户与安装引导**：一键安装官方客户端（`winget` / `pkexec curl | sh`）；点击「登录账号」时同步弹出软件内 4 步离线指引卡片（授权成功后自动关闭），并附在线教程与官方文档入口。
+  - **RustDesk 安装与服务校验**：内置带进度条的官方包下载（Windows `.exe` / Ubuntu `.deb`）与后台服务状态校验。
+  - **自定义直连端口与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml` 中的 `direct-server` 与 `direct-access-port`，修改前自动生成带时间戳的 `.bak` 备份。
+  - **仅限 Tailscale 的严格防火墙加固**：自动创建 Windows Defender / Linux `ufw` 入站规则，仅放行 Tailscale CGNAT 网段（`100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`）访问直连端口，并可一键禁用过宽的 `Any` 入站规则。
+  - **自部署公网节点兼容**：默认无损保留现有 `custom-rendezvous-server`、`relay-server`、`api-server`、`key` 配置，同时支持更新/重置与主面板 ID 快速直连。
+  - **防休眠自检**：检测 Windows 插电状态睡眠/休眠超时，提前提醒避免主机休眠掉线。
+- **设备面板与原生桌面体验**
+  - 支持侧栏收缩（`212px` / `64px`）、`TS` / `RD` 绿红环徽章、`简`/`En` 紧凑语言简写、跨平台统一风格下拉框（修复 Ubuntu WebKitGTK 截断）、禁用网页选中/右键，以及支持悬停暂停的右下角软提示。
+  - IPv4/IPv6 上下堆叠并支持点击直接复制、单设备独立端口设置、打开主界面与聚焦自动刷新、开机启动恢复轮询，以及右上角「刷新」同步测速。
+  - 全本地化系统托盘菜单，支持 `--tray` 静默开机自启状态双向实时同步。
+- **网络优化（P2P / DERP 实时诊断与代理 TUN 绕过）**
+  - 探测延迟前先发送轻量 `tailscale ping --tsmp` 唤醒空闲隧道，解决冷启动一直卡在 `DERP(hkg)` 的问题。
+  - 并行扫描运行中进程与 Windows 卸载注册表（`tasklist` + `reg.exe`，无 PowerShell 卡顿），以气泡形式按「运行中 > 已安装」展示 Clash Verge / Mihomo / sing-box / v2rayN 并提供一键复制绕过规则与 3 步指引。
+- **自动优选镜像与双形态自更新**
+  - 默认 `自动优选` 并行测速（在 GitHub 直连、`ghfast.top`、`gh-proxy.org` 与自定义前缀间择优），同步加速自更新与 RustDesk 官方安装包下载。
+  - 自动识别**安装版**（NSIS `/UPDATE`）与**便携版**（存在 `.portable` 或 `data/` 时数据随目录，支持 `.zip` 自替换升级），全程校验 `SHA256SUMS.txt` 与数字签名。
+- **开放 JSON 语言包**
+  - 内置 `en-US` 与 `zh-CN`（支持 `_meta.shortCode`），点击设置页文件夹图标打开外置 `locales` 目录时自动生成说明文档，支持免编译热重载。详见 [locales/README.md](locales/README.md)。
+- **安全卸载保护**
+  - Windows 安装版在手动卸载时提供可选卸载 RustDesk / Tailscale（**默认均不勾选**），在版本原地更新（`/UPDATE`）或静默模式下自动跳过，绝不误删。
+
+---
+
+## 文档与官方参考
+
+- **在线双语官网与教程**：[https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh)
+- **AtomGit / GitCode 国内镜像仓库**：[https://gitcode.com/yuzhoujun111/RustDeskTailscale](https://gitcode.com/yuzhoujun111/RustDeskTailscale)
+- **Android 手机端配合说明**：[docs/ANDROID-REMOTE.md](docs/ANDROID-REMOTE.md)
+- **开放语言包说明**：[locales/README.md](locales/README.md)
+- **Tailscale 官方 Quickstart**：[https://tailscale.com/docs/how-to/quickstart](https://tailscale.com/docs/how-to/quickstart)
+- **Tailscale 官方 RustDesk 远控指南**：[https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk](https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk)
+- **更新日志与合规声明**：[CHANGELOG.md](CHANGELOG.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+
+---
+
+## 构建与运行（Windows）
+
+### 环境要求
 - Node.js 20+ 与 npm
 - Rust 工具链（`x86_64-pc-windows-msvc`）与 Visual Studio Build Tools
 - Microsoft Edge WebView2 Runtime（Windows 10/11 默认自带）
-
-### 常用命令
 
 ```powershell
 # 安装前端依赖
 npm install
 
-# 运行 Rust 单元测试
+# 前端构建与 Rust 单元测试
+npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 
 # 启动开发环境
@@ -63,15 +87,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-### 启动参数
-
-```powershell
-# 正常启动（显示主窗口）
-RustDeskTailscale.exe
-
-# 静默托盘启动（开机自启使用）
-RustDeskTailscale.exe --tray
-```
+启动参数：`RustDeskTailscale.exe`（正常显示主窗口）/ `RustDeskTailscale.exe --tray`（静默托盘启动，开机自启使用）。
 
 ---
 

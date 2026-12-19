@@ -1,0 +1,68 @@
+name: Sync to AtomGit (GitCode)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      sync_release_tag:
+        description: "Optional GitHub release tag to backfill to AtomGit Releases (e.g. v0.4.1)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-gitcode
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      ATOMGIT: ${{ secrets.ATOMGIT }}
+      GITCODE_OWNER: yuzhoujun111
+      GITCODE_REPO: RustDeskTailscale
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Mirror repository and tags to AtomGit (GitCode)
+        run: |
+          if [ -z "$ATOMGIT" ]; then
+            echo "ATOMGIT secret is not configured; skipping mirror sync."
+            exit 0
+          fi
+          git remote remove gitcode 2>/dev/null || true
+          git remote add gitcode "https://${GITCODE_OWNER}:${ATOMGIT}@gitcode.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
+          git push --force gitcode "refs/remotes/origin/main:refs/heads/main"
+          git push --tags gitcode
+
+      - name: Backfill GitHub Release assets to AtomGit (optional)
+        if: github.event_name == 'workflow_dispatch' && inputs.sync_release_tag != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITCODE_TOKEN: ${{ secrets.ATOMGIT }}
+          TAG: ${{ inputs.sync_release_tag }}
+        run: |
+          if [ -z "$GITCODE_TOKEN" ]; then
+            echo "ATOMGIT secret is not configured; skipping release backfill."
+            exit 0
+          fi
+          mkdir -p backfill-assets
+          gh release download "$TAG" --dir backfill-assets
+          gh release view "$TAG" --json body -q '.body // ""' > release-notes.md || true
+          ls -lh backfill-assets
+          python3 .github/scripts/sync-gitcode-release.py \
+            --owner "$GITCODE_OWNER" \
+            --repo "$GITCODE_REPO" \
+            --tag "$TAG" \
+            --assets-dir backfill-assets \
+            --body-file release-notes.md

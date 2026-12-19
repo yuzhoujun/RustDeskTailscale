@@ -1,42 +1,67 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [Website & Docs](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Website & Docs](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en) | [AtomGit Mirror (China)](https://gitcode.com/yuzhoujun111/RustDeskTailscale) | [Releases](https://github.com/yuzhoujun/RustDeskTailscale/releases)
 
 # RustDeskTailscale
 
 An open-source, lightweight **Tauri v2 + Rust** orchestrator and tray launcher for **Tailscale + RustDesk Direct IP Access**.
 
-It provides a beginner-friendly Setup Wizard to deploy official Tailscale & RustDesk, guide personal Tailscale account creation, harden direct-access ports with **Tailscale-only firewall rules**, and preserve compatibility with **self-hosted RustDesk public servers** (`hbbs` / `hbbr`).
+It provides a beginner-friendly Setup Wizard to deploy official Tailscale & RustDesk, guide personal Tailscale account creation, harden direct-access ports with **Tailscale-only firewall rules**, diagnose and bypass proxy/TUN interference, and preserve compatibility with **self-hosted RustDesk public servers** (`hbbs` / `hbbr`).
 
 > **License & Compliance**: This repository contains only the orchestrator GUI and automation code (MIT). It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
+## Downloads & Supported Platforms
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **Windows x64** | `.exe` (NSIS Setup) | In-place `/UPDATE` upgrades; optional companion uninstall (**unchecked by default**). |
+| **Windows x64** | `.zip` (Portable) | Self-contained directory with built-in zip self-update. |
+| **Ubuntu / Debian** | `.deb` | Recommended for personal desktops & sudo servers (boot auto-connect, `tailscale0`, `ufw`). |
+| **Linux x86_64** | `.AppImage` | Single-file portable Linux binary; run as an unprivileged client (no root needed). |
+| **macOS (Apple Silicon)** | `.dmg` | Drag into Applications to launch. |
+| **Android / iOS** | Official Apps | Use official Tailscale + RustDesk apps directly. See [docs/ANDROID-REMOTE.md](docs/ANDROID-REMOTE.md). |
+
+- **Online Download Portal (with Mirror Selector)**: [yuzhoujun.github.io/RustDeskTailscale](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en)
+- **GitHub Releases**: [github.com/yuzhoujun/RustDeskTailscale/releases](https://github.com/yuzhoujun/RustDeskTailscale/releases)
+- **AtomGit / GitCode China Mirror**: [gitcode.com/yuzhoujun111/RustDeskTailscale](https://gitcode.com/yuzhoujun111/RustDeskTailscale) *(auto-synced via GitHub Actions)*
+
+---
+
 ## Key Features
 
-- **4-Step Guided Setup Wizard**
-  - **Tailscale Onboarding**: One-click official installation (`winget`), step-by-step free personal account guide, `tailscale up` browser login with live polling, and unattended mode toggle.
-  - **RustDesk Deployment**: One-click official installation and Windows background service verification.
+- **4-Step Guided Setup Wizard & Offline Onboarding**
+  - **Tailscale Onboarding**: One-click official installation (`winget` / `pkexec curl | sh`), offline 4-step registration modal that auto-opens on **Sign In** and auto-closes once connected, live login polling, and unattended mode toggle.
+  - **RustDesk Deployment**: Official installation with download progress bar (Windows `.exe` / Ubuntu `.deb`) and service status verification.
   - **Custom Direct IP Port & Lossless TOML Patching**: Configures `direct-server = 'Y'` and custom `direct-access-port` in `RustDesk2.toml` using `toml_edit` with timestamped `.bak` backups.
-  - **Strict Tailscale-Only Firewall Hardening**: Creates Windows Defender Firewall rules allowing inbound traffic on the chosen port **only from `100.64.0.0/10` and `fd7a:115c:a1e0::/48`**, with an option to disable overly broad `Any`-IP RustDesk inbound rules.
-  - **Self-Hosted Public Node Compatibility**: Automatically detects existing `custom-rendezvous-server`, `relay-server`, `api-server`, and `key` settings, preserving them untouched by default (or letting you update/reset them and quick-connect by ID).
-  - **Anti-Sleep Health Check**: Inspects Windows AC sleep/hibernate timeouts so unattended machines don't silently drop Tailscale connections.
+  - **Strict Tailscale-Only Firewall Hardening**: Restricts inbound access on the chosen port **only to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`** (Windows Defender Firewall / Linux `ufw`), with one-click cleanup for broad `Any`-IP RustDesk rules.
+  - **Self-Hosted Public Node Compatibility**: Preserves existing `custom-rendezvous-server`, `relay-server`, `api-server`, and `key` settings by default, with optional update/reset and quick-connect by ID.
+  - **Anti-Sleep Health Check**: Detects Windows AC sleep/hibernate timeouts so unattended machines stay reachable.
 - **Dashboard & Native Desktop Experience**
-  - Collapsible sidebar (`212px` / `64px`) with `TS`/`RD` health ring badges, compact language switcher (`简`/`En`), native interaction guards, and hover-pausing startup tips.
-  - Lists tailnet devices with online status, stacked IPv4/IPv6 click-to-copy, editable per-device ports, MagicDNS, and automatic peer latency probing on launch.
-  - Double-click any online peer to launch `RustDesk --connect <ip>:<port>`.
-  - Single-instance enforcement, localized system tray menu with real-time `--tray` autostart sync, and close-to-tray mode.
-- **Network Optimization (P2P / DERP Diagnostics & Proxy TUN Bypass)**
-  - Live `tailscale ping` latency and IPv4/IPv6 route probing (`P2P Direct` vs `DERP Relay`) at the top of the panel.
-  - Scans running processes and Windows installed apps for Clash Verge / Mihomo / sing-box / v2rayN, rendering clickable client status bubbles (`running` > `installed`) with tailored YAML/JSON/JS bypass rules and 3-step setup guides.
+  - Collapsible sidebar (`212px` / `64px`) with `TS`/`RD` health ring badges, compact language switcher (`简`/`En`), WebKitGTK/WebView2-safe dropdowns, native interaction guards, and hover-pausing startup tips.
+  - Stacked IPv4/IPv6 click-to-copy, editable per-device ports, window-open & focus auto-refresh, boot recovery polling, and **Refresh** button that probes all online peers in parallel.
+  - Localized system tray menu with real-time `--tray` autostart sync and close-to-tray mode.
+- **Network Optimization (P2P / DERP & Proxy TUN Bypass)**
+  - Sends a lightweight `tailscale ping --tsmp` wakeup probe before Disco ping so idle peers upgrade cleanly from `DERP(hkg)` to direct P2P endpoints.
+  - Scans running processes and Windows installed apps (parallel `tasklist` + `reg.exe`) for Clash Verge / Mihomo / sing-box / v2rayN, rendering instant clickable bubbles with tailored bypass rules & 3-step guides.
 - **Auto-Best Mirror & Dual-Mode Self-Updater**
-  - Supports **Installed** (NSIS in-place upgrade) and **Portable** (`.portable` / `data/` self-contained + zip self-replace) runtime modes.
-  - Defaults to `"Auto (Fastest)"` parallel mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, and custom prefix (also applied to official RustDesk `.exe`/`.deb` downloads with SHA256/Authenticode verification).
+  - Supports **Installed** (NSIS `/UPDATE`) and **Portable** (`.portable` / `data/` + zip self-replace) runtime modes.
+  - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, and custom prefix, with `SHA256SUMS.txt` and signature verification.
 - **Open JSON Language Packs**
-  - Built-in `en-US` and `zh-CN` packs (with `_meta.shortCode` support) plus zero-recompile external `locales/*.json` loading with auto-generated `locales/README.md`.
-- **Safe Windows Uninstall**: Manual uninstall optionally lets you remove RustDesk or Tailscale (both **unchecked by default**); in-place `/UPDATE` upgrades skip this prompt automatically.
-- **Cross-Platform Architecture**
-  - **Windows (x64)**: Full feature parity (NSIS setup & portable ZIP).
-  - **Ubuntu / Linux**: `.deb` for system-wide `sudo`/`pkexec` boot-time deployment (`platform/linux.rs`), or `.AppImage` for unprivileged single-file client use.
-  - **macOS (Apple Silicon)**: `.dmg` bundle with `platform/macos.rs` adapter.
+  - Built-in `en-US` and `zh-CN` (with `_meta.shortCode`) plus zero-recompile external `locales/*.json` hot reload. See [locales/README.md](locales/README.md).
+- **Safe Windows Uninstall**
+  - Manual uninstall offers optional removal of RustDesk / Tailscale (**both unchecked by default**); `/UPDATE` and silent upgrades bypass the prompt completely.
+
+---
+
+## Documentation & Official Guides
+
+- **Project Website & Bilingual Quickstart**: [https://yuzhoujun.github.io/RustDeskTailscale/?lang=en](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en)
+- **AtomGit / GitCode Mirror**: [https://gitcode.com/yuzhoujun111/RustDeskTailscale](https://gitcode.com/yuzhoujun111/RustDeskTailscale)
+- **Android Remote Control Guide**: [docs/ANDROID-REMOTE.md](docs/ANDROID-REMOTE.md)
+- **Open Language Packs Guide**: [locales/README.md](locales/README.md)
+- **Tailscale Official Quickstart**: [https://tailscale.com/docs/how-to/quickstart](https://tailscale.com/docs/how-to/quickstart)
+- **Access Remote Desktops Using RustDesk (Tailscale Docs)**: [https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk](https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk)
+- **Changelog & Compliance**: [CHANGELOG.md](CHANGELOG.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ---
 
@@ -44,21 +69,14 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
 
 ```text
 RustDeskTailscale/
+├── .github/                  # CI, cross-platform Release, Pages, and AtomGit sync workflows
+├── docs/                     # GitHub Pages bilingual portal + ANDROID-REMOTE.md
 ├── locales/                  # Open JSON language packs (en-US, zh-CN)
-├── src/                      # Vite + TypeScript modern frontend
+├── src/                      # Vite + TypeScript frontend
 ├── src-tauri/
 │   ├── icons/                # Original SVG / PNG / ICO brand icons
-│   └── src/
-│       ├── commands.rs       # Tauri IPC commands
-│       ├── config.rs         # Persistent user config.json
-│       ├── i18n.rs           # Built-in + external locale loader
-│       ├── models.rs         # Shared typed models
-│       ├── network.rs        # Proxy detection & Clash TUN bypass generator
-│       ├── rustdesk_toml.rs  # Lossless toml_edit parser & patcher
-│       ├── tailscale.rs      # tailscale status --json & ping integration
-│       ├── updater.rs        # Mirror downloader & dual-mode self-updater
-│       └── platform/         # OS adapters (windows.rs, linux.rs, macos.rs)
-├── docs/                     # Research & supplementary notes
+│   ├── windows/              # NSIS installer hooks & optional companion uninstaller
+│   └── src/                  # Rust backend (tailscale, rustdesk_toml, network, updater, platform/)
 ├── legacy/                   # Archived .NET 4.8 WinForms & PowerShell prototypes
 ├── CHANGELOG.md              # Keep a Changelog 1.1.0 + SemVer 2.0.0
 └── THIRD_PARTY_NOTICES.md    # Third-party license & signature notice
@@ -73,13 +91,12 @@ RustDeskTailscale/
 - Rust toolchain (`x86_64-pc-windows-msvc`) + Visual Studio Build Tools
 - Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11)
 
-### Commands
-
 ```powershell
 # Install frontend dependencies
 npm install
 
-# Run Rust unit tests
+# Run frontend build & Rust unit tests
+npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 
 # Run in development mode
@@ -89,15 +106,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-### Runtime Flags
-
-```powershell
-# Normal launch (opens main window)
-RustDeskTailscale.exe
-
-# Silent tray launch (used by Windows autostart)
-RustDeskTailscale.exe --tray
-```
+Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --tray` (silent tray autostart).
 
 ---
 

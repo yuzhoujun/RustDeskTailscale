@@ -128,3 +128,29 @@ jobs:
         with:
           files: all-assets/*
           generate_release_notes: true
+
+      - name: Checkout sync helper
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync Release & Assets to AtomGit (GitCode)
+        continue-on-error: true
+        env:
+          GITCODE_TOKEN: ${{ secrets.ATOMGIT }}
+          GITCODE_OWNER: yuzhoujun111
+          GITCODE_REPO: RustDeskTailscale
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GITCODE_TOKEN" ]; then
+            echo "ATOMGIT secret is empty; skipping AtomGit release sync."
+            exit 0
+          fi
+          git remote remove gitcode 2>/dev/null || true
+          git remote add gitcode "https://${GITCODE_OWNER}:${GITCODE_TOKEN}@gitcode.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
+          git push --tags gitcode || true
+          python3 .github/scripts/sync-gitcode-release.py \
+            --owner "$GITCODE_OWNER" \
+            --repo "$GITCODE_REPO" \
+            --tag "$RELEASE_TAG" \
+            --assets-dir all-assets

@@ -1,5 +1,6 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
+  const GITCODE_REPO = "yuzhoujun111/RustDeskTailscale";
   let currentVersion = "0.4.1";
 
   const I18N = {
@@ -16,6 +17,7 @@
       "dl.sub": "支持安装版与免安装便携版，自动校验 SHA256SUMS.txt。",
       "dl.mirror": "下载源",
       "dl.mirror_direct": "GitHub 官方直连",
+      "dl.mirror_gitcode": "AtomGit / GitCode 国内镜像",
       "dl.mirror_ghfast": "ghfast.top 镜像",
       "dl.mirror_ghproxy": "gh-proxy.org 镜像",
       "dl.win_setup": "安装版（NSIS）",
@@ -80,6 +82,7 @@
       "dl.sub": "Installer and portable builds with SHA256SUMS.txt verification.",
       "dl.mirror": "Mirror",
       "dl.mirror_direct": "GitHub Direct",
+      "dl.mirror_gitcode": "AtomGit / GitCode Mirror",
       "dl.mirror_ghfast": "ghfast.top Mirror",
       "dl.mirror_ghproxy": "gh-proxy.org Mirror",
       "dl.win_setup": "Installer (NSIS)",
@@ -158,7 +161,10 @@
     if (toggle) toggle.textContent = lang === "zh" ? "EN" : "中文";
   }
 
-  function applyMirror(url, mode) {
+  function applyMirror(url, filename, mode) {
+    if (mode === "gitcode") {
+      return `https://gitcode.com/${GITCODE_REPO}/releases/download/v${currentVersion}/${filename}`;
+    }
     if (mode === "ghfast") return `https://ghfast.top/${url}`;
     if (mode === "ghproxy") return `https://gh-proxy.org/${url}`;
     return url;
@@ -169,16 +175,17 @@
     const mode = select ? select.value : "direct";
     const base = `https://github.com/${REPO}/releases/download/v${currentVersion}`;
     const map = {
-      "win-setup": `${base}/RustDeskTailscale-${currentVersion}-win-x64-setup.exe`,
-      "win-zip": `${base}/RustDeskTailscale-${currentVersion}-win-x64-portable.zip`,
-      "linux-deb": `${base}/RustDeskTailscale-${currentVersion}-linux-amd64.deb`,
-      "linux-appimage": `${base}/RustDeskTailscale-${currentVersion}-linux-x86_64.AppImage`,
-      "mac-dmg": `${base}/RustDeskTailscale-${currentVersion}-macos-arm64.dmg`,
+      "win-setup": `RustDeskTailscale-${currentVersion}-win-x64-setup.exe`,
+      "win-zip": `RustDeskTailscale-${currentVersion}-win-x64-portable.zip`,
+      "linux-deb": `RustDeskTailscale-${currentVersion}-linux-amd64.deb`,
+      "linux-appimage": `RustDeskTailscale-${currentVersion}-linux-x86_64.AppImage`,
+      "mac-dmg": `RustDeskTailscale-${currentVersion}-macos-arm64.dmg`,
     };
     document.querySelectorAll("[data-asset]").forEach((a) => {
       const key = a.getAttribute("data-asset");
       if (key && map[key]) {
-        a.setAttribute("href", applyMirror(map[key], mode));
+        const filename = map[key];
+        a.setAttribute("href", applyMirror(`${base}/${filename}`, filename, mode));
       }
     });
     const pill = document.getElementById("version-pill");
