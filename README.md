@@ -1,4 +1,4 @@
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Website & Docs](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en)
 
 # RustDeskTailscale
 
@@ -32,9 +32,11 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
   - Defaults to `"Auto (Fastest)"` parallel mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, and custom prefix (also applied to official RustDesk `.exe`/`.deb` downloads with SHA256/Authenticode verification).
 - **Open JSON Language Packs**
   - Built-in `en-US` and `zh-CN` packs (with `_meta.shortCode` support) plus zero-recompile external `locales/*.json` loading with auto-generated `locales/README.md`.
+- **Safe Windows Uninstall**: Manual uninstall optionally lets you remove RustDesk or Tailscale (both **unchecked by default**); in-place `/UPDATE` upgrades skip this prompt automatically.
 - **Cross-Platform Architecture**
-  - **Windows (x64)**: Full feature parity (verified).
-  - **Ubuntu / Linux & macOS**: Real Ubuntu/Linux one-click Tailscale/RustDesk `.deb` installation + `ufw` deployment (`platform/linux.rs`) and macOS adapter (`platform/macos.rs`), with native release bundles built via GitHub Actions.
+  - **Windows (x64)**: Full feature parity (NSIS setup & portable ZIP).
+  - **Ubuntu / Linux**: `.deb` for system-wide `sudo`/`pkexec` boot-time deployment (`platform/linux.rs`), or `.AppImage` for unprivileged single-file client use.
+  - **macOS (Apple Silicon)**: `.dmg` bundle with `platform/macos.rs` adapter.
 
 ---
 

@@ -41,6 +41,7 @@ interface UiState {
   busy: boolean;
   refreshing: boolean;
   autoSwitchedToWizard: boolean;
+  showOnboardingGuide: boolean;
   activeAction: string | null;
   pingingIps: Record<string, boolean>;
   selfHostedIdInput: string;
@@ -89,6 +90,7 @@ const state: UiState = {
   busy: false,
   refreshing: false,
   autoSwitchedToWizard: false,
+  showOnboardingGuide: false,
   activeAction: null,
   pingingIps: {},
   selfHostedIdInput: "",
@@ -137,6 +139,11 @@ function installNativeDesktopGuards() {
   document.addEventListener("dragstart", (e) => e.preventDefault());
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.showOnboardingGuide) {
+      state.showOnboardingGuide = false;
+      render();
+      return;
+    }
     const ctrl = e.ctrlKey || e.metaKey;
     if (
       e.key === "F5" ||
@@ -363,6 +370,7 @@ function maybeScheduleBootRecovery(env: EnvOverview) {
       if (nextTs.loggedIn && loginPollTimer) {
         window.clearInterval(loginPollTimer);
         loginPollTimer = undefined;
+        state.showOnboardingGuide = false;
       }
 
       if (state.config.autoPingOnOpen && newlyOnline.length > 0) {
@@ -450,6 +458,7 @@ async function refreshAll(
       if (overview.tailscale.loggedIn && loginPollTimer) {
         window.clearInterval(loginPollTimer);
         loginPollTimer = undefined;
+        state.showOnboardingGuide = false;
       }
     } catch (err) {
       showToast(String(err), true);
@@ -793,12 +802,17 @@ function renderWizard(env: EnvOverview): string {
       : t("wizard.step3.self_hosted_none");
 
   const updateFieldsClass = state.wizardServerMode === "update" ? "form-grid" : "form-grid hidden";
+  const linuxNote =
+    env.os === "linux"
+      ? `<div class="banner banner-info"><span>${escapeHtml(t("wizard.linux_priv_note"))}</span></div>`
+      : "";
 
   return `
     <div class="page-header">
       <h1 class="page-title">${escapeHtml(t("wizard.title"))}</h1>
       <button class="btn" data-action="refresh" ${state.busy || state.refreshing ? "disabled" : ""}>${btnContent(state.refreshing, t("wizard.step4.btn_recheck"))}</button>
     </div>
+    ${linuxNote}
 
     <div class="panel-card">
       <div class="panel-head">
@@ -815,6 +829,7 @@ function renderWizard(env: EnvOverview): string {
       <div class="toolbar">
         <button class="btn ${env.tailscale.installed ? "" : "btn-primary"}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "install-ts", t("wizard.step1.btn_install"))}</button>
         <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
+        <button class="btn" data-action="open-guide">${escapeHtml(t("wizard.step1.btn_guide"))}</button>
         <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
         <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
       </div>
@@ -1289,6 +1304,65 @@ function renderSettings(): string {
   `;
 }
 
+function renderOnboardingModal(): string {
+  if (!state.showOnboardingGuide) return "";
+  const isZh = getActiveLocaleCode().toLowerCase().startsWith("zh");
+  const docsUrl = `https://yuzhoujun.github.io/RustDeskTailscale/?lang=${isZh ? "zh" : "en"}#guide`;
+  return `
+    <div class="modal-backdrop" id="guide-modal-backdrop">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+        <div class="modal-head">
+          <div>
+            <h2 class="modal-title" id="guide-modal-title">${escapeHtml(t("guide.modal.title"))}</h2>
+            <p class="modal-sub">${escapeHtml(t("guide.modal.subtitle"))}</p>
+          </div>
+          <button class="icon-btn" data-action="close-guide" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="guide-steps">
+            <div class="guide-step">
+              <div class="guide-step-num">1</div>
+              <div class="guide-step-content">
+                <strong>${escapeHtml(t("guide.modal.step1_title"))}</strong>
+                <p>${escapeHtml(t("guide.modal.step1_desc"))}</p>
+              </div>
+            </div>
+            <div class="guide-step">
+              <div class="guide-step-num">2</div>
+              <div class="guide-step-content">
+                <strong>${escapeHtml(t("guide.modal.step2_title"))}</strong>
+                <p>${escapeHtml(t("guide.modal.step2_desc"))}</p>
+              </div>
+            </div>
+            <div class="guide-step">
+              <div class="guide-step-num">3</div>
+              <div class="guide-step-content">
+                <strong>${escapeHtml(t("guide.modal.step3_title"))}</strong>
+                <p>${escapeHtml(t("guide.modal.step3_desc"))}</p>
+              </div>
+            </div>
+            <div class="guide-step">
+              <div class="guide-step-num">4</div>
+              <div class="guide-step-content">
+                <strong>${escapeHtml(t("guide.modal.step4_title"))}</strong>
+                <p>${escapeHtml(t("guide.modal.step4_desc"))}</p>
+              </div>
+            </div>
+          </div>
+          <div class="modal-links">
+            <button class="btn btn-sm" data-open-url="${escapeHtml(docsUrl)}">${escapeHtml(t("guide.modal.btn_docs"))}</button>
+            <button class="btn btn-sm" data-open-url="https://tailscale.com/docs/how-to/quickstart">${escapeHtml(t("guide.modal.btn_official_qs"))}</button>
+            <button class="btn btn-sm" data-open-url="https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk">${escapeHtml(t("guide.modal.btn_official_rd"))}</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" data-action="close-guide">${escapeHtml(t("guide.modal.btn_close"))}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function render(resetScroll = false) {
   const root = document.getElementById("app");
   if (!root) return;
@@ -1368,7 +1442,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.3.1")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.4.0")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1383,6 +1457,7 @@ function render(resetScroll = false) {
       </aside>
       <main class="main">${bodyHtml}</main>
     </div>
+    ${renderOnboardingModal()}
   `;
 
   const nextMain = root.querySelector<HTMLElement>(".main");
@@ -1637,6 +1712,14 @@ function bindEvents() {
   const wizKey = document.getElementById("wiz-key") as HTMLInputElement | null;
   wizKey?.addEventListener("input", () => (state.wizardKey = wizKey.value));
 
+  const guideBackdrop = document.getElementById("guide-modal-backdrop");
+  guideBackdrop?.addEventListener("click", (e) => {
+    if (e.target === guideBackdrop) {
+      state.showOnboardingGuide = false;
+      render();
+    }
+  });
+
   document.querySelectorAll<HTMLElement>("[data-action]").forEach((el) => {
     el.addEventListener("click", async () => {
       const action = el.dataset.action;
@@ -1744,7 +1827,19 @@ function bindEvents() {
         }
         return;
       }
+      if (action === "open-guide") {
+        state.showOnboardingGuide = true;
+        render();
+        return;
+      }
+      if (action === "close-guide") {
+        state.showOnboardingGuide = false;
+        render();
+        return;
+      }
       if (action === "login-ts") {
+        state.showOnboardingGuide = true;
+        render();
         const res = await invoke<ActionResult>("start_tailscale_login");
         await handleActionResult(res, false);
         window.clearInterval(loginPollTimer);

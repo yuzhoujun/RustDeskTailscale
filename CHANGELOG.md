@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
+### Added
+- **Offline Bilingual Tailscale Onboarding Modal**: Added an in-app 4-step Tailscale registration and login guide modal (localized in `en-US` and `zh-CN`) that automatically opens when clicking **Sign In**, auto-closes upon successful authorization, and links to the online docs and official Tailscale Quickstart / RustDesk guides.
+- **GitHub Pages Bilingual Portal**: Added a zero-dependency static documentation and download portal under `docs/` (with mirror selector, release auto-detection, Windows/Linux/macOS/Android guides, and language toggle) plus `.github/workflows/pages.yml` for automated deployment.
+- **Windows Optional Companion Uninstaller**: Added Tauri v2 NSIS hooks (`src-tauri/windows/hooks.nsh` and `uninstall-companions.ps1`) presenting unchecked-by-default options to also uninstall RustDesk or Tailscale during manual uninstall, while skipping the prompt completely on silent or `/UPDATE` in-place upgrades.
+- **Linux Privilege Guidance Banner**: Added a clear banner in the Setup Wizard on Linux explaining system-wide `sudo`/`pkexec` installation (boot auto-connect, `tailscale0`, `ufw`) vs unprivileged `.AppImage` client usage.
+
+### Fixed
+- **Ubuntu / WebKitGTK `<select>` Text Clipping**: Styled `<select>` elements with `appearance: none`, `min-height: 34px`, `height: auto`, `line-height: 1.4`, and a custom SVG chevron so dropdown labels render cleanly across WebKitGTK, WebView2, and WKWebView.
+
+### Changed
+- **Explicit `/UPDATE` Flag for NSIS Self-Updates**: Passed `/UPDATE` when launching downloaded Windows NSIS installers from the built-in updater so companion uninstall prompts are always bypassed during upgrades.
+
 ## [0.3.1] - 2026-12-19
 
 ### Added
@@ -96,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.0...v0.2.1

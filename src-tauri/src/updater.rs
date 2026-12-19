@@ -678,7 +678,7 @@ Start-Process -FilePath '{exe}'
                 Err(e) => ActionResult::err("Failed to launch portable updater.", Some(e.to_string())),
             }
         } else {
-            match Command::new(&dest_path).spawn() {
+            match Command::new(&dest_path).arg("/UPDATE").spawn() {
                 Ok(_) => ActionResult::ok("INSTALLER_LAUNCHED", Some(dest_path.to_string_lossy().to_string())),
                 Err(e) => ActionResult::err("Failed to launch downloaded installer.", Some(e.to_string())),
             }

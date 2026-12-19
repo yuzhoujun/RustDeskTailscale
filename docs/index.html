@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RustDeskTailscale — Tailscale + RustDesk Direct IP</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a class="brand" href="#top">
+          <img src="./icon.svg" alt="RT" />
+          <span>RustDeskTailscale</span>
+        </a>
+        <nav class="nav-links">
+          <a class="hide-sm" href="#downloads" data-i18n="nav.downloads">下载</a>
+          <a class="hide-sm" href="#features" data-i18n="nav.features">特性</a>
+          <a href="#guide" data-i18n="nav.guide">使用教程</a>
+          <a href="https://github.com/yuzhoujun/RustDeskTailscale" target="_blank" rel="noreferrer">GitHub</a>
+          <button class="btn btn-sm" id="lang-toggle" type="button">EN</button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top" class="container">
+      <section class="hero">
+        <div class="pill" id="version-pill">v0.4.0 · MIT</div>
+        <h1 data-i18n="hero.title">用 Tailscale 私有内网直连你的 RustDesk 设备</h1>
+        <p data-i18n="hero.desc">
+          跨平台轻量化 GUI 工具：自动部署直连端口与专属防火墙、TSMP 唤醒 P2P 打洞、代理 TUN 绕过规则与镜像加速更新。无需自建公网中继，保留 Tailscale 与 RustDesk 各自官方协议与安全。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#downloads" data-i18n="hero.cta_dl">立即下载</a>
+          <a class="btn" href="#guide" data-i18n="hero.cta_guide">快速入门教程</a>
+        </div>
+      </section>
+
+      <section id="downloads" class="section">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="dl.title">下载与版本</h2>
+            <p class="section-sub" data-i18n="dl.sub">支持安装版与免安装便携版，自动校验 SHA256SUMS.txt。</p>
+          </div>
+          <label class="mirror-bar">
+            <span data-i18n="dl.mirror">下载源</span>
+            <select id="mirror-select">
+              <option value="direct" data-i18n="dl.mirror_direct">GitHub 官方直连</option>
+              <option value="ghfast" data-i18n="dl.mirror_ghfast">ghfast.top 镜像</option>
+              <option value="ghproxy" data-i18n="dl.mirror_ghproxy">gh-proxy.org 镜像</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid-dl">
+          <div class="card dl-card">
+            <span class="dl-tag">Windows x64</span>
+            <h3 data-i18n="dl.win_setup">安装版（NSIS）</h3>
+            <p data-i18n="dl.win_setup_desc">支持原地更新；卸载时可选移除关联软件（默认保留）。</p>
+            <a class="btn btn-primary" data-asset="win-setup" href="#">.exe</a>
+          </div>
+          <div class="card dl-card">
+            <span class="dl-tag">Windows x64</span>
+            <h3 data-i18n="dl.win_portable">便携版（ZIP）</h3>
+            <p data-i18n="dl.win_portable_desc">解压即用，配置随目录保存，支持内置自替换更新。</p>
+            <a class="btn" data-asset="win-zip" href="#">.zip</a>
+          </div>
+          <div class="card dl-card">
+            <span class="dl-tag">Ubuntu / Debian</span>
+            <h3 data-i18n="dl.linux_deb">系统安装包（DEB）</h3>
+            <p data-i18n="dl.linux_deb_desc">需 sudo/pkexec，适合个人桌面与开机即连服务器。</p>
+            <a class="btn" data-asset="linux-deb" href="#">.deb</a>
+          </div>
+          <div class="card dl-card">
+            <span class="dl-tag">Linux x86_64</span>
+            <h3 data-i18n="dl.linux_appimage">免安装便携（AppImage）</h3>
+            <p data-i18n="dl.linux_appimage_desc">Linux 专用单文件包，无需 root 即可作为主控端运行。</p>
+            <a class="btn" data-asset="linux-appimage" href="#">.AppImage</a>
+          </div>
+          <div class="card dl-card">
+            <span class="dl-tag">macOS Apple Silicon</span>
+            <h3 data-i18n="dl.mac_dmg">磁盘镜像（DMG）</h3>
+            <p data-i18n="dl.mac_dmg_desc">拖入 Applications 即可使用。</p>
+            <a class="btn" data-asset="mac-dmg" href="#">.dmg</a>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" class="section">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="feat.title">核心特性</h2>
+            <p class="section-sub" data-i18n="feat.sub">专注个人多端私有直连体验，零冗余配置。</p>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <h3 data-i18n="feat.fw_t">仅限 Tailscale 的专属防火墙</h3>
+            <p data-i18n="feat.fw_d">仅放行 100.64.0.0/10 与 fd7a:115c:a1e0::/48 访问直连端口，并可一键禁用过宽的 Any 入站规则。</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="feat.p2p_t">TSMP 唤醒与实时测速</h3>
+            <p data-i18n="feat.p2p_d">探测前先以轻量 TSMP 唤醒休眠隧道，解决冷启动一直显示 DERP(hkg) 的问题，直观区分 P2P 与中继延迟。</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="feat.proxy_t">智能代理 / TUN 绕过</h3>
+            <p data-i18n="feat.proxy_d">自动识别运行中与已安装的 Clash Verge、Mihomo、sing-box、v2rayN，生成一键复制规则与合并脚本。</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="feat.mirror_t">自动优选镜像与自更新</h3>
+            <p data-i18n="feat.mirror_d">并行竞速 GitHub 直连、ghfast.top、gh-proxy.org 与自定义前缀，同时加速 RustDesk 官方包与本程序更新。</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="feat.i18n_t">开放 JSON 语言包</h3>
+            <p data-i18n="feat.i18n_d">内置中英双语，支持在外置 locales 目录放入自定义 &lt;locale&gt;.json 免编译扩展与热重载。</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="feat.safe_t">安全可逆与自建节点兼容</h3>
+            <p data-i18n="feat.safe_d">修改 RustDesk2.toml 前自动 .bak 备份，默认保留现有自建服务器配置；卸载时关联软件默认保留不删。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="guide" class="section">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="guide.title">新手快速入门教程</h2>
+            <p class="section-sub" data-i18n="guide.sub">5 分钟完成 Tailscale 注册与 RustDesk 加密直连。</p>
+          </div>
+        </div>
+
+        <div class="guide-list">
+          <div class="guide-item">
+            <div class="step-badge">1</div>
+            <div>
+              <h3 data-i18n="g1.t">注册免费 Tailscale 个人账号</h3>
+              <p data-i18n="g1.p">在向导点击「安装 Tailscale」后点击「登录账号」，浏览器会自动打开授权页：</p>
+              <ul>
+                <li data-i18n="g1.l1">直接使用 GitHub、Google、Microsoft 或 Apple 账号一键注册，个人套餐永久免费（支持多达 100 台设备）。</li>
+                <li data-i18n="g1.l2">点击页面上的 Connect / Authorize 绑定当前设备，回到 RustDeskTailscale 即可自动识别分配的 100.x.x.x IP。</li>
+                <li data-i18n="g1.l3">在你的其他电脑、服务器或手机上安装 Tailscale，登录<strong>同一个账号</strong>即可自动互通。</li>
+              </ul>
+              <div class="ref-links">
+                <a class="btn btn-sm" href="https://tailscale.com/docs/how-to/quickstart" target="_blank" rel="noreferrer" data-i18n="g1.ref1">Tailscale 官方 Quickstart</a>
+                <a class="btn btn-sm" href="https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk" target="_blank" rel="noreferrer" data-i18n="g1.ref2">Tailscale 官方 RustDesk 指南</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-item">
+            <div class="step-badge">2</div>
+            <div>
+              <h3 data-i18n="g2.t">Windows 一键部署直连与防火墙</h3>
+              <ul>
+                <li data-i18n="g2.l1">打开「部署向导」安装 RustDesk，确保后台服务处于「运行中」。</li>
+                <li data-i18n="g2.l2">勾选「开启 IP 直接访问」与「仅放行 Tailscale 网段（100.64.0.0/10）」，默认端口 <code>21118</code>。</li>
+                <li data-i18n="g2.l3">点击「应用配置」通过 UAC 授权，工具会自动备份并更新 <code>RustDesk2.toml</code> 与 Defender 防火墙。</li>
+                <li data-i18n="g2.l4">如有自建公网节点，保持「保留现有配置」即可无损共存。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="guide-item">
+            <div class="step-badge">3</div>
+            <div>
+              <h3 data-i18n="g3.t">Ubuntu / Linux：系统级安装 vs AppImage</h3>
+              <ul>
+                <li data-i18n="g3.l1"><strong>个人桌面 / 有 sudo 权限的服务器</strong>：推荐安装 <code>.deb</code> 包，并在向导中通过 <code>pkexec/sudo</code> 安装 Tailscale 与 RustDesk 系统服务，以支持开机即连、真实 <code>tailscale0</code> 网卡与 <code>ufw</code> 防火墙。</li>
+                <li data-i18n="g3.l2"><strong>仅作主控端 / 无 root 权限</strong>：下载 Linux 专用单文件 <code>.AppImage</code>，执行 <code>chmod +x RustDeskTailscale-*.AppImage</code> 后直接运行，无需解压 <code>dpkg -x</code> 或修改 <code>.bashrc</code>。</li>
+              </ul>
+              <div class="note-box" data-i18n="g3.note">
+                提示：AppImage 是 Linux 通用的免安装单文件格式（并非 macOS/iOS；macOS 使用的是 .dmg）。多人共享的 Ubuntu 服务器若需开机未登录即可远控，建议由管理员统一部署系统级服务。
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-item">
+            <div class="step-badge">4</div>
+            <div>
+              <h3 data-i18n="g4.t">Android / iOS 手机端配合方式</h3>
+              <ul>
+                <li data-i18n="g4.l1">在手机安装官方 Tailscale App 并登录同一账号，开启 VPN 开关。</li>
+                <li data-i18n="g4.l2">打开官方 RustDesk App，直接输入目标电脑的 Tailscale IP 与端口（例如 <code>100.x.x.x:21118</code>）即可直连。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="guide-item">
+            <div class="step-badge">5</div>
+            <div>
+              <h3 data-i18n="g5.t">开启代理 / TUN 后无法 P2P 直连怎么办？</h3>
+              <p data-i18n="g5.p">打开软件内的「网络优化」页，点击检测到的代理气泡（如 Clash Verge / Mihomo、v2rayN、sing-box），复制对应绕过规则并重启一次 TUN，确保 <code>tailscaled.exe</code> UDP 打洞与 <code>100.64.0.0/10</code> 直连不走代理。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="container footer">
+      <span>RustDeskTailscale · MIT License</span>
+      <span data-i18n="footer.notice">Tailscale 与 RustDesk 均为其各自所有者的商标与独立项目，本工具仅做本地编排与引导。</span>
+    </footer>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

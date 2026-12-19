@@ -1,4 +1,4 @@
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [官网与双语教程](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh)
 
 # RustDeskTailscale
 
@@ -32,9 +32,11 @@
   - 自动识别**安装版**（NSIS 原地升级）与**便携版**（存在 `.portable` 或 `data/` 时数据随目录，支持 `.zip` 自替换升级），全程校验 `SHA256SUMS.txt` 与数字签名。
 - **开放 JSON 语言包**
   - 内置 `en-US` 与 `zh-CN`（支持 `_meta.shortCode` 简写），设置页点击文件夹图标打开外置 `locales` 目录时自动生成说明文档，支持免编译热重载。
+- **安全卸载保护**：Windows 安装版在手动卸载时提供可选卸载 RustDesk / Tailscale（**默认均不勾选**），在版本原地更新（`/UPDATE`）或静默模式下自动跳过，绝不误删。
 - **跨平台支持**
-  - **Windows (x64)**：完整功能实现并验证通过。
-  - **Ubuntu / Linux 与 macOS**：已实现 Ubuntu/Linux 一键安装 Tailscale、RustDesk `.deb` 与 `ufw` 防火墙部署（`platform/linux.rs`）及 macOS 适配（`platform/macos.rs`），通过 GitHub Actions 构建三端安装包。
+  - **Windows (x64)**：完整功能实现并验证通过（NSIS 安装版与 ZIP 便携版）。
+  - **Ubuntu / Linux**：有 `sudo` 权限推荐使用 `.deb` 部署系统级服务实现开机即连与 `ufw` 防火墙；无权限仅作主控端可直接运行 `.AppImage`。
+  - **macOS (Apple Silicon)**：提供 `.dmg` 安装包与 `platform/macos.rs` 适配。
 
 ---
 
