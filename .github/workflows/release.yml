@@ -56,7 +56,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else
-            echo "VERSION=0.4.0-snapshot" >> "$GITHUB_OUTPUT"
+            echo "VERSION=0.4.1-snapshot" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Windows NSIS & Portable ZIP
@@ -87,8 +87,11 @@ jobs:
           npm run tauri build -- --bundles deb,appimage
           VER="${{ steps.ver.outputs.VERSION }}"
           mkdir -p release-assets
-          find src-tauri/target/release/bundle/deb -name "*.deb" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb" \;
-          find src-tauri/target/release/bundle/appimage -name "*.AppImage" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage" \;
+          find src-tauri/target/release/bundle/deb -maxdepth 1 -name "RustDeskTailscale*.deb" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb" \;
+          find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "RustDeskTailscale*.AppImage" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage" \;
+          ls -lh release-assets/
+          test -s "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb"
+          test -s "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage"
 
       - name: Build macOS DMG
         if: matrix.os == 'macos-latest'
@@ -96,7 +99,8 @@ jobs:
           npm run tauri build -- --bundles dmg
           VER="${{ steps.ver.outputs.VERSION }}"
           mkdir -p release-assets
-          find src-tauri/target/release/bundle/dmg -name "*.dmg" -exec cp {} "release-assets/RustDeskTailscale-${VER}-macos-arm64.dmg" \;
+          find src-tauri/target/release/bundle/dmg -maxdepth 1 -name "RustDeskTailscale*.dmg" -exec cp {} "release-assets/RustDeskTailscale-${VER}-macos-arm64.dmg" \;
+          test -s "release-assets/RustDeskTailscale-${VER}-macos-arm64.dmg"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

@@ -1442,7 +1442,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.4.0")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.4.1")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>

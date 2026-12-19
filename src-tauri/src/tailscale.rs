@@ -3,6 +3,7 @@ use crate::platform;
 use serde_json::Value;
 use std::process::Command;
 
+#[allow(unused_variables)]
 pub fn configure_hidden_command(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
     {

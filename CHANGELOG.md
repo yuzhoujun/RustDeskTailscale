@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-19
+
+### Fixed
+- **Linux `.AppImage` Release Packaging Overwrite**: Scoped `find` in `.github/workflows/release.yml` to `-maxdepth 1 -name "RustDeskTailscale*.AppImage"` (plus `.deb` and `.dmg` guards and non-empty `test -s` assertions) so the bundled `linuxdeploy-plugin-appimage` tool can no longer overwrite the actual application AppImage.
+- **Linux Build Warning**: Added `#[allow(unused_variables)]` on `tailscale::configure_hidden_command` for non-Windows builds.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added
@@ -110,7 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.2.1...v0.3.0

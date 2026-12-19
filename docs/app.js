@@ -1,6 +1,6 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
-  let currentVersion = "0.4.0";
+  let currentVersion = "0.4.1";
 
   const I18N = {
     zh: {
