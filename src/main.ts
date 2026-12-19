@@ -42,6 +42,7 @@ interface UiState {
   refreshing: boolean;
   autoSwitchedToWizard: boolean;
   showOnboardingGuide: boolean;
+  loginAuthUrl: string | null;
   activeAction: string | null;
   pingingIps: Record<string, boolean>;
   selfHostedIdInput: string;
@@ -94,6 +95,7 @@ const state: UiState = {
   refreshing: false,
   autoSwitchedToWizard: false,
   showOnboardingGuide: false,
+  loginAuthUrl: null,
   activeAction: null,
   pingingIps: {},
   selfHostedIdInput: "",
@@ -128,6 +130,7 @@ let toastTimer: number | undefined;
 let progressHideTimer: number | undefined;
 let tipTimer: number | undefined;
 let loginPollTimer: number | undefined;
+let loginPollExpectsTransition = false;
 let bootPollTimer: number | undefined;
 let bootPollAttempts = 0;
 let lastRefreshAt = 0;
@@ -376,10 +379,19 @@ function maybeScheduleBootRecovery(env: EnvOverview) {
         render();
       }
 
-      if (nextTs.loggedIn && loginPollTimer) {
+      if (nextTs.authUrl) {
+        state.loginAuthUrl = nextTs.authUrl;
+      } else if (nextTs.loggedIn && nextTs.running) {
+        state.loginAuthUrl = null;
+      }
+
+      if (nextTs.loggedIn && nextTs.running && loginPollTimer) {
         window.clearInterval(loginPollTimer);
         loginPollTimer = undefined;
-        state.showOnboardingGuide = false;
+        if (loginPollExpectsTransition) {
+          loginPollExpectsTransition = false;
+          state.showOnboardingGuide = false;
+        }
       }
 
       if (state.config.autoPingOnOpen && newlyOnline.length > 0) {
@@ -464,10 +476,19 @@ async function refreshAll(
         state.tab = "dashboard";
         state.autoSwitchedToWizard = false;
       }
-      if (overview.tailscale.loggedIn && loginPollTimer) {
+      if (overview.tailscale.authUrl) {
+        state.loginAuthUrl = overview.tailscale.authUrl;
+      } else if (overview.tailscale.loggedIn && overview.tailscale.running) {
+        state.loginAuthUrl = null;
+      }
+
+      if (overview.tailscale.loggedIn && overview.tailscale.running && loginPollTimer) {
         window.clearInterval(loginPollTimer);
         loginPollTimer = undefined;
-        state.showOnboardingGuide = false;
+        if (loginPollExpectsTransition) {
+          loginPollExpectsTransition = false;
+          state.showOnboardingGuide = false;
+        }
       }
     } catch (err) {
       showToast(String(err), true);
@@ -1391,6 +1412,18 @@ function renderOnboardingModal(): string {
               </div>
             </div>
           </div>
+          ${
+            state.loginAuthUrl
+              ? `<div class="auth-url-box">
+                   <strong style="font-size:12.5px">${escapeHtml(t("guide.modal.auth_url_label"))}</strong>
+                   <span class="auth-url-text">${escapeHtml(state.loginAuthUrl)}</span>
+                   <div class="toolbar" style="gap:6px">
+                     <button class="btn btn-sm btn-primary" data-open-url="${escapeHtml(state.loginAuthUrl)}">${escapeHtml(t("guide.modal.btn_open_login"))}</button>
+                     <button class="btn btn-sm" data-copy-auth-url="${escapeHtml(state.loginAuthUrl)}">${escapeHtml(t("guide.modal.btn_copy_login"))}</button>
+                   </div>
+                 </div>`
+              : ""
+          }
           <div class="modal-links">
             <button class="btn btn-sm" data-open-url="${escapeHtml(docsUrl)}">${escapeHtml(t("guide.modal.btn_docs"))}</button>
             <button class="btn btn-sm" data-open-url="https://tailscale.com/docs/how-to/quickstart">${escapeHtml(t("guide.modal.btn_official_qs"))}</button>
@@ -1484,7 +1517,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.0")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.1")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1537,6 +1570,15 @@ function bindEvents() {
     el.addEventListener("click", async () => {
       const url = el.dataset.openUrl;
       if (url) await invoke("open_external_url", { url });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-copy-auth-url]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const url = el.dataset.copyAuthUrl;
+      if (!url) return;
+      await navigator.clipboard.writeText(url);
+      showToast(t("msg.copied_text"));
     });
   });
 
@@ -1886,12 +1928,22 @@ function bindEvents() {
         return;
       }
       if (action === "login-ts") {
+        const wasLoggedIn = !!(
+          state.overview?.tailscale.loggedIn && state.overview?.tailscale.running
+        );
         state.showOnboardingGuide = true;
         render();
         const res = await invoke<ActionResult>("start_tailscale_login");
+        if (res.details && res.details.startsWith("https://")) {
+          state.loginAuthUrl = res.details;
+          render();
+        }
         await handleActionResult(res, false);
-        window.clearInterval(loginPollTimer);
-        loginPollTimer = window.setInterval(() => refreshAll(false), 3000);
+        if (!wasLoggedIn) {
+          loginPollExpectsTransition = true;
+          window.clearInterval(loginPollTimer);
+          loginPollTimer = window.setInterval(() => refreshAll(false), 3000);
+        }
         return;
       }
       if (action === "unattended-ts") {

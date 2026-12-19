@@ -36,6 +36,13 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         && backend_state != "NeedsMachineAuth";
     let running = backend_state == "Running";
 
+    let auth_url = root
+        .get("AuthURL")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
     let self_obj = root.get("Self").and_then(|v| v.as_object());
     let self_hostname = self_obj
         .and_then(|s| s.get("HostName"))
@@ -150,6 +157,7 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         backend_state,
         self_hostname,
         local_ip,
+        auth_url,
         peers,
         error: None,
     })
@@ -357,6 +365,7 @@ mod tests {
     fn parses_tailscale_status_json_and_sorts_online_first() {
         let raw = r#"{
             "BackendState": "Running",
+            "AuthURL": "https://login.tailscale.com/a/abc123",
             "Self": {
                 "HostName": "my-desktop",
                 "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::1"]
@@ -389,6 +398,10 @@ mod tests {
         assert!(st.running);
         assert!(st.logged_in);
         assert_eq!(st.local_ip.as_deref(), Some("100.64.0.10"));
+        assert_eq!(
+            st.auth_url.as_deref(),
+            Some("https://login.tailscale.com/a/abc123")
+        );
         assert_eq!(st.peers.len(), 2);
         assert_eq!(st.peers[0].hostname, "a-ubuntu");
         assert!(st.peers[0].online);

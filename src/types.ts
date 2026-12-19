@@ -100,6 +100,7 @@ export interface TailscaleStatus {
   backendState: string;
   selfHostname: string | null;
   localIp: string | null;
+  authUrl: string | null;
   peers: PeerInfo[];
   error: string | null;
 }

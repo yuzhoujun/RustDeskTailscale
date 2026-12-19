@@ -243,8 +243,8 @@ pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
 }
 
 pub fn start_tailscale_login() -> ActionResult {
-    let cmd_str = "pkexec tailscale up";
-    match Command::new("sh").args(["-c", cmd_str]).spawn() {
+    let bin = find_tailscale_binary().unwrap_or_else(|| "tailscale".to_string());
+    match Command::new("pkexec").args([&bin, "up"]).spawn() {
         Ok(_) => ActionResult::ok("Started `pkexec tailscale up`.", None),
         Err(e) => ActionResult::err("Failed to start tailscale login.", Some(e.to_string())),
     }

@@ -1,7 +1,7 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
   const GITCODE_REPO = "yuzhoujun111/RustDeskTailscale";
-  let currentVersion = "0.5.0";
+  let currentVersion = "0.5.1";
 
   const I18N = {
     zh: {
@@ -48,9 +48,9 @@
       "guide.sub": "5 分钟完成 Tailscale 注册与 RustDesk 加密直连。",
       "g1.t": "注册免费 Tailscale 个人账号",
       "g1.p": "在向导点击「安装 Tailscale」后点击「登录账号」，浏览器会自动打开授权页：",
-      "g1.l1": "直接使用 GitHub、Google、Microsoft 或 Apple 账号一键注册，个人套餐永久免费（支持多达 100 台设备）。",
-      "g1.l2": "点击页面上的 Connect / Authorize 绑定当前设备，回到 RustDeskTailscale 即可自动识别分配的 100.x.x.x IP。",
-      "g1.l3": "在你的其他电脑、服务器或手机上安装 Tailscale，登录同一个账号即可自动互通。",
+      "g1.l1": "直接使用 GitHub、Google、Microsoft 或 Apple 账号登录（Sign in / Sign up），个人套餐永久免费（支持多达 100 台设备）。",
+      "g1.l2": "点击授权（Connect）绑定当前设备；完成后在控制台（Machines）看到状态为 Connected 即表示成功，也可点右上角 Add device 添加设备。",
+      "g1.l3": "在你的其他电脑、服务器或手机上安装 Tailscale，登录同一个账号即可自动互通（Ubuntu/Linux 为后台服务，无桌面图标属正常）。",
       "g1.ref1": "Tailscale 官方 Quickstart",
       "g1.ref2": "Tailscale 官方 RustDesk 指南",
       "g2.t": "Windows 一键部署直连与防火墙",

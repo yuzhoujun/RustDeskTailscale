@@ -197,6 +197,7 @@ pub struct TailscaleStatus {
     pub backend_state: String,
     pub self_hostname: Option<String>,
     pub local_ip: Option<String>,
+    pub auth_url: Option<String>,
     pub peers: Vec<PeerInfo>,
     pub error: Option<String>,
 }

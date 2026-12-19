@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+### Fixed
+- **Tailscale Login Browser Launch & `AuthURL` Support**: Exposed `AuthURL` from `tailscale status --json`; **Sign In** now opens the pending login URL directly in the default browser via `tauri-plugin-opener`, polls up to 10s after spawning `tailscale up` / `pkexec <bin> up` when needed, opens the Admin Console if already signed in, and displays a clickable/copyable **Device Login Link** inside the onboarding modal.
+- **Onboarding Modal Premature Auto-Close**: Fixed the guide modal closing after 3 seconds on Windows when Tailscale was already signed in; it now auto-closes only on a genuine signed-out to signed-in transition.
+
+### Changed
+- **English UI Hints in Chinese Onboarding Copy**: Added Tailscale's original English button labels (`Sign in`, `Connect`, `Machines`, `Connected`, `Add device`) in parentheses across Chinese onboarding guides and clarified that Ubuntu/Linux Tailscale runs as a background CLI daemon without a desktop menu icon.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added
@@ -127,7 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.3.1...v0.4.0

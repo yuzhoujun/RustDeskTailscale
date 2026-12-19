@@ -263,10 +263,62 @@ pub async fn install_tailscale(app: AppHandle) -> Result<ActionResult, String> {
 }
 
 #[tauri::command]
-pub async fn start_tailscale_login() -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(platform::start_tailscale_login)
-        .await
-        .map_err(|e| e.to_string())
+pub async fn start_tailscale_login(app: AppHandle) -> Result<ActionResult, String> {
+    let cfg = config::load_config();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let initial = tailscale::get_status(&cfg);
+        if !initial.installed {
+            return ActionResult::err(
+                "Tailscale is not installed yet.",
+                Some("Install Tailscale first in Step 1.".to_string()),
+            );
+        }
+
+        if let Some(url) = initial.auth_url {
+            let _ = app_clone.opener().open_url(&url, None::<&str>);
+            return ActionResult::ok(
+                "Opened Tailscale login page in your browser.",
+                Some(url),
+            );
+        }
+
+        if initial.running && initial.logged_in {
+            let admin_url = "https://login.tailscale.com/admin/machines".to_string();
+            let _ = app_clone.opener().open_url(&admin_url, None::<&str>);
+            return ActionResult::ok(
+                "Tailscale is already signed in. Opened Admin Console.",
+                Some(admin_url),
+            );
+        }
+
+        let start_res = platform::start_tailscale_login();
+        if !start_res.success {
+            return start_res;
+        }
+
+        for _ in 0..25 {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let st = tailscale::get_status(&cfg);
+            if let Some(url) = st.auth_url {
+                let _ = app_clone.opener().open_url(&url, None::<&str>);
+                return ActionResult::ok(
+                    "Opened Tailscale login page in your browser.",
+                    Some(url),
+                );
+            }
+            if st.running && st.logged_in {
+                return ActionResult::ok("Tailscale signed in.", None);
+            }
+        }
+
+        ActionResult::ok(
+            "Tailscale login started. Complete authorization when prompted.",
+            None,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
