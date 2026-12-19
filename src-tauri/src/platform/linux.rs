@@ -244,13 +244,21 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
 }
 
 pub fn get_firewall_status(port: u16) -> FirewallStatus {
-    let out = Command::new("ufw").env("LC_ALL", "C").arg("status").output();
+    let out = Command::new("ufw")
+        .env("LANGUAGE", "C")
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .arg("status")
+        .output();
     match out {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout).to_string();
-            let active = text
-                .lines()
-                .any(|l| l.trim().eq_ignore_ascii_case("Status: active"));
+            let active = text.lines().any(|l| {
+                let t = l.trim();
+                t.eq_ignore_ascii_case("Status: active")
+                    || t.replace(' ', "") == "状态：激活"
+                    || t.replace(' ', "") == "状态:激活"
+            });
             let has_ts = text
                 .lines()
                 .any(|l| l.contains("tailscale0") && l.contains(&port.to_string()));
@@ -620,12 +628,12 @@ UFW_ACTIVE=false
 UFW_STRICT_PORT=null
 if command -v ufw >/dev/null 2>&1; then
   UFW_INSTALLED=true
-  UFW_OUT=$(LC_ALL=C ufw status 2>/dev/null || true)
-  if printf '%s\n' "$UFW_OUT" | grep -qi "^Status:[[:space:]]*active"; then
+  UFW_OUT=$(LANGUAGE=C LC_ALL=C LANG=C ufw status 2>/dev/null || true)
+  if printf '%s\n' "$UFW_OUT" | grep -qiE "^Status:[[:space:]]*active|^状态[：:][[:space:]]*激活"; then
     UFW_ACTIVE=true
     if printf '%s\n' "$UFW_OUT" | grep "tailscale0" | grep -q "{port}"; then UFW_STRICT_PORT={port}; fi
   else
-    UFW_ADDED=$(LC_ALL=C ufw show added 2>/dev/null || true)
+    UFW_ADDED=$(LANGUAGE=C LC_ALL=C LANG=C ufw show added 2>/dev/null || true)
     if printf '%s\n' "$UFW_ADDED" | grep "tailscale0" | grep -q "{port}"; then UFW_STRICT_PORT={port}; fi
   fi
 fi

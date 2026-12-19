@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-19
+
+### Fixed
+- **Linux UFW Active Detection under `LANGUAGE=zh_CN`**: Passed `LANGUAGE=C LC_ALL=C LANG=C` when invoking `ufw status` / `ufw show added` (and matched localized Chinese `状态：激活` as a fallback) so systems with `LANGUAGE` set no longer report an active firewall as inactive (`未配置`).
+
+### Changed
+- **Verification Method UX**: Clarified **Keep current** (`Keep current (no change)`), defaulted the dropdown to **Permanent + Temporary (Recommended)** with an amber border and hint when no permanent password is set yet, and restored normal styling once a permanent password is configured.
+
 ## [0.5.4] - 2026-12-19
 
 ### Fixed

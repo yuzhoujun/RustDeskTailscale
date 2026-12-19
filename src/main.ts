@@ -301,7 +301,13 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardApiServer = env.rustdesk.serverConfig.apiServer ?? "";
   state.wizardKey = env.rustdesk.serverConfig.key ?? "";
   state.wizardAllowRemoteCfg = !!env.rustdesk.allowRemoteConfigModification;
-  state.wizardVerificationMethod = env.rustdesk.verificationMethod ?? "";
+  if (env.rustdesk.verificationMethod) {
+    state.wizardVerificationMethod = env.rustdesk.verificationMethod;
+  } else if (!env.rustdesk.hasPermanentPassword) {
+    state.wizardVerificationMethod = "use-both-passwords";
+  } else {
+    state.wizardVerificationMethod = "";
+  }
   state.wizardPermanentPassword = "";
 }
 
@@ -970,11 +976,20 @@ function renderWizard(env: EnvOverview): string {
           </div>
           <div class="field">
             <label for="wiz-verify-method">${escapeHtml(t("wizard.step3.verify_label"))}</label>
-            <select id="wiz-verify-method">
+            <select id="wiz-verify-method" style="${
+              !env.rustdesk.hasPermanentPassword
+                ? "border-color:var(--warn);background:color-mix(in srgb, var(--warn) 8%, transparent)"
+                : ""
+            }">
               <option value="" ${state.wizardVerificationMethod === "" ? "selected" : ""}>${escapeHtml(t("wizard.step3.verify_keep"))}</option>
               <option value="use-both-passwords" ${state.wizardVerificationMethod === "use-both-passwords" ? "selected" : ""}>${escapeHtml(t("wizard.step3.verify_both"))}</option>
               <option value="use-permanent-password" ${state.wizardVerificationMethod === "use-permanent-password" ? "selected" : ""}>${escapeHtml(t("wizard.step3.verify_permanent"))}</option>
             </select>
+            ${
+              !env.rustdesk.hasPermanentPassword
+                ? `<div class="card-sub" style="font-size:11.5px;margin-top:4px;color:var(--warn)">${escapeHtml(t("wizard.step3.verify_warn_hint"))}</div>`
+                : ""
+            }
           </div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -1408,7 +1423,7 @@ function renderSettings(): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.4")} • MIT</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.5")} • MIT</span>
       </div>
       <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
@@ -1565,7 +1580,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.4")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.5")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
