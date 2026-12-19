@@ -380,7 +380,7 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 if !state.exiting.load(Ordering::SeqCst) {
                     let cfg = config::load_config();
-                    if cfg.close_to_tray {
+                    if cfg.close_to_tray && platform::is_system_tray_available() {
                         api.prevent_close();
                         let _ = window.hide();
                     }

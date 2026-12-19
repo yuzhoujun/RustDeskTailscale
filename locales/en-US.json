@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.5.1",
+    "version": "0.5.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -156,6 +156,8 @@
   "settings.custom_rustdesk_placeholder": "Auto-detect",
   "settings.autostart": "Start at Login",
   "settings.close_to_tray": "Minimize to tray on close",
+  "settings.tray_unavailable_hint": "No system tray detected in this desktop session; closing the window will exit directly.",
+  "settings.btn_quit": "Quit App",
   "settings.auto_ping": "Auto-ping peers on launch",
   "settings.show_tips": "Show startup tips",
   "settings.connection_mode": "Connection Mode",

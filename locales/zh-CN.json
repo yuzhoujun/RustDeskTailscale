@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.5.1",
+    "version": "0.5.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -156,6 +156,8 @@
   "settings.custom_rustdesk_placeholder": "自动探测",
   "settings.autostart": "开机自启",
   "settings.close_to_tray": "关闭窗口最小化到托盘",
+  "settings.tray_unavailable_hint": "当前桌面未检测到系统托盘（如未启用 AppIndicator 的 GNOME），关闭窗口将直接退出。",
+  "settings.btn_quit": "退出软件",
   "settings.auto_ping": "启动时自动测速",
   "settings.show_tips": "启动时显示操作提示",
   "settings.connection_mode": "默认连接偏好",

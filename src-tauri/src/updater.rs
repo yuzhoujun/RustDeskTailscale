@@ -257,7 +257,13 @@ fn expected_app_asset_name(ver_clean: &str) -> String {
                 format!("RustDeskTailscale-{}-win-x64-setup.exe", ver_clean)
             }
         }
-        "linux" => format!("RustDeskTailscale-{}-linux-amd64.deb", ver_clean),
+        "linux" => {
+            if std::env::var_os("APPIMAGE").is_some() {
+                format!("RustDeskTailscale-{}-linux-x86_64.AppImage", ver_clean)
+            } else {
+                format!("RustDeskTailscale-{}-linux-amd64.deb", ver_clean)
+            }
+        }
         "macos" => {
             if arch == "aarch64" {
                 format!("RustDeskTailscale-{}-macos-arm64.dmg", ver_clean)
@@ -685,7 +691,110 @@ Start-Process -FilePath '{exe}'
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        if asset_name.ends_with(".deb") {
+            let res = platform::install_local_deb_package(&dest_path);
+            let _ = fs::remove_file(&dest_path);
+            if !res.success {
+                emit_progress(
+                    app,
+                    DownloadProgressEvent {
+                        task_id: "app-update".to_string(),
+                        filename: asset_name.to_string(),
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                        percent: None,
+                        speed_bps: 0.0,
+                        stage: "error".to_string(),
+                        message: Some(res.message.clone()),
+                    },
+                );
+                return res;
+            }
+            emit_progress(
+                app,
+                DownloadProgressEvent {
+                    task_id: "app-update".to_string(),
+                    filename: asset_name.to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(100.0),
+                    speed_bps: 0.0,
+                    stage: "done".to_string(),
+                    message: None,
+                },
+            );
+            let relaunch_bin = if Path::new("/usr/bin/rustdesk-tailscale").exists() {
+                "/usr/bin/rustdesk-tailscale".to_string()
+            } else {
+                std::env::current_exe()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| "rustdesk-tailscale".to_string())
+            };
+            let esc = relaunch_bin.replace('\'', "'\\''");
+            let _ = Command::new("sh")
+                .args(["-c", &format!("sleep 1; exec '{}' >/dev/null 2>&1 &", esc)])
+                .spawn();
+            return ActionResult::ok("INSTALLER_LAUNCHED", None);
+        }
+
+        if asset_name.ends_with(".AppImage") {
+            if let Ok(target_appimage) = std::env::var("APPIMAGE") {
+                if !target_appimage.trim().is_empty() {
+                    let pid = std::process::id();
+                    let script_path = temp_dir.join("apply_appimage_update.sh");
+                    let new_esc = dest_path.to_string_lossy().replace('\'', "'\\''");
+                    let old_esc = target_appimage.replace('\'', "'\\''");
+                    let script_body = format!(
+                        r#"#!/bin/sh
+i=0
+while kill -0 {pid} 2>/dev/null && [ $i -lt 60 ]; do
+  sleep 0.25
+  i=$((i + 1))
+done
+chmod +x '{new}'
+mv -f '{new}' '{old}'
+chmod +x '{old}'
+exec '{old}' >/dev/null 2>&1 &
+"#,
+                        pid = pid,
+                        new = new_esc,
+                        old = old_esc
+                    );
+                    if let Err(e) = fs::write(&script_path, script_body) {
+                        return ActionResult::err(
+                            "Failed to write AppImage updater script.",
+                            Some(e.to_string()),
+                        );
+                    }
+                    let _ = Command::new("chmod").args(["+x", &script_path.to_string_lossy()]).status();
+                    match Command::new("/bin/sh").arg(&script_path).spawn() {
+                        Ok(_) => {
+                            return ActionResult::ok(
+                                "PORTABLE_UPDATE_READY",
+                                Some(target_appimage),
+                            )
+                        }
+                        Err(e) => {
+                            return ActionResult::err(
+                                "Failed to launch AppImage updater.",
+                                Some(e.to_string()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = platform::open_folder(&temp_dir);
+        ActionResult::ok(
+            format!("Update downloaded to {}", dest_path.display()),
+            None,
+        )
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = platform::open_folder(&temp_dir);
         ActionResult::ok(

@@ -1159,6 +1159,10 @@ pub fn open_folder(path: &Path) -> ActionResult {
     }
 }
 
+pub fn is_system_tray_available() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -31,6 +31,7 @@ pub struct RuntimeInfo {
     pub version: String,
     pub os: String,
     pub arch: String,
+    pub tray_supported: bool,
 }
 
 fn default_language() -> String {

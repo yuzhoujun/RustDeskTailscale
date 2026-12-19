@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-19
+
+### Added
+- **Universal Linux System Tray Detection**: Queries D-Bus (`org.kde.StatusNotifierWatcher` via `gdbus` with `dbus-send` fallback) across GNOME, KDE Plasma, XFCE (Xubuntu), Cinnamon, MATE, and xrdp sessions; exposed as `traySupported` in `RuntimeInfo`.
+- **Explicit Quit Button & `Ctrl+Q` Shortcut**: Added a **Quit App** button in the Settings page header and global `Ctrl+Q` / `Cmd+Q` exit shortcut, plus a warning note under **Close window to system tray** when no tray host is detected.
+
+### Fixed
+- **Linux In-Place `.deb` & `.AppImage` Self-Update**: Downloaded `.deb` packages now install automatically in-place via app-branded `pkexec` (`dpkg -i || apt-get install -f -y`) and relaunch after cleanly exiting the previous instance; `.AppImage` builds detect `APPIMAGE` and atomically self-replace + relaunch after exit.
+- **No More Invisible Trapped Windows on GNOME / xrdp**: When no system tray is available in the desktop session, closing the main window now exits cleanly instead of hiding to a nonexistent tray.
+
 ## [0.5.1] - 2026-12-19
 
 ### Fixed
@@ -136,7 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an option to disable overly broad inbound `RustDesk.exe` firewall rules that allow `Any` remote IP.
 - Enforced least-privilege execution: the GUI and autostart tray run unprivileged, requesting UAC elevation only when installing official packages, modifying service configs, restarting the RustDesk service, or updating firewall rules.
 
-[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/yuzhoujun/RustDeskTailscale/compare/v0.4.0...v0.4.1

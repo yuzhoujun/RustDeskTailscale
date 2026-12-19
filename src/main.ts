@@ -154,6 +154,11 @@ function installNativeDesktopGuards() {
       return;
     }
     const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && (e.key === "q" || e.key === "Q")) {
+      e.preventDefault();
+      void invoke("exit_application");
+      return;
+    }
     if (
       e.key === "F5" ||
       (ctrl && ["r", "R", "p", "P", "s", "S"].includes(e.key)) ||
@@ -1296,6 +1301,7 @@ function renderSettings(): string {
   return `
     <div class="page-header">
       <h1 class="page-title">${escapeHtml(t("settings.title"))}</h1>
+      <button class="btn" data-action="quit-app">${escapeHtml(t("settings.btn_quit"))}</button>
     </div>
 
     <div class="panel-card">
@@ -1343,6 +1349,11 @@ function renderSettings(): string {
         <input type="checkbox" id="set-close-tray" ${state.config.closeToTray ? "checked" : ""} />
         <span>${escapeHtml(t("settings.close_to_tray"))}</span>
       </label>
+      ${
+        state.runtime && !state.runtime.traySupported
+          ? `<div class="banner banner-warn" style="padding:7px 11px;font-size:12px"><span>${escapeHtml(t("settings.tray_unavailable_hint"))}</span></div>`
+          : ""
+      }
 
       <label class="check-row">
         <input type="checkbox" id="set-auto-ping" ${state.config.autoPingOnOpen ? "checked" : ""} />
@@ -1360,7 +1371,7 @@ function renderSettings(): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.3.0")} • MIT</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.2")} • MIT</span>
       </div>
       <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
@@ -1517,7 +1528,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.1")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.2")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1815,6 +1826,10 @@ function bindEvents() {
       const action = el.dataset.action;
       if (!action) return;
 
+      if (action === "quit-app") {
+        await invoke("exit_application");
+        return;
+      }
       if (action === "toggle-sidebar") {
         await saveConfig({ ...state.config, sidebarCollapsed: !state.config.sidebarCollapsed });
         render();

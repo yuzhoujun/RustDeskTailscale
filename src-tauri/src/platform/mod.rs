@@ -87,3 +87,12 @@ pub fn open_power_settings() -> ActionResult {
 pub fn open_folder(path: &std::path::Path) -> ActionResult {
     imp::open_folder(path)
 }
+
+pub fn is_system_tray_available() -> bool {
+    imp::is_system_tray_available()
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_local_deb_package(deb_path: &std::path::Path) -> ActionResult {
+    imp::install_local_deb_package(deb_path)
+}

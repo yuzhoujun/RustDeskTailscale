@@ -237,6 +237,10 @@ pub fn open_power_settings() -> ActionResult {
     ActionResult::ok("Opened System Settings.", None)
 }
 
+pub fn is_system_tray_available() -> bool {
+    true
+}
+
 pub fn open_folder(path: &Path) -> ActionResult {
     let _ = fs::create_dir_all(path);
     match Command::new("open").arg(path).spawn() {

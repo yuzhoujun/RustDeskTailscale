@@ -9,6 +9,7 @@ export interface RuntimeInfo {
   version: string;
   os: string;
   arch: string;
+  traySupported: boolean;
 }
 
 export interface AppConfig {

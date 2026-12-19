@@ -415,6 +415,62 @@ pub fn open_power_settings() -> ActionResult {
     ActionResult::err("Open your desktop environment's Power settings manually.", None)
 }
 
+/// Checks whether the active Linux desktop session hosts a StatusNotifierWatcher (system tray).
+/// Works across GNOME, KDE Plasma, XFCE (Xubuntu), Cinnamon, MATE, and xrdp sessions.
+pub fn is_system_tray_available() -> bool {
+    if let Ok(out) = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).contains("true");
+        }
+    }
+
+    if let Ok(out) = Command::new("dbus-send")
+        .args([
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner",
+            "string:org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).contains("boolean true");
+        }
+    }
+
+    false
+}
+
+/// Installs/upgrades a downloaded local `.deb` package in-place using app-branded `pkexec`.
+pub fn install_local_deb_package(deb_path: &Path) -> ActionResult {
+    let escaped = deb_path.to_string_lossy().replace('\'', "'\\''");
+    let cmd = format!(
+        "dpkg -i '{deb}' || (apt-get update && apt-get install -f -y)",
+        deb = escaped
+    );
+    let res = run_elevated_shell(&cmd);
+    if res.success {
+        ActionResult::ok("Package upgraded successfully.", None)
+    } else {
+        res
+    }
+}
+
 pub fn open_folder(path: &Path) -> ActionResult {
     let _ = fs::create_dir_all(path);
     match Command::new("xdg-open").arg(path).spawn() {
