@@ -76,14 +76,17 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
 }
 
 /// Validates RustDesk permanent password complexity rules without echoing the secret.
-/// Requires at least 8 characters with uppercase, lowercase, digit, symbol, and no whitespace.
+/// Requires 8–128 characters with uppercase, lowercase, digit, and no whitespace (symbols optional).
 pub fn validate_permanent_password(pwd: &str) -> Result<(), String> {
     if pwd.chars().any(|c| c.is_whitespace()) {
         return Err("Permanent password must not contain spaces or whitespace.".to_string());
     }
+    let len = pwd.chars().count();
     let mut missing = Vec::new();
-    if pwd.chars().count() < 8 {
+    if len < 8 {
         missing.push("at least 8 characters");
+    } else if len > 128 {
+        missing.push("at most 128 characters");
     }
     if !pwd.chars().any(|c| c.is_ascii_uppercase()) {
         missing.push("an uppercase letter (A-Z)");
@@ -93,9 +96,6 @@ pub fn validate_permanent_password(pwd: &str) -> Result<(), String> {
     }
     if !pwd.chars().any(|c| c.is_ascii_digit()) {
         missing.push("a digit (0-9)");
-    }
-    if !pwd.chars().any(|c| !c.is_ascii_alphanumeric() && !c.is_whitespace()) {
-        missing.push("a special symbol (e.g. !@#$%)");
     }
     if missing.is_empty() {
         Ok(())
@@ -325,21 +325,23 @@ direct-access-port = '21118'
 
     #[test]
     fn validates_permanent_password_complexity() {
+        assert!(validate_permanent_password("Strong1Pass").is_ok());
         assert!(validate_permanent_password("Str0ng!Pass").is_ok());
-        assert!(validate_permanent_password("Ab1!wxyz").is_ok());
+        assert!(validate_permanent_password("Ab1wxyz2").is_ok());
 
         // Too short
-        assert!(validate_permanent_password("Ab1!xy").is_err());
+        assert!(validate_permanent_password("Ab1xy").is_err());
+        // Too long (>128)
+        let too_long = format!("Aa1{}", "x".repeat(126));
+        assert!(validate_permanent_password(&too_long).is_err());
         // Missing uppercase
-        assert!(validate_permanent_password("strong1!pass").is_err());
+        assert!(validate_permanent_password("strong1pass").is_err());
         // Missing lowercase
-        assert!(validate_permanent_password("STRONG1!PASS").is_err());
+        assert!(validate_permanent_password("STRONG1PASS").is_err());
         // Missing digit
-        assert!(validate_permanent_password("Strong!Pass").is_err());
-        // Missing symbol
-        assert!(validate_permanent_password("Strong1Pass").is_err());
+        assert!(validate_permanent_password("StrongPass").is_err());
         // Contains whitespace
-        assert!(validate_permanent_password("Str0ng! Pass").is_err());
-        assert!(validate_permanent_password(" Str0ng!Pass").is_err());
+        assert!(validate_permanent_password("Str0ng Pass").is_err());
+        assert!(validate_permanent_password(" Str0ngPass").is_err());
     }
 }

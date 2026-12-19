@@ -626,11 +626,11 @@ async function runUpdateCheck(silentIfUpToDate = false) {
 function validatePermanentPassword(pwd: string): boolean {
   return (
     pwd.length >= 8 &&
+    pwd.length <= 128 &&
     !/\s/.test(pwd) &&
     /[A-Z]/.test(pwd) &&
     /[a-z]/.test(pwd) &&
-    /[0-9]/.test(pwd) &&
-    /[^A-Za-z0-9\s]/.test(pwd)
+    /[0-9]/.test(pwd)
   );
 }
 
@@ -1408,7 +1408,7 @@ function renderSettings(): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.3")} • MIT</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.4")} • MIT</span>
       </div>
       <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
@@ -1565,7 +1565,7 @@ function render(resetScroll = false) {
             <div class="brand-mark">RT</div>
             <div class="brand-text">
               <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.3")}</div>
+              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.4")}</div>
             </div>
           </div>
           <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>

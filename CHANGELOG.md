@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-19
+
+### Fixed
+- **Permanent Password Rule Alignment**: Matched RustDesk's actual password dialog rules—8–128 characters with uppercase, lowercase, and digit (no whitespace; special characters are optional rather than required).
+
 ## [0.5.3] - 2026-12-19
 
 ### Added
