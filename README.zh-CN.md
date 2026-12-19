@@ -1,4 +1,4 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [官网与双语教程](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh) | [AtomGit 国内镜像](https://gitcode.com/yuzhoujun111/RustDeskTailscale) | [Releases 下载](https://github.com/yuzhoujun/RustDeskTailscale/releases)
+[English](README.md) | [简体中文](README.zh-CN.md) | [官网](https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh) | [AtomGit 镜像](https://gitcode.com/yuzhoujun111/RustDeskTailscale)
 
 # RustDeskTailscale
 
@@ -88,6 +88,14 @@ npm run tauri build
 ```
 
 启动参数：`RustDeskTailscale.exe`（正常显示主窗口）/ `RustDeskTailscale.exe --tray`（静默托盘启动，开机自启使用）。
+
+---
+
+## 作者声明与免责条款
+
+1. **开源范围与第三方权利保留**：本仓库采用 **MIT 协议**，开源范围**仅限**本编排工具的界面代码、配置自动化逻辑与说明文档。本项目**不打包、不修改、不二次分发** RustDesk 或 Tailscale 本体；两者均为各自所有者的独立项目，完整保留其原始许可证、数字签名与商标权利。
+2. **工具定位与客观说明**：本项目定位为**个人多设备远控工作台**。由于实际的画面传输、编解码与弱网控制完全依赖 RustDesk 原生客户端，其原生远控体验（如画质、帧率、弱网表现等）并不一定明显优于成熟的商业远控软件；本方案的主要价值在于面向个人使用提供**免费、开源透明、可控不经公共中继**的私有直连组合。
+3. **合规使用与免责**：本项目**仅供学习交流与管理本人或已获明确授权的设备**，按「现状」提供，不附带任何明示或暗示担保。请妥善保管个人 Tailscale 账号、密钥及 RustDesk 设备密码，**切勿对外分发或共享**；严禁将本工具用于未授权访问或任何违法违规用途，由此产生的全部法律责任由使用者自行承担。
 
 ---
 

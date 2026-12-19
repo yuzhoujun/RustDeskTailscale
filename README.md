@@ -1,4 +1,4 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [Website & Docs](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en) | [AtomGit Mirror (China)](https://gitcode.com/yuzhoujun111/RustDeskTailscale) | [Releases](https://github.com/yuzhoujun/RustDeskTailscale/releases)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Website](https://yuzhoujun.github.io/RustDeskTailscale/?lang=en) | [AtomGit Mirror](https://gitcode.com/yuzhoujun111/RustDeskTailscale)
 
 # RustDeskTailscale
 
@@ -107,6 +107,14 @@ npm run tauri build
 ```
 
 Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --tray` (silent tray autostart).
+
+---
+
+## Author Statement & Disclaimer
+
+1. **Open-Source Scope & Third-Party Rights**: The **MIT License** in this repository covers only the RustDeskTailscale orchestrator GUI, automation scripts, and documentation. This project **does not bundle, modify, or redistribute** RustDesk or Tailscale binaries. Both remain independent projects governed by their respective licenses, digital signatures, and trademarks.
+2. **Product Positioning**: RustDeskTailscale is designed as a **personal remote-control workbench**. Because actual remote screen streaming relies on RustDesk's native engine, its out-of-the-box experience (frame rate, image quality, and weak-network optimization) does **not** necessarily outperform mature commercial remote-desktop products. Its primary value lies in providing a free, transparent, and self-controlled setup for personal devices without relying on public relay servers.
+3. **Authorized Use & Responsibility**: This project is provided strictly for **personal learning, technical exchange, and legally authorized management of your own devices** (provided as-is, without warranty). **Never share or distribute** your personal Tailscale account, auth keys, or RustDesk device passwords. Unauthorized access to others' devices or any unlawful use is strictly prohibited; users assume full legal responsibility for their own usage.
 
 ---
 
