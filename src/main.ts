@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import {
+  applyTerminalFontSize,
   initTerminalWorkbench,
   openTerminalConnectModal,
+  refreshTerminalHome,
   setTerminalVisible,
   updateTerminalLocale,
 } from "./terminal";
@@ -17,18 +19,36 @@ import type {
   DownloadProgressEvent,
   EnvOverview,
   LocaleSummary,
+  OpenSshStatus,
   PeerInfo,
   PeerProbeResult,
   PingResult,
   RuntimeInfo,
   RustDeskDeployOptions,
   ServerConfigAction,
+  SshDisplayStateEvent,
   SystemHealthResult,
   TailscaleStatus,
   UpdateCheckResult,
+  VaultSnapshot,
 } from "./types";
 
 type TabId = "dashboard" | "terminal" | "wizard" | "diagnostics" | "settings";
+type SettingsSection = "general" | "appearance" | "environment" | "vault" | "advanced" | "about";
+
+const EMPTY_VAULT: VaultSnapshot = {
+  status: {
+    masterProtected: false,
+    unlocked: true,
+    hasCredentials: false,
+    credentialCount: 0,
+    deviceKeyCount: 0,
+    sessionCount: 0,
+  },
+  credentials: [],
+  deviceKeys: [],
+  sessions: [],
+};
 
 interface UiState {
   tab: TabId;
@@ -68,6 +88,14 @@ interface UiState {
   wizardVerificationMethod: string;
   wizardPermanentPassword: string;
   wizardInitializedFromEnv: boolean;
+  settingsSection: SettingsSection;
+  vault: VaultSnapshot;
+  openssh: OpenSshStatus | null;
+  opensshInstalling: boolean;
+  opensshTailscaleOnlyFw: boolean;
+  vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
+  vaultEditId: string | null;
+  vaultError: string;
 }
 
 const state: UiState = {
@@ -102,6 +130,8 @@ const state: UiState = {
     autoPingOnOpen: true,
     showStartupTips: true,
     sidebarCollapsed: false,
+    headlessPeers: {},
+    terminalFontSize: 13,
   },
   locales: [],
   autostart: false,
@@ -126,6 +156,14 @@ const state: UiState = {
   wizardVerificationMethod: "",
   wizardPermanentPassword: "",
   wizardInitializedFromEnv: false,
+  settingsSection: "general",
+  vault: EMPTY_VAULT,
+  openssh: null,
+  opensshInstalling: false,
+  opensshTailscaleOnlyFw: true,
+  vaultModal: null,
+  vaultEditId: null,
+  vaultError: "",
 };
 
 // Crisp 15px SVG icons
@@ -139,6 +177,15 @@ const ICONS = {
   expand: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
   folder: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
   reload: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
+  sliders: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
+  palette: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="7.5" r="1"/><circle cx="16.5" cy="11" r="1"/><circle cx="8" cy="11" r="1"/><circle cx="10" cy="15.5" r="1"/></svg>`,
+  server: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>`,
+  shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  key: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>`,
+  info: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+  eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.7 21.7 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
+  trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
 };
 
 let toastTimer: number | undefined;
@@ -839,8 +886,14 @@ function renderDashboard(env: EnvOverview): string {
           .map((p, idx) => {
             const port = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
             const probe = state.probeMap[p.tailscaleIp];
+            const isHeadless = !!state.config.headlessPeers?.[p.hostname];
             const rdReady = p.online && (probe ? probe.rustdeskOpen : true);
             const rdpReady = p.online && !!probe?.rdpOpen;
+            const directCls = rdReady ? (isHeadless ? "btn-warn-outline" : "btn-primary") : "";
+            const directTip = isHeadless
+              ? t("dashboard.headless_direct_tip")
+              : `RustDesk ${port}`;
+            const rdpCls = rdpReady ? (isHeadless ? "btn-primary" : "btn-accent") : "";
             const hasSavedSsh = Boolean(
               state.config.peerSshPorts?.[p.hostname] || state.config.peerSshUsers?.[p.hostname]
             );
@@ -863,7 +916,11 @@ function renderDashboard(env: EnvOverview): string {
             return `
               <tr data-peer-idx="${idx}">
                 <td>
-                  <div class="peer-name" title="${escapeHtml(p.hostname)}">${escapeHtml(p.hostname)}</div>
+                  <div class="peer-name" title="${escapeHtml(p.hostname)}">${escapeHtml(p.hostname)}${
+              isHeadless
+                ? `<span class="headless-chip" title="${escapeHtml(t("dashboard.headless_direct_tip"))}">${escapeHtml(t("dashboard.headless_badge"))}</span>`
+                : ""
+            }</div>
                   <div class="peer-sub">
                     <span>${escapeHtml(p.os)}</span>
                     ${p.dnsName ? `<span class="peer-dns mono" title="${escapeHtml(p.dnsName)}">${escapeHtml(p.dnsName)}</span>` : ""}
@@ -881,8 +938,8 @@ function renderDashboard(env: EnvOverview): string {
                 </td>
                 <td>
                   <div class="toolbar peer-actions">
-                    <button class="btn ${rdReady ? "btn-primary" : ""} btn-sm" data-connect-idx="${idx}" ${rdReady ? "" : "disabled"} title="RustDesk ${port}">${escapeHtml(t("dashboard.btn.connect"))}</button>
-                    <button class="btn ${rdpReady ? "btn-accent" : ""} btn-sm" data-rdp-idx="${idx}" ${rdpReady ? "" : "disabled"} title="RDP ${state.config.peerRdpPorts?.[p.hostname] ?? 3389}">${escapeHtml(t("dashboard.btn.rdp"))}</button>
+                    <button class="btn ${directCls} btn-sm" data-connect-idx="${idx}" ${rdReady ? "" : "disabled"} title="${escapeHtml(directTip)}">${escapeHtml(t("dashboard.btn.connect"))}</button>
+                    <button class="btn ${rdpCls} btn-sm" data-rdp-idx="${idx}" ${rdpReady ? "" : "disabled"} title="RDP ${state.config.peerRdpPorts?.[p.hostname] ?? 3389}">${escapeHtml(t("dashboard.btn.rdp"))}</button>
                     <button class="btn ${sshBtnCls} btn-sm" data-ssh-idx="${idx}" ${sshDisabled ? "disabled" : ""} title="${escapeHtml(sshTip)}">${escapeHtml(t("dashboard.btn.terminal"))}</button>
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
@@ -1420,6 +1477,135 @@ function renderUpdatesCard(): string {
   `;
 }
 
+function renderOpenSshCard(): string {
+  const ssh = state.openssh;
+  const badge = !ssh
+    ? `<span class="badge badge-muted">...</span>`
+    : ssh.running
+    ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
+    : ssh.installed
+    ? `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`
+    : `<span class="badge badge-muted">${escapeHtml(t("status.not_installed"))}</span>`;
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("settings.openssh.title"))}</h2>
+        ${badge}
+      </div>
+      <p class="panel-desc">${escapeHtml(ssh?.details ?? t("settings.openssh.desc"))}</p>
+      <label class="check-row">
+        <input type="checkbox" id="set-openssh-tsfw" ${state.opensshTailscaleOnlyFw ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.openssh.ts_fw"))}</span>
+      </label>
+      <div class="toolbar">
+        <button class="btn ${ssh?.running ? "" : "btn-primary"}" data-action="install-openssh" ${state.opensshInstalling ? "disabled" : ""}>${btnContent(state.opensshInstalling, ssh?.running ? t("settings.openssh.btn_reapply") : t("settings.openssh.btn_install"))}</button>
+        <button class="btn" data-action="refresh-openssh">${escapeHtml(t("wizard.step4.btn_recheck"))}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderVaultSection(): string {
+  const v = state.vault;
+  const locked = v.status.masterProtected && !v.status.unlocked;
+
+  const banner = v.status.masterProtected
+    ? `<div class="vault-banner ok">
+         <span style="display:inline-flex;align-items:center;gap:8px">${ICONS.shield}<span>${escapeHtml(locked ? t("vault.status_locked") : t("vault.status_protected"))}</span></span>
+         <div class="toolbar" style="gap:6px">
+           ${
+             locked
+               ? ""
+               : `<button class="btn btn-sm" data-vault-action="lock">${escapeHtml(t("vault.btn_lock"))}</button>
+                  <button class="btn btn-sm" data-vault-action="open-change-master">${escapeHtml(t("vault.btn_change_master"))}</button>
+                  <button class="btn btn-sm" data-vault-action="open-disable-master">${escapeHtml(t("vault.btn_disable_master"))}</button>`
+           }
+         </div>
+       </div>`
+    : `<div class="vault-banner warn">
+         <span style="display:inline-flex;align-items:center;gap:8px">${ICONS.shield}<span>${escapeHtml(t("vault.status_unprotected"))}</span></span>
+         <button class="btn btn-sm btn-primary" data-vault-action="open-enable-master">${escapeHtml(t("vault.btn_enable_master"))}</button>
+       </div>`;
+
+  if (locked) {
+    return `
+      ${banner}
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("vault.unlock_title"))}</h2>
+        <form id="vault-unlock-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="eye-input-wrap" style="flex:1;min-width:220px">
+            <input id="vault-unlock-pwd" type="password" placeholder="${escapeHtml(t("vault.master_placeholder"))}" autocomplete="current-password" required />
+            <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vault-unlock-pwd">${ICONS.eye}</button>
+          </div>
+          <button type="submit" class="btn btn-primary">${escapeHtml(t("vault.btn_unlock"))}</button>
+        </form>
+        ${state.vaultError ? `<div class="badge badge-err">${escapeHtml(state.vaultError)}</div>` : ""}
+      </div>
+    `;
+  }
+
+  const credRows =
+    v.credentials.length === 0
+      ? `<div class="panel-desc">${escapeHtml(t("vault.creds_empty"))}</div>`
+      : `<div class="vault-list">
+          ${v.credentials
+            .map(
+              (c) => `
+            <div class="vault-row">
+              <div class="vault-row-meta">
+                <strong>${escapeHtml(c.nickname)}</strong>
+                <span class="vault-row-sub mono">${escapeHtml(c.username)} • ${escapeHtml(c.hasPassword ? t("vault.pwd_saved_masked") : t("status.not_configured"))}</span>
+              </div>
+              <div class="toolbar" style="gap:6px">
+                <button class="btn btn-sm" data-vault-edit-cred="${escapeHtml(c.id)}">${escapeHtml(t("vault.btn_reset_pwd"))}</button>
+                <button class="btn btn-sm" data-vault-del-cred="${escapeHtml(c.id)}" title="${escapeHtml(t("term.ctx_delete"))}">${ICONS.trash}</button>
+              </div>
+            </div>`
+            )
+            .join("")}
+         </div>`;
+
+  const keyRows =
+    v.deviceKeys.length === 0
+      ? `<div class="panel-desc">${escapeHtml(t("vault.keys_empty"))}</div>`
+      : `<div class="vault-list">
+          ${v.deviceKeys
+            .map(
+              (k) => `
+            <div class="vault-row">
+              <div class="vault-row-meta">
+                <strong>${escapeHtml(k.nickname)}</strong>
+                <span class="vault-row-sub mono">${escapeHtml(k.username)}@${escapeHtml(k.host)} • ${escapeHtml(k.keyPath)}${k.hasPassphrase ? " • 🔒" : ""}</span>
+              </div>
+              <div class="toolbar" style="gap:6px">
+                <button class="btn btn-sm" data-vault-edit-key="${escapeHtml(k.id)}">${escapeHtml(t("vault.btn_edit"))}</button>
+                <button class="btn btn-sm" data-vault-del-key="${escapeHtml(k.id)}" title="${escapeHtml(t("term.ctx_delete"))}">${ICONS.trash}</button>
+              </div>
+            </div>`
+            )
+            .join("")}
+         </div>`;
+
+  return `
+    ${banner}
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("vault.creds_title"))}</h2>
+        <button class="btn btn-sm btn-primary" data-vault-action="open-add-cred">${escapeHtml(t("vault.btn_add_cred"))}</button>
+      </div>
+      <p class="panel-desc">${escapeHtml(t("vault.no_peek_hint"))}</p>
+      ${credRows}
+    </div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("vault.keys_title"))}</h2>
+        <button class="btn btn-sm btn-primary" data-vault-action="open-add-key">${escapeHtml(t("vault.btn_add_key"))}</button>
+      </div>
+      ${keyRows}
+    </div>
+  `;
+}
+
 function renderSettings(): string {
   const activeCode = getActiveLocaleCode();
   const localeOptions = [
@@ -1430,15 +1616,22 @@ function renderSettings(): string {
     ),
   ].join("");
 
-  return `
-    <div class="page-header">
-      <h1 class="page-title">${escapeHtml(t("settings.title"))}</h1>
-      <button class="btn" data-action="quit-app">${escapeHtml(t("settings.btn_quit"))}</button>
-    </div>
+  const sec = state.settingsSection;
+  const navItems: { id: SettingsSection; icon: string; label: string }[] = [
+    { id: "general", icon: ICONS.sliders, label: t("settings.sec.general") },
+    { id: "appearance", icon: ICONS.palette, label: t("settings.sec.appearance") },
+    { id: "environment", icon: ICONS.server, label: t("settings.sec.environment") },
+    { id: "vault", icon: ICONS.key, label: t("settings.sec.vault") },
+    { id: "advanced", icon: ICONS.folder, label: t("settings.sec.advanced") },
+    { id: "about", icon: ICONS.info, label: t("settings.sec.about") },
+  ];
 
-    <div class="panel-card">
-      <div class="form-grid">
-        <div class="field">
+  let sectionHtml = "";
+  if (sec === "general") {
+    sectionHtml = `
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("settings.sec.general"))}</h2>
+        <div class="field" style="max-width:360px">
           <label for="set-lang">${escapeHtml(t("settings.language"))}</label>
           <div class="input-with-actions">
             <select id="set-lang">${localeOptions}</select>
@@ -1446,68 +1639,276 @@ function renderSettings(): string {
             <button class="icon-btn icon-btn-bordered" data-action="reload-locales" title="${escapeHtml(t("settings.btn_reload_locales"))}" aria-label="${escapeHtml(t("settings.btn_reload_locales"))}">${ICONS.reload}</button>
           </div>
         </div>
-        <div class="field">
-          <label for="set-theme">${escapeHtml(t("settings.theme"))}</label>
-          <select id="set-theme">
-            <option value="system" ${state.config.theme === "system" ? "selected" : ""}>${escapeHtml(t("settings.theme.system"))}</option>
-            <option value="dark" ${state.config.theme === "dark" ? "selected" : ""}>${escapeHtml(t("settings.theme.dark"))}</option>
-            <option value="light" ${state.config.theme === "light" ? "selected" : ""}>${escapeHtml(t("settings.theme.light"))}</option>
-          </select>
+        <label class="check-row">
+          <input type="checkbox" id="set-autostart" ${state.autostart ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.autostart"))}</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="set-close-tray" ${state.config.closeToTray ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.close_to_tray"))}</span>
+        </label>
+        ${
+          state.runtime && !state.runtime.traySupported
+            ? `<div class="banner banner-warn" style="padding:7px 11px;font-size:12px"><span>${escapeHtml(t("settings.tray_unavailable_hint"))}</span></div>`
+            : ""
+        }
+        <label class="check-row">
+          <input type="checkbox" id="set-auto-ping" ${state.config.autoPingOnOpen ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.auto_ping"))}</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="set-show-tips" ${state.config.showStartupTips ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.show_tips"))}</span>
+        </label>
+      </div>
+    `;
+  } else if (sec === "appearance") {
+    sectionHtml = `
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("settings.sec.appearance"))}</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="set-theme">${escapeHtml(t("settings.theme"))}</label>
+            <select id="set-theme">
+              <option value="system" ${state.config.theme === "system" ? "selected" : ""}>${escapeHtml(t("settings.theme.system"))}</option>
+              <option value="dark" ${state.config.theme === "dark" ? "selected" : ""}>${escapeHtml(t("settings.theme.dark"))}</option>
+              <option value="light" ${state.config.theme === "light" ? "selected" : ""}>${escapeHtml(t("settings.theme.light"))}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="set-term-font">${escapeHtml(t("settings.terminal_font_size"))}</label>
+            <input id="set-term-font" type="number" min="10" max="24" value="${state.config.terminalFontSize || 13}" />
+          </div>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="set-sidebar-collapsed" ${state.config.sidebarCollapsed ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.sidebar_collapsed_default"))}</span>
+        </label>
+      </div>
+    `;
+  } else if (sec === "environment") {
+    sectionHtml = `
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("settings.sec.environment"))}</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="set-port">${escapeHtml(t("settings.default_port"))}</label>
+            <input id="set-port" type="number" min="1" max="65535" value="${state.config.defaultPort}" />
+          </div>
+          <div class="field">
+            <label for="set-conn-mode">${escapeHtml(t("settings.connection_mode"))}</label>
+            <select id="set-conn-mode">
+              <option value="tailscaleDirect" ${state.config.connectionMode === "tailscaleDirect" ? "selected" : ""}>${escapeHtml(t("settings.mode.direct"))}</option>
+              <option value="selfHostedPublic" ${state.config.connectionMode === "selfHostedPublic" ? "selected" : ""}>${escapeHtml(t("settings.mode.self_hosted"))}</option>
+            </select>
+          </div>
         </div>
         <div class="field">
-          <label for="set-port">${escapeHtml(t("settings.default_port"))}</label>
-          <input id="set-port" type="number" min="1" max="65535" value="${state.config.defaultPort}" />
-        </div>
-        <div class="field">
-          <label for="set-conn-mode">${escapeHtml(t("settings.connection_mode"))}</label>
-          <select id="set-conn-mode">
-            <option value="tailscaleDirect" ${state.config.connectionMode === "tailscaleDirect" ? "selected" : ""}>${escapeHtml(t("settings.mode.direct"))}</option>
-            <option value="selfHostedPublic" ${state.config.connectionMode === "selfHostedPublic" ? "selected" : ""}>${escapeHtml(t("settings.mode.self_hosted"))}</option>
-          </select>
+          <label for="set-rd-path">${escapeHtml(t("settings.custom_rustdesk_path"))}</label>
+          <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
         </div>
       </div>
-
-      <div class="field">
-        <label for="set-rd-path">${escapeHtml(t("settings.custom_rustdesk_path"))}</label>
-        <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
+      ${renderOpenSshCard()}
+      ${renderUpdatesCard()}
+    `;
+  } else if (sec === "vault") {
+    sectionHtml = renderVaultSection();
+  } else if (sec === "advanced") {
+    const rt = state.runtime;
+    sectionHtml = `
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("settings.sec.advanced"))}</h2>
+        <div class="runtime-pill">
+          <span style="color:var(--text-muted)">${escapeHtml(t("settings.updates.runtime_mode"))}</span>
+          <span class="mono">${escapeHtml(rt?.mode === "portable" ? t("settings.updates.mode_portable") : t("settings.updates.mode_installed"))}</span>
+        </div>
+        <div class="runtime-pill">
+          <span style="color:var(--text-muted)">${escapeHtml(t("settings.adv.config_dir"))}</span>
+          <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(rt?.configDir ?? "")}</span>
+        </div>
+        <div class="runtime-pill">
+          <span style="color:var(--text-muted)">${escapeHtml(t("settings.adv.locales_dir"))}</span>
+          <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(rt?.localesDir ?? "")}</span>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-sm" data-action="open-locales">${escapeHtml(t("settings.btn_open_locales"))}</button>
+          <button class="btn btn-sm" data-action="reload-locales">${escapeHtml(t("settings.btn_reload_locales"))}</button>
+        </div>
       </div>
+    `;
+  } else {
+    sectionHtml = `
+      <div class="panel-card">
+        <div class="panel-head">
+          <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.4")} • MIT</span>
+        </div>
+        <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
+        <div class="toolbar">
+          <button class="btn btn-sm" data-open-url="https://github.com/yuzhoujun/RustDeskTailscale">GitHub</button>
+          <button class="btn btn-sm" data-open-url="https://gitcode.com/yuzhoujun111/RustDeskTailscale">AtomGit</button>
+          <button class="btn btn-sm" data-open-url="https://yuzhoujun.github.io/RustDeskTailscale/">Docs</button>
+        </div>
+      </div>
+    `;
+  }
 
-      <label class="check-row">
-        <input type="checkbox" id="set-autostart" ${state.autostart ? "checked" : ""} />
-        <span>${escapeHtml(t("settings.autostart"))}</span>
-      </label>
-
-      <label class="check-row">
-        <input type="checkbox" id="set-close-tray" ${state.config.closeToTray ? "checked" : ""} />
-        <span>${escapeHtml(t("settings.close_to_tray"))}</span>
-      </label>
-      ${
-        state.runtime && !state.runtime.traySupported
-          ? `<div class="banner banner-warn" style="padding:7px 11px;font-size:12px"><span>${escapeHtml(t("settings.tray_unavailable_hint"))}</span></div>`
-          : ""
-      }
-
-      <label class="check-row">
-        <input type="checkbox" id="set-auto-ping" ${state.config.autoPingOnOpen ? "checked" : ""} />
-        <span>${escapeHtml(t("settings.auto_ping"))}</span>
-      </label>
-
-      <label class="check-row">
-        <input type="checkbox" id="set-show-tips" ${state.config.showStartupTips ? "checked" : ""} />
-        <span>${escapeHtml(t("settings.show_tips"))}</span>
-      </label>
+  return `
+    <div class="page-header">
+      <h1 class="page-title">${escapeHtml(t("settings.title"))}</h1>
+      <button class="btn" data-action="quit-app">${escapeHtml(t("settings.btn_quit"))}</button>
     </div>
-
-    ${renderUpdatesCard()}
-
-    <div class="panel-card">
-      <div class="panel-head">
-        <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.3")} • MIT</span>
-      </div>
-      <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
+    <div class="settings-shell">
+      <nav class="settings-nav">
+        ${navItems
+          .map(
+            (n) =>
+              `<button class="settings-nav-btn ${sec === n.id ? "active" : ""}" data-settings-sec="${n.id}">${n.icon}<span>${escapeHtml(n.label)}</span></button>`
+          )
+          .join("")}
+      </nav>
+      <div class="settings-content">${sectionHtml}</div>
     </div>
   `;
+}
+
+function renderVaultModal(): string {
+  if (!state.vaultModal) return "";
+  const m = state.vaultModal;
+  const errHtml = state.vaultError
+    ? `<div class="badge badge-err" style="white-space:normal;padding:6px 10px">${escapeHtml(state.vaultError)}</div>`
+    : "";
+
+  if (m === "cred") {
+    const existing = state.vaultEditId
+      ? state.vault.credentials.find((c) => c.id === state.vaultEditId)
+      : undefined;
+    return `
+      <div class="modal-backdrop" id="vault-modal-backdrop">
+        <div class="modal-dialog" style="width:min(440px,calc(100vw - 32px))">
+          <div class="modal-head">
+            <h3 class="modal-title">${escapeHtml(existing ? t("vault.btn_reset_pwd") : t("vault.btn_add_cred"))}</h3>
+            <button class="icon-btn" data-vault-action="close-modal">×</button>
+          </div>
+          <form class="modal-body" id="vault-cred-form">
+            <div class="field">
+              <label>${escapeHtml(t("vault.nickname"))}</label>
+              <input id="vc-nick" type="text" required value="${escapeHtml(existing?.nickname ?? "")}" placeholder="Lab Account" />
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("term.username"))}</label>
+              <input id="vc-user" type="text" required value="${escapeHtml(existing?.username ?? "")}" placeholder="alice" />
+            </div>
+            <div class="field">
+              <label>${escapeHtml(existing ? t("vault.new_pwd_optional") : t("term.password"))}</label>
+              <div class="eye-input-wrap">
+                <input id="vc-pwd" type="password" ${existing ? "" : "required"} autocomplete="new-password" />
+                <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vc-pwd" title="${escapeHtml(t("vault.toggle_eye"))}">${ICONS.eye}</button>
+              </div>
+              <div class="card-sub" style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("vault.one_time_eye_hint"))}</div>
+            </div>
+            ${errHtml}
+            <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+              <button type="button" class="btn" data-vault-action="close-modal">${escapeHtml(t("term.btn_cancel"))}</button>
+              <button type="submit" class="btn btn-primary">${escapeHtml(t("term.btn_save"))}</button>
+            </div>
+          </form>
+        </div>
+      </div>`;
+  }
+
+  if (m === "key") {
+    const existing = state.vaultEditId
+      ? state.vault.deviceKeys.find((k) => k.id === state.vaultEditId)
+      : undefined;
+    return `
+      <div class="modal-backdrop" id="vault-modal-backdrop">
+        <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
+          <div class="modal-head">
+            <h3 class="modal-title">${escapeHtml(existing ? t("vault.btn_edit") : t("vault.btn_add_key"))}</h3>
+            <button class="icon-btn" data-vault-action="close-modal">×</button>
+          </div>
+          <form class="modal-body" id="vault-key-form">
+            <div class="field">
+              <label>${escapeHtml(t("vault.nickname"))}</label>
+              <input id="vk-nick" type="text" value="${escapeHtml(existing?.nickname ?? "")}" placeholder="Server Key" />
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>${escapeHtml(t("term.host"))}</label>
+                <input id="vk-host" type="text" required value="${escapeHtml(existing?.host ?? "")}" placeholder="100.64.0.10" />
+              </div>
+              <div class="field">
+                <label>${escapeHtml(t("term.username"))}</label>
+                <input id="vk-user" type="text" required value="${escapeHtml(existing?.username ?? "")}" placeholder="alice" />
+              </div>
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("term.key_path"))}</label>
+              <input id="vk-path" type="text" required value="${escapeHtml(existing?.keyPath ?? "")}" placeholder="~/.ssh/id_ed25519" />
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("term.passphrase"))}</label>
+              <div class="eye-input-wrap">
+                <input id="vk-pass" type="password" autocomplete="new-password" placeholder="${escapeHtml(existing?.hasPassphrase ? t("vault.pwd_saved_masked") : "")}" />
+                <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vk-pass" title="${escapeHtml(t("vault.toggle_eye"))}">${ICONS.eye}</button>
+              </div>
+            </div>
+            ${errHtml}
+            <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+              <button type="button" class="btn" data-vault-action="close-modal">${escapeHtml(t("term.btn_cancel"))}</button>
+              <button type="submit" class="btn btn-primary">${escapeHtml(t("term.btn_save"))}</button>
+            </div>
+          </form>
+        </div>
+      </div>`;
+  }
+
+  const isEnable = m === "enableMaster";
+  const isChange = m === "changeMaster";
+  const title = isEnable
+    ? t("vault.btn_enable_master")
+    : isChange
+    ? t("vault.btn_change_master")
+    : t("vault.btn_disable_master");
+  return `
+    <div class="modal-backdrop" id="vault-modal-backdrop">
+      <div class="modal-dialog" style="width:min(420px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <h3 class="modal-title">${escapeHtml(title)}</h3>
+          <button class="icon-btn" data-vault-action="close-modal">×</button>
+        </div>
+        <form class="modal-body" id="vault-master-form">
+          ${
+            !isEnable
+              ? `<div class="field">
+                   <label>${escapeHtml(t("vault.current_master"))}</label>
+                   <div class="eye-input-wrap">
+                     <input id="vm-cur" type="password" required autocomplete="current-password" />
+                     <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vm-cur">${ICONS.eye}</button>
+                   </div>
+                 </div>`
+              : ""
+          }
+          ${
+            isEnable || isChange
+              ? `<div class="field">
+                   <label>${escapeHtml(t("vault.new_master"))}</label>
+                   <div class="eye-input-wrap">
+                     <input id="vm-new" type="password" minlength="6" required autocomplete="new-password" />
+                     <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vm-new">${ICONS.eye}</button>
+                   </div>
+                 </div>`
+              : `<p class="panel-desc">${escapeHtml(t("vault.disable_master_desc"))}</p>`
+          }
+          ${errHtml}
+          <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+            <button type="button" class="btn" data-vault-action="close-modal">${escapeHtml(t("term.btn_cancel"))}</button>
+            <button type="submit" class="btn btn-primary">${escapeHtml(t("term.perm_apply"))}</button>
+          </div>
+        </form>
+      </div>
+    </div>`;
 }
 
 function renderOnboardingModal(): string {
@@ -1611,8 +2012,52 @@ function ensureLayoutShell() {
         const nextPorts = { ...(state.config.peerSshPorts ?? {}), [hostname]: port };
         void saveConfig({ ...state.config, peerSshUsers: nextUsers, peerSshPorts: nextPorts });
       },
+      getPeers: () => state.overview?.tailscale.peers ?? [],
+      getVault: () => state.vault,
+      setVault: (snap) => {
+        state.vault = snap;
+        refreshTerminalHome();
+      },
+      getTerminalFontSize: () => state.config.terminalFontSize || 13,
+      isPeerHeadless: (hostname) => !!state.config.headlessPeers?.[hostname],
+      togglePeerHeadless: (hostname) => {
+        const next = {
+          ...(state.config.headlessPeers ?? {}),
+          [hostname]: !state.config.headlessPeers?.[hostname],
+        };
+        void saveConfig({ ...state.config, headlessPeers: next }, true);
+        render();
+      },
+      onConnectDirect: (peer) => {
+        void connectPeer(peer);
+      },
+      onConnectRdp: (ip, port, credentialId) => {
+        void launchRdp(ip, port, credentialId);
+      },
+      getPeerPorts: (hostname) => ({
+        rustdesk: state.config.peerPorts[hostname] ?? state.config.defaultPort,
+        rdp: state.config.peerRdpPorts?.[hostname] ?? 3389,
+        ssh: state.config.peerSshPorts?.[hostname] ?? 22,
+      }),
+      getPeerProbe: (ip) => state.probeMap[ip],
     });
   }
+}
+
+async function launchRdp(ip: string, port: number, credentialId?: string | null) {
+  const res = await invoke<ActionResult>("connect_rdp_peer", {
+    ip,
+    port,
+    credentialId: credentialId ?? null,
+  });
+  showToast(
+    res.success
+      ? t("msg.rdp_launching", { target: `${ip}:${port}` })
+      : res.details
+      ? `${res.message} (${res.details})`
+      : res.message,
+    !res.success
+  );
 }
 
 function render(resetScroll = false) {
@@ -1703,7 +2148,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.3")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.4")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -1722,9 +2167,10 @@ function render(resetScroll = false) {
     mainEl.innerHTML = bodyHtml;
     mainEl.scrollTop = savedScroll;
   }
-  modalEl.innerHTML = renderOnboardingModal();
+  modalEl.innerHTML = renderOnboardingModal() + renderVaultModal();
 
   updateTerminalLocale();
+  refreshTerminalHome();
   bindEvents();
 }
 
@@ -1832,18 +2278,10 @@ function bindEvents() {
       const peer = state.overview?.tailscale.peers[idx];
       if (!peer) return;
       const port = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
-      const res = await invoke<ActionResult>("connect_rdp_peer", {
-        ip: peer.tailscaleIp,
-        port,
-      });
-      showToast(
-        res.success
-          ? t("msg.rdp_launching", { target: `${peer.tailscaleIp}:${port}` })
-          : res.details
-          ? `${res.message} (${res.details})`
-          : res.message,
-        !res.success
+      const savedRdp = state.vault.sessions.find(
+        (s) => s.protocol === "rdp" && (s.host === peer.tailscaleIp || s.hostname === peer.hostname) && s.credentialId
       );
+      await launchRdp(peer.tailscaleIp, port, savedRdp?.credentialId ?? null);
     });
   });
 
@@ -1987,6 +2425,245 @@ function bindEvents() {
     await saveConfig({ ...state.config, includePrerelease: setPrerelease.checked }, true);
   });
 
+  // Partitioned settings nav & extra bindings
+  document.querySelectorAll<HTMLElement>("[data-settings-sec]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sec = btn.dataset.settingsSec as SettingsSection;
+      if (!sec) return;
+      state.settingsSection = sec;
+      state.vaultError = "";
+      render();
+      if (sec === "environment" && !state.openssh) {
+        void invoke<OpenSshStatus>("get_openssh_status").then((st) => {
+          state.openssh = st;
+          if (state.tab === "settings" && state.settingsSection === "environment") render();
+        });
+      }
+      if (sec === "vault") {
+        void invoke<VaultSnapshot>("vault_get_snapshot").then((snap) => {
+          state.vault = snap;
+          if (state.tab === "settings" && state.settingsSection === "vault") render();
+        });
+      }
+    });
+  });
+
+  const setTermFont = document.getElementById("set-term-font") as HTMLInputElement | null;
+  setTermFont?.addEventListener("change", async () => {
+    const size = Math.max(10, Math.min(24, Number(setTermFont.value) || 13));
+    setTermFont.value = String(size);
+    applyTerminalFontSize(size);
+    await saveConfig({ ...state.config, terminalFontSize: size }, true);
+  });
+
+  const setSidebarDef = document.getElementById("set-sidebar-collapsed") as HTMLInputElement | null;
+  setSidebarDef?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, sidebarCollapsed: setSidebarDef.checked }, true);
+    render();
+  });
+
+  const setOpenSshTsFw = document.getElementById("set-openssh-tsfw") as HTMLInputElement | null;
+  setOpenSshTsFw?.addEventListener("change", () => {
+    state.opensshTailscaleOnlyFw = setOpenSshTsFw.checked;
+  });
+
+  // One-time eye toggle in Vault / Settings modals
+  document.querySelectorAll<HTMLElement>("[data-main-eye]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const inp = document.getElementById(btn.dataset.mainEye ?? "") as HTMLInputElement | null;
+      if (!inp) return;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      btn.innerHTML = show ? ICONS.eyeOff : ICONS.eye;
+    });
+  });
+
+  // Vault controls & forms
+  document.querySelectorAll<HTMLElement>("[data-vault-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.vaultAction;
+      state.vaultError = "";
+      if (act === "close-modal") {
+        state.vaultModal = null;
+        state.vaultEditId = null;
+        render();
+      } else if (act === "open-add-cred") {
+        state.vaultEditId = null;
+        state.vaultModal = "cred";
+        render();
+      } else if (act === "open-add-key") {
+        state.vaultEditId = null;
+        state.vaultModal = "key";
+        render();
+      } else if (act === "open-enable-master") {
+        state.vaultModal = "enableMaster";
+        render();
+      } else if (act === "open-change-master") {
+        state.vaultModal = "changeMaster";
+        render();
+      } else if (act === "open-disable-master") {
+        state.vaultModal = "disableMaster";
+        render();
+      } else if (act === "lock") {
+        try {
+          state.vault = await invoke<VaultSnapshot>("vault_lock");
+          showToast(t("vault.status_locked"));
+          render();
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      }
+    });
+  });
+
+  document.getElementById("vault-modal-backdrop")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "vault-modal-backdrop") {
+      state.vaultModal = null;
+      state.vaultEditId = null;
+      state.vaultError = "";
+      render();
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-vault-edit-cred]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.vaultEditId = btn.dataset.vaultEditCred ?? null;
+      state.vaultModal = "cred";
+      state.vaultError = "";
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-vault-del-cred]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.vaultDelCred;
+      if (!id || !window.confirm(t("term.home_delete_confirm"))) return;
+      try {
+        state.vault = await invoke<VaultSnapshot>("vault_delete_credential", { id });
+        render();
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-vault-edit-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.vaultEditId = btn.dataset.vaultEditKey ?? null;
+      state.vaultModal = "key";
+      state.vaultError = "";
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-vault-del-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.vaultDelKey;
+      if (!id || !window.confirm(t("term.home_delete_confirm"))) return;
+      try {
+        state.vault = await invoke<VaultSnapshot>("vault_delete_device_key", { id });
+        render();
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+  });
+
+  document.getElementById("vault-unlock-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pwd = (document.getElementById("vault-unlock-pwd") as HTMLInputElement | null)?.value ?? "";
+    try {
+      state.vault = await invoke<VaultSnapshot>("vault_unlock", { masterPassword: pwd });
+      state.vaultError = "";
+      showToast(t("vault.unlocked_toast"));
+      render();
+    } catch (err) {
+      state.vaultError = String(err);
+      render();
+    }
+  });
+
+  document.getElementById("vault-cred-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nickname = (document.getElementById("vc-nick") as HTMLInputElement | null)?.value.trim() ?? "";
+    const username = (document.getElementById("vc-user") as HTMLInputElement | null)?.value.trim() ?? "";
+    const password = (document.getElementById("vc-pwd") as HTMLInputElement | null)?.value ?? "";
+    try {
+      state.vault = await invoke<VaultSnapshot>("vault_save_credential", {
+        input: {
+          id: state.vaultEditId,
+          nickname,
+          username,
+          password: password || null,
+        },
+      });
+      state.vaultModal = null;
+      state.vaultEditId = null;
+      state.vaultError = "";
+      showToast(t("msg.saved"));
+      render();
+    } catch (err) {
+      state.vaultError = String(err);
+      render();
+    }
+  });
+
+  document.getElementById("vault-key-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nickname = (document.getElementById("vk-nick") as HTMLInputElement | null)?.value.trim() ?? "";
+    const host = (document.getElementById("vk-host") as HTMLInputElement | null)?.value.trim() ?? "";
+    const username = (document.getElementById("vk-user") as HTMLInputElement | null)?.value.trim() ?? "";
+    const keyPath = (document.getElementById("vk-path") as HTMLInputElement | null)?.value.trim() ?? "";
+    const passphrase = (document.getElementById("vk-pass") as HTMLInputElement | null)?.value ?? "";
+    try {
+      state.vault = await invoke<VaultSnapshot>("vault_save_device_key", {
+        input: {
+          id: state.vaultEditId,
+          nickname,
+          host,
+          username,
+          keyPath,
+          passphrase: passphrase || null,
+        },
+      });
+      state.vaultModal = null;
+      state.vaultEditId = null;
+      state.vaultError = "";
+      showToast(t("msg.saved"));
+      render();
+    } catch (err) {
+      state.vaultError = String(err);
+      render();
+    }
+  });
+
+  document.getElementById("vault-master-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cur = (document.getElementById("vm-cur") as HTMLInputElement | null)?.value ?? "";
+    const next = (document.getElementById("vm-new") as HTMLInputElement | null)?.value ?? "";
+    try {
+      if (state.vaultModal === "enableMaster") {
+        state.vault = await invoke<VaultSnapshot>("vault_enable_master", { newPassword: next });
+      } else if (state.vaultModal === "changeMaster") {
+        state.vault = await invoke<VaultSnapshot>("vault_change_master", {
+          currentPassword: cur,
+          newPassword: next,
+        });
+      } else {
+        state.vault = await invoke<VaultSnapshot>("vault_disable_master", {
+          currentPassword: cur,
+        });
+      }
+      state.vaultModal = null;
+      state.vaultError = "";
+      showToast(t("msg.saved"));
+      render();
+    } catch (err) {
+      state.vaultError = String(err);
+      render();
+    }
+  });
+
   // Wizard input bindings
   const wizDirect = document.getElementById("wiz-enable-direct") as HTMLInputElement | null;
   wizDirect?.addEventListener("change", () => (state.wizardEnableDirect = wizDirect.checked));
@@ -2094,6 +2771,32 @@ function bindEvents() {
       }
       if (action === "open-rd") {
         await invoke("open_rustdesk_app");
+        return;
+      }
+      if (action === "refresh-openssh") {
+        try {
+          state.openssh = await invoke<OpenSshStatus>("get_openssh_status");
+          render();
+        } catch (err) {
+          showToast(String(err), true);
+        }
+        return;
+      }
+      if (action === "install-openssh") {
+        state.opensshInstalling = true;
+        render();
+        try {
+          const res = await invoke<ActionResult>("install_openssh_server", {
+            tailscaleOnlyFw: state.opensshTailscaleOnlyFw,
+          });
+          await handleActionResult(res, false);
+          state.openssh = await invoke<OpenSshStatus>("get_openssh_status");
+        } catch (err) {
+          showToast(String(err), true);
+        } finally {
+          state.opensshInstalling = false;
+          render();
+        }
         return;
       }
       if (action === "open-locales") {
@@ -2311,6 +3014,23 @@ async function bootstrap() {
     void refreshAll({ pingPeers: state.config.autoPingOnOpen });
   });
 
+  void listen<SshDisplayStateEvent>("ssh-display-state", async (ev) => {
+    const { host, label, headless } = ev.payload;
+    const peer = state.overview?.tailscale.peers.find(
+      (p) => p.tailscaleIp === host || (label && p.hostname === label)
+    );
+    const key = peer?.hostname || label || host;
+    if (!key) return;
+    if (state.config.headlessPeers?.[key] !== headless) {
+      const next = { ...(state.config.headlessPeers ?? {}), [key]: headless };
+      await saveConfig({ ...state.config, headlessPeers: next });
+      if (headless) {
+        showToast(t("dashboard.headless_detected_toast", { device: key }));
+      }
+      render();
+    }
+  });
+
   window.addEventListener("focus", () => {
     if (!document.hidden && !state.busy && Date.now() - lastRefreshAt > 20_000) {
       bootPollAttempts = 0;
@@ -2324,12 +3044,22 @@ async function bootstrap() {
     invoke<RuntimeInfo>("get_runtime_info"),
     invoke<boolean>("get_autostart_enabled"),
   ]);
-  state.config = cfg;
+  state.config = {
+    ...cfg,
+    headlessPeers: cfg.headlessPeers ?? {},
+    terminalFontSize: cfg.terminalFontSize || 13,
+  };
   state.locales = locales;
   state.runtime = runtime;
   state.autostart = autostart;
   applyTheme(cfg.theme);
   await loadLocale(cfg.language);
+  void invoke<VaultSnapshot>("vault_get_snapshot")
+    .then((snap) => {
+      state.vault = snap;
+      refreshTerminalHome();
+    })
+    .catch(() => {});
   render(true);
   await invoke("reveal_main_window");
   showStartupTip();

@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
-    ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, PowerHealthStatus,
-    RustDeskDeployOptions, RustDeskStatus,
+    ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, OpenSshStatus,
+    PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use crate::updater;
@@ -693,27 +693,38 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
+pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
     let target = format!("{}:{}", ip.trim(), port);
     for bin in ["xfreerdp3", "xfreerdp", "wlfreerdp"] {
         if let Some(path) = find_in_path(bin) {
-            return match Command::new(path)
-                .args([
-                    &format!("/v:{}", target),
-                    "/dynamic-resolution",
-                    "+clipboard",
-                    "/cert:ignore",
-                ])
-                .spawn()
-            {
+            let mut cmd = Command::new(path);
+            cmd.args([
+                &format!("/v:{}", target),
+                "/dynamic-resolution",
+                "+clipboard",
+                "/cert:ignore",
+            ]);
+            if let Some((user, pass)) = cred {
+                if !user.trim().is_empty() {
+                    cmd.arg(format!("/u:{}", user.trim()));
+                }
+                if !pass.is_empty() {
+                    cmd.arg(format!("/p:{}", pass));
+                }
+            }
+            return match cmd.spawn() {
                 Ok(_) => ActionResult::ok(format!("Launched {} to {}", bin, target), None),
                 Err(e) => ActionResult::err(format!("Failed to launch {}.", bin), Some(e.to_string())),
             };
         }
     }
     if let Some(path) = find_in_path("remmina") {
+        let url = match cred {
+            Some((user, _)) if !user.trim().is_empty() => format!("rdp://{}@{}", user.trim(), target),
+            _ => format!("rdp://{}", target),
+        };
         return match Command::new(path)
-            .args(["-c", &format!("rdp://{}", target)])
+            .args(["-c", &url])
             .spawn()
         {
             Ok(_) => ActionResult::ok(format!("Launched remmina to {}", target), None),
@@ -724,6 +735,53 @@ pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
         "No RDP client found.",
         Some("Install freerdp2-x11 or remmina (e.g. sudo apt install remmina).".to_string()),
     )
+}
+
+pub fn get_openssh_status() -> OpenSshStatus {
+    let installed = find_in_path("sshd").is_some() || Path::new("/usr/sbin/sshd").exists();
+    let running = Command::new("systemctl")
+        .args(["is-active", "--quiet", "ssh"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+        || Command::new("systemctl")
+            .args(["is-active", "--quiet", "sshd"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    let details = if running {
+        "OpenSSH Server (ssh) is running.".to_string()
+    } else if installed {
+        "OpenSSH Server is installed but stopped.".to_string()
+    } else {
+        "OpenSSH Server is not installed.".to_string()
+    };
+    OpenSshStatus {
+        supported: true,
+        installed,
+        running,
+        port: 22,
+        details,
+    }
+}
+
+pub fn install_openssh_server(tailscale_only_fw: bool) -> ActionResult {
+    let mut parts = vec![
+        "apt-get update && apt-get install -y openssh-server".to_string(),
+        "systemctl enable --now ssh || systemctl enable --now sshd".to_string(),
+    ];
+    if tailscale_only_fw {
+        parts.push(
+            "if command -v ufw >/dev/null 2>&1; then ufw allow in on tailscale0 to any port 22 >/dev/null; fi"
+                .to_string(),
+        );
+    }
+    let res = run_elevated_shell(&parts.join("\n"));
+    if res.success {
+        ActionResult::ok("OpenSSH Server enabled.", None)
+    } else {
+        res
+    }
 }
 
 pub fn open_rustdesk_app() -> ActionResult {

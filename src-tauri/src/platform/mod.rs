@@ -1,6 +1,6 @@
 use crate::models::{
-    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
-    RustDeskStatus,
+    ActionResult, AppConfig, FirewallStatus, OpenSshStatus, PowerHealthStatus,
+    RustDeskDeployOptions, RustDeskStatus,
 };
 use tauri::AppHandle;
 
@@ -76,8 +76,16 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     imp::connect_rustdesk_target(target)
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
-    imp::connect_rdp_target(ip, port)
+pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
+    imp::connect_rdp_target(ip, port, cred)
+}
+
+pub fn get_openssh_status() -> OpenSshStatus {
+    imp::get_openssh_status()
+}
+
+pub fn install_openssh_server(tailscale_only_fw: bool) -> ActionResult {
+    imp::install_openssh_server(tailscale_only_fw)
 }
 
 pub fn open_rustdesk_app() -> ActionResult {

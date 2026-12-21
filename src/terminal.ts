@@ -5,6 +5,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import type {
+  PeerInfo,
+  PeerProbeResult,
+  SavedSession,
   SftpEntry,
   SftpEntryDetails,
   SftpListResult,
@@ -14,6 +17,8 @@ import type {
   SshConnectResponse,
   SshMetricsEvent,
   SshOutputEvent,
+  SshTunnelInfo,
+  VaultSnapshot,
 } from "./types";
 
 interface WorkbenchCallbacks {
@@ -21,7 +26,19 @@ interface WorkbenchCallbacks {
   onSessionCountChange: (count: number) => void;
   getSavedSshPrefs: (hostname: string) => { user?: string; port?: number };
   saveSshPrefs: (hostname: string, user: string, port: number) => void;
+  getPeers: () => PeerInfo[];
+  getVault: () => VaultSnapshot;
+  setVault: (snap: VaultSnapshot) => void;
+  getTerminalFontSize: () => number;
+  isPeerHeadless: (hostname: string) => boolean;
+  togglePeerHeadless: (hostname: string) => void;
+  onConnectDirect: (peer: PeerInfo) => void;
+  onConnectRdp: (ip: string, port: number, credentialId?: string | null) => void;
+  getPeerPorts: (hostname: string) => { rustdesk: number; rdp: number; ssh: number };
+  getPeerProbe: (ip: string) => PeerProbeResult | undefined;
 }
+
+const HOME_TAB_ID = "__home__";
 
 interface TermSession {
   id: string;
@@ -48,11 +65,15 @@ let mountEl: HTMLElement | null = null;
 let callbacks: WorkbenchCallbacks | null = null;
 let initialized = false;
 let sftpVisible = true;
-let activeId: string | null = null;
+let activeId: string | null = HOME_TAB_ID;
 let showConnectModal = false;
 let connecting = false;
 let connectError = "";
 let resizeObserver: ResizeObserver | null = null;
+let homeSearch = "";
+let groupTsOpen = true;
+let groupCustomOpen = true;
+const expandedHosts = new Set<string>();
 let pendingPrefill: {
   hostname: string;
   host: string;
@@ -60,6 +81,9 @@ let pendingPrefill: {
   username: string;
   keyPath: string;
   detectedKeys: string[];
+  credentialId: string;
+  deviceKeyId: string;
+  isCustomHost: boolean;
 } = {
   hostname: "",
   host: "",
@@ -67,6 +91,9 @@ let pendingPrefill: {
   username: "",
   keyPath: "",
   detectedKeys: [],
+  credentialId: "",
+  deviceKeyId: "",
+  isCustomHost: false,
 };
 
 const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
@@ -91,6 +118,12 @@ const SFTP_ICONS = {
   sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
   paste: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>`,
   clear: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M8 6V4h8v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+  chevronRight: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+  chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+  plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+  tunnel: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+  monitor: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
+  search: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
 };
 
 const sessions = new Map<string, TermSession>();
@@ -608,7 +641,13 @@ function askUploadConflict(
 function renderTabs() {
   const tabsEl = mountEl?.querySelector<HTMLElement>("#term-tabs");
   if (!tabsEl) return;
-  tabsEl.innerHTML = Array.from(sessions.values())
+  const homeTabHtml = `
+    <button class="term-home-tab ${activeId === HOME_TAB_ID ? "active" : ""}" id="term-tab-home" title="${esc(t("term.home_tab"))}">
+      ${SFTP_ICONS.home}
+      <span>${esc(t("term.home_tab"))}</span>
+    </button>
+  `;
+  const sessionTabsHtml = Array.from(sessions.values())
     .map(
       (s) => `
       <div class="term-tab ${s.id === activeId ? "active" : ""}" data-term-tab="${esc(s.id)}" title="${esc(`${s.username}@${s.host}:${s.port}`)}">
@@ -618,6 +657,11 @@ function renderTabs() {
       </div>`
     )
     .join("");
+  tabsEl.innerHTML = homeTabHtml + sessionTabsHtml;
+
+  tabsEl.querySelector("#term-tab-home")?.addEventListener("click", () => {
+    switchToSession(HOME_TAB_ID);
+  });
 
   tabsEl.querySelectorAll<HTMLElement>("[data-term-tab]").forEach((el) => {
     el.addEventListener("click", (e) => {
@@ -639,19 +683,25 @@ function renderTabs() {
 function renderToolbar() {
   const btnNew = mountEl?.querySelector<HTMLElement>("#term-btn-new");
   const btnSftp = mountEl?.querySelector<HTMLElement>("#term-btn-sftp");
+  const btnTun = mountEl?.querySelector<HTMLButtonElement>("#term-btn-tunnels");
+  const activeSession = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
   if (btnNew) btnNew.textContent = t("term.new_session");
   if (btnSftp) {
     btnSftp.textContent = t("term.toggle_sftp");
-    btnSftp.classList.toggle("active", sftpVisible);
+    btnSftp.classList.toggle("active", sftpVisible && !!activeSession);
+    (btnSftp as HTMLButtonElement).disabled = !activeSession;
+  }
+  if (btnTun) {
+    btnTun.innerHTML = `${SFTP_ICONS.tunnel}<span>${esc(t("term.tunnels_btn"))}</span>`;
+    btnTun.disabled = !activeSession || activeSession.closed;
   }
 }
 
 function renderSftp() {
   const sftpWrap = mountEl?.querySelector<HTMLElement>("#term-sftp-pane");
   if (!sftpWrap) return;
-  sftpWrap.classList.toggle("hidden", !sftpVisible || !activeId);
-
-  const s = activeId ? sessions.get(activeId) : null;
+  const s = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
+  sftpWrap.classList.toggle("hidden", !sftpVisible || !s);
   if (!s || !sftpVisible) return;
 
   if (!s.sftpReady) {
@@ -842,7 +892,7 @@ function renderSftp() {
 function renderMonitor() {
   const bar = mountEl?.querySelector<HTMLElement>("#term-monitor-bar");
   if (!bar) return;
-  const s = activeId ? sessions.get(activeId) : null;
+  const s = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
   if (!s) {
     bar.classList.add("hidden");
     return;
@@ -882,21 +932,549 @@ function renderMonitor() {
 
 function renderEmptyState() {
   const empty = mountEl?.querySelector<HTMLElement>("#term-empty");
-  if (!empty) return;
-  const hasAny = sessions.size > 0;
-  empty.classList.toggle("hidden", hasAny);
-  if (!hasAny) {
-    empty.innerHTML = `
-      <div class="term-empty-card">
-        <h3>${esc(t("term.empty_title"))}</h3>
-        <p>${esc(t("term.empty_desc"))}</p>
-        <button class="btn btn-primary" id="term-empty-new">${esc(t("term.new_session"))}</button>
+  if (empty) empty.classList.add("hidden");
+  renderHomePane();
+}
+
+function renderHomePane() {
+  const pane = mountEl?.querySelector<HTMLElement>("#term-home-pane");
+  if (!pane) return;
+  const isHome = activeId === HOME_TAB_ID || !activeId;
+  pane.classList.toggle("hidden", !isHome);
+  if (!isHome) return;
+
+  const q = homeSearch.trim().toLowerCase();
+  const peers = callbacks?.getPeers() ?? [];
+  const vault = callbacks?.getVault();
+  const sessionsList = vault?.sessions ?? [];
+  const locked = Boolean(vault?.status.masterProtected && !vault?.status.unlocked);
+
+  const matchQuery = (...parts: (string | undefined | null)[]) => {
+    if (!q) return true;
+    return parts.some((p) => (p ?? "").toLowerCase().includes(q));
+  };
+
+  const filteredPeers = peers.filter((p) => {
+    const peerSessions = sessionsList.filter(
+      (s) => !s.isCustomHost && (s.host === p.tailscaleIp || s.hostname === p.hostname)
+    );
+    return (
+      matchQuery(p.hostname, p.tailscaleIp, p.os, p.dnsName) ||
+      peerSessions.some((s) => matchQuery(s.username, s.label, s.protocol))
+    );
+  });
+
+  const tsCardsHtml =
+    filteredPeers.length === 0
+      ? `<div class="sftp-empty" style="text-align:left;padding:6px 2px">${esc(t("dashboard.empty"))}</div>`
+      : filteredPeers
+          .map((p) => {
+            const key = `ts:${p.tailscaleIp}`;
+            const expanded = expandedHosts.has(key);
+            const ports = callbacks?.getPeerPorts(p.hostname) ?? { rustdesk: 21118, rdp: 3389, ssh: 22 };
+            const probe = callbacks?.getPeerProbe(p.tailscaleIp);
+            const headless = callbacks?.isPeerHeadless(p.hostname) ?? false;
+            const peerSaved = sessionsList.filter(
+              (s) => !s.isCustomHost && (s.host === p.tailscaleIp || s.hostname === p.hostname)
+            );
+            const savedRows = peerSaved
+              .map(
+                (s) => `
+                  <div class="home-entry-row">
+                    <div class="home-entry-left">
+                      <span class="home-proto-tag ${s.protocol === "rdp" ? "rdp" : "ssh"}">${esc(s.protocol)}</span>
+                      <span>${esc(s.label || `${s.username}@${s.host}`)}</span>
+                      <span class="mono" style="font-size:11px;color:var(--text-muted)">${esc(s.username ? `${s.username}@` : "")}${s.port}</span>
+                    </div>
+                    <div class="toolbar" style="gap:5px">
+                      <button class="btn btn-sm btn-primary" data-home-launch-sess="${esc(s.id)}">${esc(t("term.btn_connect"))}</button>
+                      <button class="btn btn-sm" data-home-del-sess="${esc(s.id)}" title="${esc(t("term.ctx_delete"))}">${SFTP_ICONS.trash}</button>
+                    </div>
+                  </div>`
+              )
+              .join("");
+            const rdpStatus = probe?.rdpOpen
+              ? `<span class="badge badge-ok" style="font-size:10.5px">RDP</span>`
+              : "";
+            const sshStatus = probe?.sshOpen
+              ? `<span class="badge badge-ok" style="font-size:10.5px">SSH</span>`
+              : "";
+            return `
+              <div class="home-device-card">
+                <div class="home-device-head" data-home-toggle="${esc(key)}">
+                  <div class="home-device-title">
+                    ${expanded ? SFTP_ICONS.chevronDown : SFTP_ICONS.chevronRight}
+                    <span class="term-tab-dot ${p.online ? "open" : "closed"}"></span>
+                    <span>${esc(p.hostname)}</span>
+                    ${headless ? `<span class="headless-chip">${esc(t("dashboard.headless_badge"))}</span>` : ""}
+                    <span class="home-device-ip mono">${esc(p.tailscaleIp)}</span>
+                  </div>
+                  <div class="toolbar" style="gap:6px">
+                    ${rdpStatus}${sshStatus}
+                    <span class="badge badge-muted" style="font-size:10.5px">${esc(p.os)}</span>
+                  </div>
+                </div>
+                ${
+                  expanded
+                    ? `<div class="home-entry-list">
+                        <div class="home-entry-row">
+                          <div class="home-entry-left">
+                            <span class="home-proto-tag direct">Direct</span>
+                            <span>RustDesk</span>
+                            <span class="mono" style="font-size:11px;color:var(--text-muted)">:${ports.rustdesk}</span>
+                            ${headless ? `<span class="headless-chip">${esc(t("dashboard.headless_badge"))}</span>` : ""}
+                          </div>
+                          <div class="toolbar" style="gap:6px">
+                            <button class="btn btn-sm ${headless ? "btn-warn-outline" : ""}" data-home-headless="${esc(p.hostname)}" title="${esc(t("term.headless_toggle_tip"))}">${esc(headless ? t("term.headless_on") : t("term.headless_off"))}</button>
+                            <button class="btn btn-sm ${headless ? "btn-warn-outline" : "btn-primary"}" data-home-direct="${esc(p.tailscaleIp)}" ${p.online ? "" : "disabled"}>${esc(t("dashboard.btn.connect"))}</button>
+                          </div>
+                        </div>
+                        <div class="home-entry-row">
+                          <div class="home-entry-left">
+                            <span class="home-proto-tag rdp">RDP</span>
+                            <span>${esc(t("dashboard.btn.rdp"))}</span>
+                            <span class="mono" style="font-size:11px;color:var(--text-muted)">:${ports.rdp}</span>
+                          </div>
+                          <button class="btn btn-sm ${headless && probe?.rdpOpen ? "btn-primary" : ""}" data-home-rdp="${esc(p.tailscaleIp)}" data-home-rdp-port="${ports.rdp}" ${p.online ? "" : "disabled"}>${esc(t("dashboard.btn.rdp"))}</button>
+                        </div>
+                        <div class="home-entry-row">
+                          <div class="home-entry-left">
+                            <span class="home-proto-tag ssh">SSH</span>
+                            <span>${esc(t("term.quick_ssh"))}</span>
+                            <span class="mono" style="font-size:11px;color:var(--text-muted)">:${ports.ssh}</span>
+                          </div>
+                          <button class="btn btn-sm" data-home-ssh-host="${esc(p.tailscaleIp)}" data-home-ssh-name="${esc(p.hostname)}" data-home-ssh-port="${ports.ssh}" ${p.online ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
+                        </div>
+                        ${savedRows}
+                      </div>`
+                    : ""
+                }
+              </div>`;
+          })
+          .join("");
+
+  // Group custom hosts
+  const customMap = new Map<string, SavedSession[]>();
+  for (const s of sessionsList) {
+    if (!s.isCustomHost) continue;
+    if (!matchQuery(s.host, s.hostname, s.label, s.username, s.protocol)) continue;
+    const arr = customMap.get(s.host) ?? [];
+    arr.push(s);
+    customMap.set(s.host, arr);
+  }
+  const customHtml =
+    customMap.size === 0
+      ? `<div class="sftp-empty" style="text-align:left;padding:6px 2px">${esc(t("term.home_custom_empty"))}</div>`
+      : Array.from(customMap.entries())
+          .map(([host, items]) => {
+            const key = `custom:${host}`;
+            const expanded = expandedHosts.has(key) || customMap.size <= 3;
+            const title = items[0]?.hostname || host;
+            const rows = items
+              .map(
+                (s) => `
+                  <div class="home-entry-row">
+                    <div class="home-entry-left">
+                      <span class="home-proto-tag ${s.protocol === "rdp" ? "rdp" : "ssh"}">${esc(s.protocol)}</span>
+                      <span>${esc(s.label || `${s.username}@${s.host}`)}</span>
+                      <span class="mono" style="font-size:11px;color:var(--text-muted)">${esc(s.username ? `${s.username}@` : "")}:${s.port}</span>
+                    </div>
+                    <div class="toolbar" style="gap:5px">
+                      <button class="btn btn-sm btn-primary" data-home-launch-sess="${esc(s.id)}">${esc(t("term.btn_connect"))}</button>
+                      <button class="btn btn-sm" data-home-del-sess="${esc(s.id)}" title="${esc(t("term.ctx_delete"))}">${SFTP_ICONS.trash}</button>
+                    </div>
+                  </div>`
+              )
+              .join("");
+            return `
+              <div class="home-device-card">
+                <div class="home-device-head" data-home-toggle="${esc(key)}">
+                  <div class="home-device-title">
+                    ${expanded ? SFTP_ICONS.chevronDown : SFTP_ICONS.chevronRight}
+                    ${SFTP_ICONS.monitor}
+                    <span>${esc(title)}</span>
+                    <span class="home-device-ip mono">${esc(host)}</span>
+                  </div>
+                  <span class="badge badge-muted" style="font-size:10.5px">${items.length}</span>
+                </div>
+                ${expanded ? `<div class="home-entry-list">${rows}</div>` : ""}
+              </div>`;
+          })
+          .join("");
+
+  pane.innerHTML = `
+    <div class="home-header">
+      <div class="home-search">
+        <input id="home-search-input" type="text" value="${esc(homeSearch)}" placeholder="${esc(t("term.home_search"))}" />
       </div>
-    `;
-    empty.querySelector("#term-empty-new")?.addEventListener("click", () => {
-      void openTerminalConnectModal();
+      <div class="toolbar">
+        <button class="btn btn-sm" id="home-add-custom">${SFTP_ICONS.plus}<span>${esc(t("term.home_add_host"))}</span></button>
+        <button class="btn btn-sm btn-primary" id="home-new-ssh">${SFTP_ICONS.terminal}<span>${esc(t("term.new_session"))}</span></button>
+      </div>
+    </div>
+    ${
+      locked
+        ? `<div class="vault-banner warn"><span>${esc(t("vault.locked_home_hint"))}</span></div>`
+        : ""
+    }
+    <div class="home-group">
+      <button class="home-group-toggle" id="home-grp-ts">
+        ${groupTsOpen ? SFTP_ICONS.chevronDown : SFTP_ICONS.chevronRight}
+        <span>${esc(t("term.home_group_tailscale"))} (${filteredPeers.length})</span>
+      </button>
+      ${groupTsOpen ? `<div class="home-device-grid">${tsCardsHtml}</div>` : ""}
+    </div>
+    <div class="home-group">
+      <button class="home-group-toggle" id="home-grp-custom">
+        ${groupCustomOpen ? SFTP_ICONS.chevronDown : SFTP_ICONS.chevronRight}
+        <span>${esc(t("term.home_group_custom"))} (${customMap.size})</span>
+      </button>
+      ${groupCustomOpen ? `<div class="home-device-grid">${customHtml}</div>` : ""}
+    </div>
+  `;
+
+  const searchInput = pane.querySelector<HTMLInputElement>("#home-search-input");
+  searchInput?.addEventListener("input", () => {
+    const pos = searchInput.selectionStart ?? searchInput.value.length;
+    homeSearch = searchInput.value;
+    renderHomePane();
+    const next = pane.querySelector<HTMLInputElement>("#home-search-input");
+    if (next) {
+      next.focus();
+      next.setSelectionRange(pos, pos);
+    }
+  });
+  pane.querySelector("#home-grp-ts")?.addEventListener("click", () => {
+    groupTsOpen = !groupTsOpen;
+    renderHomePane();
+  });
+  pane.querySelector("#home-grp-custom")?.addEventListener("click", () => {
+    groupCustomOpen = !groupCustomOpen;
+    renderHomePane();
+  });
+  pane.querySelector("#home-new-ssh")?.addEventListener("click", () => {
+    void openTerminalConnectModal();
+  });
+  pane.querySelector("#home-add-custom")?.addEventListener("click", () => {
+    openAddCustomHostModal();
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-toggle]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const k = el.dataset.homeToggle;
+      if (!k) return;
+      if (expandedHosts.has(k)) expandedHosts.delete(k);
+      else expandedHosts.add(k);
+      renderHomePane();
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-headless]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const hn = btn.dataset.homeHeadless;
+      if (hn) {
+        callbacks?.togglePeerHeadless(hn);
+        renderHomePane();
+      }
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-direct]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ip = btn.dataset.homeDirect;
+      const peer = peers.find((p) => p.tailscaleIp === ip);
+      if (peer) callbacks?.onConnectDirect(peer);
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-rdp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ip = btn.dataset.homeRdp;
+      const port = Number(btn.dataset.homeRdpPort || "3389");
+      if (ip) callbacks?.onConnectRdp(ip, port, null);
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-ssh-host]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ip = btn.dataset.homeSshHost ?? "";
+      const hostname = btn.dataset.homeSshName ?? "";
+      const port = Number(btn.dataset.homeSshPort || "22");
+      void openTerminalConnectModal({ hostname, ip, port });
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-launch-sess]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.homeLaunchSess;
+      const sess = sessionsList.find((x) => x.id === id);
+      if (!sess) return;
+      if (sess.protocol === "rdp") {
+        callbacks?.onConnectRdp(sess.host, sess.port, sess.credentialId ?? null);
+      } else {
+        void launchSavedSshSession(sess);
+      }
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-del-sess]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.homeDelSess;
+      if (!id) return;
+      if (!window.confirm(t("term.home_delete_confirm"))) return;
+      try {
+        const snap = await invoke<VaultSnapshot>("vault_delete_session", { id });
+        callbacks?.setVault(snap);
+        renderHomePane();
+      } catch (err) {
+        callbacks?.showToast(String(err), true);
+      }
+    });
+  });
+}
+
+async function launchSavedSshSession(sess: SavedSession) {
+  if (!sess.credentialId && !sess.deviceKeyId) {
+    void openTerminalConnectModal({
+      hostname: sess.hostname || sess.label || sess.host,
+      ip: sess.host,
+      port: sess.port,
+      username: sess.username,
+    });
+    return;
+  }
+  try {
+    const req: SshConnectRequest = {
+      host: sess.host,
+      port: sess.port,
+      username: sess.username,
+      authType: sess.deviceKeyId ? "key" : "password",
+      credentialId: sess.credentialId ?? null,
+      deviceKeyId: sess.deviceKeyId ?? null,
+      cols: 100,
+      rows: 30,
+      label: sess.hostname || sess.label || sess.host,
+    };
+    callbacks?.showToast(t("term.connecting"));
+    const res = await invoke<SshConnectResponse>("ssh_connect", { req });
+    createSessionPane(res, sess.hostname || sess.label || sess.host);
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+    void openTerminalConnectModal({
+      hostname: sess.hostname || sess.label || sess.host,
+      ip: sess.host,
+      port: sess.port,
+      username: sess.username,
+      credentialId: sess.credentialId ?? "",
+      deviceKeyId: sess.deviceKeyId ?? "",
     });
   }
+}
+
+function openAddCustomHostModal() {
+  const vault = callbacks?.getVault();
+  const creds = vault?.credentials ?? [];
+  const dkeys = vault?.deviceKeys ?? [];
+  const credOpts = [
+    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    ...creds.map(
+      (c) => `<option value="${esc(c.id)}">${esc(c.nickname)} (${esc(c.username)})</option>`
+    ),
+  ].join("");
+  const keyOpts = [
+    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    ...dkeys.map(
+      (k) => `<option value="${esc(k.id)}">${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
+    ),
+  ].join("");
+
+  const host = showSubModal(`
+    <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
+      <div class="modal-head">
+        <h3 class="modal-title">${esc(t("term.home_add_host"))}</h3>
+        <button class="icon-btn" data-sub-close>×</button>
+      </div>
+      <form class="modal-body" id="custom-host-form">
+        <div class="form-grid">
+          <div class="field">
+            <label>${esc(t("term.protocol"))}</label>
+            <select id="ch-proto">
+              <option value="ssh">SSH</option>
+              <option value="rdp">RDP</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>${esc(t("term.port"))}</label>
+            <input id="ch-port" type="number" min="1" max="65535" value="22" required />
+          </div>
+        </div>
+        <div class="field">
+          <label>${esc(t("term.host"))}</label>
+          <input id="ch-host" type="text" required placeholder="10.10.1.1" />
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>${esc(t("term.label_optional"))}</label>
+            <input id="ch-label" type="text" placeholder="Lab Server" />
+          </div>
+          <div class="field">
+            <label>${esc(t("term.username"))}</label>
+            <input id="ch-user" type="text" placeholder="root" />
+          </div>
+        </div>
+        <div class="field">
+          <label>${esc(t("vault.saved_cred"))}</label>
+          <select id="ch-cred">${credOpts}</select>
+        </div>
+        <div class="field" id="ch-key-wrap">
+          <label>${esc(t("vault.saved_key"))}</label>
+          <select id="ch-key">${keyOpts}</select>
+        </div>
+        <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+          <button type="button" class="btn" data-sub-close>${esc(t("term.btn_cancel"))}</button>
+          <button type="submit" class="btn btn-primary">${esc(t("term.btn_save"))}</button>
+        </div>
+      </form>
+    </div>
+  `);
+  if (!host) return;
+  const protoSel = host.querySelector<HTMLSelectElement>("#ch-proto");
+  const portInput = host.querySelector<HTMLInputElement>("#ch-port");
+  protoSel?.addEventListener("change", () => {
+    const isRdp = protoSel.value === "rdp";
+    if (portInput) portInput.value = isRdp ? "3389" : "22";
+    host.querySelector("#ch-key-wrap")?.classList.toggle("hidden", isRdp);
+  });
+  host.querySelector<HTMLFormElement>("#custom-host-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const protocol = protoSel?.value ?? "ssh";
+    const ip = (host.querySelector<HTMLInputElement>("#ch-host")?.value ?? "").trim();
+    const port = Number(portInput?.value || (protocol === "rdp" ? "3389" : "22"));
+    const label = (host.querySelector<HTMLInputElement>("#ch-label")?.value ?? "").trim();
+    const username = (host.querySelector<HTMLInputElement>("#ch-user")?.value ?? "").trim();
+    const credentialId = host.querySelector<HTMLSelectElement>("#ch-cred")?.value || null;
+    const deviceKeyId = protocol === "ssh" ? host.querySelector<HTMLSelectElement>("#ch-key")?.value || null : null;
+    try {
+      const snap = await invoke<VaultSnapshot>("vault_save_session", {
+        session: {
+          id: "",
+          host: ip,
+          hostname: label || ip,
+          protocol,
+          port,
+          username,
+          label: label || `${username ? username + "@" : ""}${ip}`,
+          authType: deviceKeyId ? "key" : credentialId ? "password" : "auto",
+          credentialId,
+          deviceKeyId,
+          isCustomHost: true,
+          updatedAt: 0,
+        },
+      });
+      callbacks?.setVault(snap);
+      expandedHosts.add(`custom:${ip}`);
+      closeSubModal();
+      renderHomePane();
+      callbacks?.showToast(t("msg.saved"));
+    } catch (err) {
+      callbacks?.showToast(String(err), true);
+    }
+  });
+}
+
+async function openTunnelsModal() {
+  const s = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
+  if (!s || s.closed) return;
+  let tunnels: SshTunnelInfo[] = [];
+  try {
+    tunnels = await invoke<SshTunnelInfo[]>("ssh_list_tunnels", { sessionId: s.id });
+  } catch {
+    tunnels = [];
+  }
+  const rowsHtml =
+    tunnels.length === 0
+      ? `<div class="sftp-empty" style="padding:10px">${esc(t("term.tunnels_empty"))}</div>`
+      : tunnels
+          .map(
+            (tun) => `
+          <div class="tunnel-row">
+            <div>
+              <strong>${esc(tun.label)}</strong>
+              <div class="mono" style="font-size:11.5px;color:var(--text-muted)">127.0.0.1:${tun.localPort} → ${esc(tun.remoteHost)}:${tun.remotePort}</div>
+            </div>
+            <button class="btn btn-sm" data-tun-rm="${esc(tun.tunnelId)}">${esc(t("term.tunnels_stop"))}</button>
+          </div>`
+          )
+          .join("");
+
+  const host = showSubModal(`
+    <div class="modal-dialog" style="width:min(490px,calc(100vw - 32px))">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title">${esc(t("term.tunnels_title"))}</h3>
+          <p class="modal-sub mono">${esc(s.label)}</p>
+        </div>
+        <button class="icon-btn" data-sub-close>×</button>
+      </div>
+      <div class="modal-body">
+        <div class="vault-list">${rowsHtml}</div>
+        <form id="tunnel-add-form" class="guide-box" style="display:flex;flex-direction:column;gap:8px">
+          <strong>${esc(t("term.tunnels_add"))}</strong>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr">
+            <div class="field">
+              <label>${esc(t("term.label_optional"))}</label>
+              <input id="tun-label" type="text" placeholder="TensorBoard / WebUI" />
+            </div>
+            <div class="field">
+              <label>${esc(t("term.tunnels_local_port"))}</label>
+              <input id="tun-local" type="number" min="1" max="65535" value="6006" required />
+            </div>
+            <div class="field">
+              <label>${esc(t("term.tunnels_remote_host"))}</label>
+              <input id="tun-rhost" type="text" value="127.0.0.1" required />
+            </div>
+            <div class="field">
+              <label>${esc(t("term.tunnels_remote_port"))}</label>
+              <input id="tun-rport" type="number" min="1" max="65535" value="6006" required />
+            </div>
+          </div>
+          <div class="toolbar">
+            <button type="submit" class="btn btn-sm btn-primary">${esc(t("term.tunnels_start"))}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `);
+  if (!host) return;
+  host.querySelectorAll<HTMLElement>("[data-tun-rm]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.tunRm;
+      if (!id) return;
+      try {
+        await invoke("ssh_remove_tunnel", { tunnelId: id });
+        callbacks?.showToast(t("term.tunnels_stopped"));
+        void openTunnelsModal();
+      } catch (err) {
+        callbacks?.showToast(String(err), true);
+      }
+    });
+  });
+  host.querySelector<HTMLFormElement>("#tunnel-add-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const label = (host.querySelector<HTMLInputElement>("#tun-label")?.value ?? "").trim();
+    const localPort = Number(host.querySelector<HTMLInputElement>("#tun-local")?.value ?? "0");
+    const remoteHost = (host.querySelector<HTMLInputElement>("#tun-rhost")?.value ?? "127.0.0.1").trim();
+    const remotePort = Number(host.querySelector<HTMLInputElement>("#tun-rport")?.value ?? "0");
+    try {
+      const info = await invoke<SshTunnelInfo>("ssh_add_tunnel", {
+        sessionId: s.id,
+        localPort,
+        remoteHost,
+        remotePort,
+        label: label || null,
+      });
+      callbacks?.showToast(
+        t("term.tunnels_started", { local: info.localPort, remote: `${info.remoteHost}:${info.remotePort}` })
+      );
+      void openTunnelsModal();
+    } catch (err) {
+      callbacks?.showToast(String(err), true);
+    }
+  });
 }
 
 function renderConnectModal() {
@@ -912,9 +1490,25 @@ function renderConnectModal() {
     .map((k) => `<option value="${esc(k)}">`)
     .join("");
 
+  const vault = callbacks?.getVault();
+  const credOpts = [
+    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    ...(vault?.credentials ?? []).map(
+      (c) =>
+        `<option value="${esc(c.id)}" ${pendingPrefill.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
+    ),
+  ].join("");
+  const dkeyOpts = [
+    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    ...(vault?.deviceKeys ?? []).map(
+      (k) =>
+        `<option value="${esc(k.id)}" ${pendingPrefill.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
+    ),
+  ].join("");
+
   modal.innerHTML = `
     <div class="modal-backdrop" id="term-modal-backdrop">
-      <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
+      <div class="modal-dialog" style="width:min(480px,calc(100vw - 32px))">
         <div class="modal-head">
           <div>
             <h3 class="modal-title">${esc(t("term.connect_title"))}</h3>
@@ -946,6 +1540,22 @@ function renderConnectModal() {
               </select>
             </div>
           </div>
+          ${
+            (vault?.credentials.length ?? 0) > 0
+              ? `<div class="field">
+                   <label for="ssh-vault-cred">${esc(t("vault.saved_cred"))}</label>
+                   <select id="ssh-vault-cred">${credOpts}</select>
+                 </div>`
+              : ""
+          }
+          ${
+            (vault?.deviceKeys.length ?? 0) > 0
+              ? `<div class="field" id="ssh-vault-key-wrap">
+                   <label for="ssh-vault-key">${esc(t("vault.saved_key"))}</label>
+                   <select id="ssh-vault-key">${dkeyOpts}</select>
+                 </div>`
+              : ""
+          }
           <div class="field" id="ssh-key-wrap">
             <label for="ssh-key-path">${esc(t("term.key_path"))}</label>
             <input id="ssh-key-path" type="text" list="ssh-key-list" value="${esc(pendingPrefill.keyPath)}" placeholder="~/.ssh/id_ed25519" />
@@ -953,12 +1563,22 @@ function renderConnectModal() {
           </div>
           <div class="field" id="ssh-passphrase-wrap">
             <label for="ssh-passphrase">${esc(t("term.passphrase"))}</label>
-            <input id="ssh-passphrase" type="password" autocomplete="off" />
+            <div class="eye-input-wrap">
+              <input id="ssh-passphrase" type="password" autocomplete="off" />
+              <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-passphrase" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+            </div>
           </div>
           <div class="field" id="ssh-password-wrap">
             <label for="ssh-password">${esc(t("term.password"))}</label>
-            <input id="ssh-password" type="password" autocomplete="current-password" />
+            <div class="eye-input-wrap">
+              <input id="ssh-password" type="password" autocomplete="current-password" />
+              <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-password" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+            </div>
           </div>
+          <label class="check-row" style="font-size:12.5px">
+            <input type="checkbox" id="ssh-save-session" checked />
+            <span>${esc(t("term.save_to_home"))}</span>
+          </label>
           ${connectError ? `<div class="badge badge-err" style="white-space:normal;padding:7px 10px">${esc(connectError)}</div>` : ""}
           <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
             <button type="button" class="btn" id="term-modal-cancel">${esc(t("term.btn_cancel"))}</button>
@@ -980,13 +1600,39 @@ function renderConnectModal() {
     if ((e.target as HTMLElement).id === "term-modal-backdrop") closeModal();
   });
 
+  modal.querySelectorAll<HTMLElement>("[data-eye-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const inp = modal.querySelector<HTMLInputElement>(`#${btn.dataset.eyeTarget}`);
+      if (!inp) return;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      btn.innerHTML = show ? SFTP_ICONS.eyeOff : SFTP_ICONS.eye;
+    });
+  });
+
   const authSel = modal.querySelector<HTMLSelectElement>("#ssh-auth");
+  const credSel = modal.querySelector<HTMLSelectElement>("#ssh-vault-cred");
+  const dkeySel = modal.querySelector<HTMLSelectElement>("#ssh-vault-key");
+  const userInp = modal.querySelector<HTMLInputElement>("#ssh-user");
   const syncAuthFields = () => {
     const mode = authSel?.value ?? "auto";
-    modal.querySelector("#ssh-key-wrap")?.classList.toggle("hidden", mode === "password");
-    modal.querySelector("#ssh-passphrase-wrap")?.classList.toggle("hidden", mode === "password");
-    modal.querySelector("#ssh-password-wrap")?.classList.toggle("hidden", mode === "key");
+    const hasVaultCred = !!(credSel && credSel.value);
+    const hasVaultKey = !!(dkeySel && dkeySel.value);
+    modal.querySelector("#ssh-vault-key-wrap")?.classList.toggle("hidden", mode === "password");
+    modal.querySelector("#ssh-key-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey);
+    modal.querySelector("#ssh-passphrase-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey);
+    modal.querySelector("#ssh-password-wrap")?.classList.toggle("hidden", mode === "key" || hasVaultCred);
   };
+  credSel?.addEventListener("change", () => {
+    const picked = vault?.credentials.find((c) => c.id === credSel.value);
+    if (picked && userInp && !userInp.value.trim()) userInp.value = picked.username;
+    syncAuthFields();
+  });
+  dkeySel?.addEventListener("change", () => {
+    const picked = vault?.deviceKeys.find((k) => k.id === dkeySel.value);
+    if (picked && userInp && !userInp.value.trim()) userInp.value = picked.username;
+    syncAuthFields();
+  });
   authSel?.addEventListener("change", syncAuthFields);
   syncAuthFields();
 
@@ -1000,6 +1646,9 @@ function renderConnectModal() {
     const keyPath = (modal.querySelector<HTMLInputElement>("#ssh-key-path")?.value ?? "").trim();
     const keyPassphrase = modal.querySelector<HTMLInputElement>("#ssh-passphrase")?.value ?? "";
     const password = modal.querySelector<HTMLInputElement>("#ssh-password")?.value ?? "";
+    const credentialId = credSel?.value || null;
+    const deviceKeyId = dkeySel?.value || null;
+    const saveToHome = modal.querySelector<HTMLInputElement>("#ssh-save-session")?.checked ?? false;
 
     connecting = true;
     connectError = "";
@@ -1010,15 +1659,43 @@ function renderConnectModal() {
         port,
         username,
         authType,
-        password: password || null,
-        keyPath: keyPath || null,
-        keyPassphrase: keyPassphrase || null,
+        password: credentialId ? null : password || null,
+        keyPath: deviceKeyId ? null : keyPath || null,
+        keyPassphrase: deviceKeyId ? null : keyPassphrase || null,
+        credentialId,
+        deviceKeyId,
         cols: 100,
         rows: 30,
         label: pendingPrefill.hostname || host,
       };
       const res = await invoke<SshConnectResponse>("ssh_connect", { req });
       callbacks?.saveSshPrefs(pendingPrefill.hostname || host, username, port);
+      if (saveToHome) {
+        try {
+          const isKnownPeer = (callbacks?.getPeers() ?? []).some(
+            (p) => p.tailscaleIp === host || p.hostname === pendingPrefill.hostname
+          );
+          const snap = await invoke<VaultSnapshot>("vault_save_session", {
+            session: {
+              id: "",
+              host,
+              hostname: pendingPrefill.hostname || host,
+              protocol: "ssh",
+              port,
+              username,
+              label: `${username}@${pendingPrefill.hostname || host}`,
+              authType,
+              credentialId,
+              deviceKeyId,
+              isCustomHost: pendingPrefill.isCustomHost || !isKnownPeer,
+              updatedAt: 0,
+            },
+          });
+          callbacks?.setVault(snap);
+        } catch {
+          // Non-fatal if vault is locked
+        }
+      }
       showConnectModal = false;
       connectError = "";
       createSessionPane(res, pendingPrefill.hostname || host);
@@ -1041,7 +1718,7 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
 
   const term = new Terminal({
     cursorBlink: true,
-    fontSize: 13,
+    fontSize: callbacks?.getTerminalFontSize() || 13,
     fontFamily: "'Cascadia Code', Consolas, 'JetBrains Mono', monospace",
     theme: {
       background: "#0c0e12",
@@ -1147,15 +1824,19 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
 function switchToSession(id: string) {
   closeContextMenu();
   activeId = id;
+  const isHome = id === HOME_TAB_ID;
   sessions.forEach((s) => {
-    s.paneEl.classList.toggle("hidden", s.id !== id);
+    s.paneEl.classList.toggle("hidden", isHome || s.id !== id);
   });
+  renderToolbar();
   renderTabs();
   renderEmptyState();
   renderSftp();
   renderMonitor();
-  fitActiveSession();
-  sessions.get(id)?.term.focus();
+  if (!isHome) {
+    fitActiveSession();
+    sessions.get(id)?.term.focus();
+  }
 }
 
 async function closeSession(id: string) {
@@ -1170,17 +1851,10 @@ async function closeSession(id: string) {
     void invoke("ssh_disconnect", { sessionId: id });
   }
   if (activeId === id) {
-    activeId = Array.from(sessions.keys()).pop() ?? null;
+    activeId = Array.from(sessions.keys()).pop() ?? HOME_TAB_ID;
   }
   notifyCount();
-  if (activeId) {
-    switchToSession(activeId);
-  } else {
-    renderTabs();
-    renderEmptyState();
-    renderSftp();
-    renderMonitor();
-  }
+  switchToSession(activeId ?? HOME_TAB_ID);
 }
 
 async function loadSftpDir(sessionId: string, path: string) {
@@ -1265,6 +1939,7 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
       <div class="term-topbar">
         <div class="term-tabs" id="term-tabs"></div>
         <div class="term-top-actions">
+          <button class="btn btn-sm" id="term-btn-tunnels" style="display:inline-flex;align-items:center;gap:5px"></button>
           <button class="btn btn-sm" id="term-btn-sftp">${esc(t("term.toggle_sftp"))}</button>
           <button class="btn btn-primary btn-sm" id="term-btn-new">${esc(t("term.new_session"))}</button>
         </div>
@@ -1273,7 +1948,8 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
         <aside class="sftp-pane hidden" id="term-sftp-pane"></aside>
         <div class="term-stage">
           <div class="term-panes" id="term-panes"></div>
-          <div class="term-empty" id="term-empty"></div>
+          <div class="term-home-pane" id="term-home-pane"></div>
+          <div class="term-empty hidden" id="term-empty"></div>
         </div>
       </div>
       <footer class="term-monitor hidden" id="term-monitor-bar"></footer>
@@ -1296,6 +1972,9 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
 
   mountEl.querySelector("#term-btn-new")?.addEventListener("click", () => {
     void openTerminalConnectModal();
+  });
+  mountEl.querySelector("#term-btn-tunnels")?.addEventListener("click", () => {
+    void openTunnelsModal();
   });
   mountEl.querySelector("#term-btn-sftp")?.addEventListener("click", () => {
     sftpVisible = !sftpVisible;
@@ -1348,6 +2027,7 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
   });
 
   renderToolbar();
+  renderTabs();
   renderEmptyState();
 }
 
@@ -1360,17 +2040,37 @@ export function setTerminalVisible(visible: boolean) {
     renderEmptyState();
     renderSftp();
     renderMonitor();
-    fitActiveSession();
-    if (activeId) sessions.get(activeId)?.term.focus();
+    if (activeId && activeId !== HOME_TAB_ID) {
+      fitActiveSession();
+      sessions.get(activeId)?.term.focus();
+    }
   } else {
     closeContextMenu();
   }
+}
+
+export function refreshTerminalHome() {
+  if (activeId === HOME_TAB_ID || !activeId) {
+    renderHomePane();
+  }
+}
+
+export function applyTerminalFontSize(size: number) {
+  const clamped = Math.max(10, Math.min(24, size || 13));
+  sessions.forEach((s) => {
+    s.term.options.fontSize = clamped;
+  });
+  fitActiveSession();
 }
 
 export async function openTerminalConnectModal(prefill?: {
   hostname?: string;
   ip?: string;
   port?: number;
+  username?: string;
+  credentialId?: string;
+  deviceKeyId?: string;
+  isCustomHost?: boolean;
 }) {
   const host = prefill?.ip ?? "";
   const hostname = prefill?.hostname ?? "";
@@ -1388,14 +2088,23 @@ export async function openTerminalConnectModal(prefill?: {
     // Ignore hint lookup errors
   }
 
+  // Match any saved device-bound key for this host automatically.
+  const vault = callbacks?.getVault();
+  const matchedDeviceKey = vault?.deviceKeys.find(
+    (k) => k.host === host || (hostname && k.host === hostname)
+  );
+
   pendingPrefill = {
     hostname,
     host,
-    port: saved?.port ?? hint.matchedPort ?? prefill?.port ?? 22,
-    username: saved?.user ?? hint.matchedUser ?? "",
+    port: prefill?.port ?? saved?.port ?? hint.matchedPort ?? 22,
+    username: prefill?.username ?? saved?.user ?? hint.matchedUser ?? matchedDeviceKey?.username ?? "",
     // Only prefill an explicitly host-matched key; global keys stay in the dropdown & Auto auth.
     keyPath: hint.matchedKey ?? "",
     detectedKeys: hint.identityFiles,
+    credentialId: prefill?.credentialId ?? "",
+    deviceKeyId: prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
+    isCustomHost: prefill?.isCustomHost ?? false,
   };
   connectError = "";
   showConnectModal = true;
@@ -1410,6 +2119,7 @@ export async function openTerminalConnectModal(prefill?: {
 
 export function updateTerminalLocale() {
   renderToolbar();
+  renderTabs();
   renderEmptyState();
   renderSftp();
   renderMonitor();

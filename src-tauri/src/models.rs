@@ -58,6 +58,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_terminal_font_size() -> u16 {
+    13
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -95,6 +99,10 @@ pub struct AppConfig {
     pub show_startup_tips: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub headless_peers: HashMap<String, bool>,
+    #[serde(default = "default_terminal_font_size")]
+    pub terminal_font_size: u16,
 }
 
 impl Default for AppConfig {
@@ -117,6 +125,8 @@ impl Default for AppConfig {
             auto_ping_on_open: true,
             show_startup_tips: true,
             sidebar_collapsed: false,
+            headless_peers: HashMap::new(),
+            terminal_font_size: default_terminal_font_size(),
         }
     }
 }
@@ -402,6 +412,10 @@ pub struct SshConnectRequest {
     pub key_path: Option<String>,
     #[serde(default)]
     pub key_passphrase: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub device_key_id: Option<String>,
     pub cols: u32,
     pub rows: u32,
     #[serde(default)]
@@ -487,4 +501,126 @@ pub struct SshMetricsEvent {
     pub uptime: String,
     pub users: String,
     pub disks: Vec<SshDiskMetric>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenSshStatus {
+    pub supported: bool,
+    pub installed: bool,
+    pub running: bool,
+    pub port: u16,
+    pub details: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDisplayStateEvent {
+    pub session_id: String,
+    pub host: String,
+    pub label: Option<String>,
+    pub headless: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTunnelInfo {
+    pub tunnel_id: String,
+    pub session_id: String,
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStatus {
+    pub master_protected: bool,
+    pub unlocked: bool,
+    pub has_credentials: bool,
+    pub credential_count: usize,
+    pub device_key_count: usize,
+    pub session_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultCredentialSummary {
+    pub id: String,
+    pub nickname: String,
+    pub username: String,
+    pub has_password: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultDeviceKeySummary {
+    pub id: String,
+    pub nickname: String,
+    pub host: String,
+    pub username: String,
+    pub key_path: String,
+    pub has_passphrase: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSession {
+    pub id: String,
+    pub host: String,
+    #[serde(default)]
+    pub hostname: String,
+    pub protocol: String,
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub auth_type: String,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub device_key_id: Option<String>,
+    #[serde(default)]
+    pub is_custom_host: bool,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSnapshot {
+    pub status: VaultStatus,
+    pub credentials: Vec<VaultCredentialSummary>,
+    pub device_keys: Vec<VaultDeviceKeySummary>,
+    pub sessions: Vec<SavedSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveCredentialInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub nickname: String,
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDeviceKeyInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub nickname: String,
+    pub host: String,
+    pub username: String,
+    pub key_path: String,
+    #[serde(default)]
+    pub passphrase: Option<String>,
 }

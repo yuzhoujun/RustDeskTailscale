@@ -8,6 +8,7 @@ mod rustdesk_toml;
 mod ssh_workbench;
 mod tailscale;
 mod updater;
+mod vault;
 
 use commands::AppState;
 use models::{PeerInfo, RustDeskDeployOptions};
@@ -268,6 +269,7 @@ pub fn run() {
             ui_locale_hint: Mutex::new(None),
             cached_peers: Mutex::new(Vec::new()),
             ssh: ssh_workbench::SshManager::default(),
+            vault: vault::VaultManager::default(),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
@@ -432,6 +434,23 @@ pub fn run() {
             commands::sftp_chmod,
             commands::sftp_read_text,
             commands::sftp_download_entry,
+            commands::vault_get_snapshot,
+            commands::vault_unlock,
+            commands::vault_lock,
+            commands::vault_enable_master,
+            commands::vault_change_master,
+            commands::vault_disable_master,
+            commands::vault_save_credential,
+            commands::vault_delete_credential,
+            commands::vault_save_device_key,
+            commands::vault_delete_device_key,
+            commands::vault_save_session,
+            commands::vault_delete_session,
+            commands::ssh_add_tunnel,
+            commands::ssh_list_tunnels,
+            commands::ssh_remove_tunnel,
+            commands::get_openssh_status,
+            commands::install_openssh_server,
             commands::open_rustdesk_app,
             commands::open_power_settings,
             commands::open_external_url,

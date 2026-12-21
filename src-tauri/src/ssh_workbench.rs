@@ -1,6 +1,7 @@
 use crate::models::{
     SftpEntry, SftpEntryDetails, SftpListResult, SshClosedEvent, SshConfigHint, SshConnectRequest,
-    SshConnectResponse, SshDiskMetric, SshMetricsEvent, SshOutputEvent,
+    SshConnectResponse, SshDiskMetric, SshDisplayStateEvent, SshMetricsEvent, SshOutputEvent,
+    SshTunnelInfo,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -18,6 +19,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, Mutex};
 
 const MONITOR_SCRIPT: &str = r#"sh -c 'echo "HOST:$(hostname 2>/dev/null)"; head -n 1 /proc/stat 2>/dev/null | sed "s/^/CPU:/"; grep -E "^(MemTotal|MemAvailable):" /proc/meminfo 2>/dev/null | sed "s/^/MEM:/"; cat /proc/net/dev 2>/dev/null | awk -F: "NR>2 && \$1 !~ /lo/{split(\$2,a,\" \"); rx+=a[1]; tx+=a[9]} END{printf \"NET:%0.0f %0.0f\n\", rx, tx}"; cut -d" " -f1 /proc/uptime 2>/dev/null | sed "s/^/UP:/"; who 2>/dev/null | awk "{c[\$1]++} END{for(u in c){printf \"%s%s \", u, (c[u]>1?\" (x\"c[u]\")\":\"\")}}" | sed "s/^/USR:/"; echo ""; df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk "NR>1 && \$1 ~ /^\//{print \"DSK:\" \$6 \" \" \$5}"'"#;
+
+const DRM_CHECK_SCRIPT: &str = r#"sh -c 'if ls /sys/class/drm/*/status >/dev/null 2>&1; then if grep -q "^connected$" /sys/class/drm/*/status 2>/dev/null; then echo "DRM:CONNECTED"; else echo "DRM:HEADLESS"; fi; else echo "DRM:UNKNOWN"; fi'"#;
 
 struct WorkbenchHandler;
 
@@ -39,11 +42,18 @@ enum PtyCmd {
     Close,
 }
 
+struct TunnelEntry {
+    info: SshTunnelInfo,
+    stop: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
 struct SshSessionEntry {
     handle: Arc<Handle<WorkbenchHandler>>,
     pty_tx: mpsc::UnboundedSender<PtyCmd>,
     sftp: Arc<Mutex<Option<SftpSession>>>,
     closed: Arc<AtomicBool>,
+    tunnels: Arc<Mutex<HashMap<String, TunnelEntry>>>,
 }
 
 pub struct SshManager {
@@ -531,12 +541,14 @@ impl SshManager {
         let (pty_tx, mut pty_rx) = mpsc::unbounded_channel::<PtyCmd>();
         let closed = Arc::new(AtomicBool::new(false));
         let sftp_arc = Arc::new(Mutex::new(sftp_opt));
+        let tunnels_arc = Arc::new(Mutex::new(HashMap::new()));
 
         let entry = Arc::new(SshSessionEntry {
             handle: handle.clone(),
             pty_tx,
             sftp: sftp_arc,
             closed: closed.clone(),
+            tunnels: tunnels_arc,
         });
 
         {
@@ -600,6 +612,54 @@ impl SshManager {
                     reason,
                 },
             );
+        });
+
+        // Spawn one-shot Linux DRM display presence check (detects headless hosts lacking a monitor/dummy plug).
+        let app_drm = app.clone();
+        let sid_drm = session_id.clone();
+        let host_drm = host.clone();
+        let label_drm = req.label.clone();
+        let handle_drm = handle.clone();
+        tokio::spawn(async move {
+            if let Ok(mut ch) = handle_drm.channel_open_session().await {
+                if ch.exec(true, DRM_CHECK_SCRIPT).await.is_ok() {
+                    let mut buf = Vec::new();
+                    let read_res = tokio::time::timeout(Duration::from_secs(4), async {
+                        while let Some(msg) = ch.wait().await {
+                            match msg {
+                                ChannelMsg::Data { data } => buf.extend_from_slice(&data),
+                                ChannelMsg::Eof | ChannelMsg::Close => break,
+                                _ => {}
+                            }
+                        }
+                    })
+                    .await;
+                    if read_res.is_ok() && !buf.is_empty() {
+                        let out = String::from_utf8_lossy(&buf);
+                        if out.contains("DRM:HEADLESS") {
+                            let _ = app_drm.emit(
+                                "ssh-display-state",
+                                SshDisplayStateEvent {
+                                    session_id: sid_drm,
+                                    host: host_drm,
+                                    label: label_drm,
+                                    headless: true,
+                                },
+                            );
+                        } else if out.contains("DRM:CONNECTED") {
+                            let _ = app_drm.emit(
+                                "ssh-display-state",
+                                SshDisplayStateEvent {
+                                    session_id: sid_drm,
+                                    host: host_drm,
+                                    label: label_drm,
+                                    headless: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
         });
 
         // Spawn lightweight background Linux resource monitor task.
@@ -687,6 +747,14 @@ impl SshManager {
         };
         if let Some(e) = entry {
             e.closed.store(true, Ordering::SeqCst);
+            let tunnels: Vec<TunnelEntry> = {
+                let mut tg = e.tunnels.lock().await;
+                tg.drain().map(|(_, t)| t).collect()
+            };
+            for t in tunnels {
+                t.stop.store(true, Ordering::SeqCst);
+                t.task.abort();
+            }
             let _ = e.pty_tx.send(PtyCmd::Close);
             let _ = e
                 .handle
@@ -703,12 +771,142 @@ impl SshManager {
         };
         for e in entries {
             e.closed.store(true, Ordering::SeqCst);
+            let tunnels: Vec<TunnelEntry> = {
+                let mut tg = e.tunnels.lock().await;
+                tg.drain().map(|(_, t)| t).collect()
+            };
+            for t in tunnels {
+                t.stop.store(true, Ordering::SeqCst);
+                t.task.abort();
+            }
             let _ = e.pty_tx.send(PtyCmd::Close);
             let _ = e
                 .handle
                 .disconnect(russh::Disconnect::ByApplication, "App exit", "en")
                 .await;
         }
+    }
+
+    pub async fn add_tunnel(
+        &self,
+        session_id: &str,
+        local_port: u16,
+        remote_host: String,
+        remote_port: u16,
+        label: Option<String>,
+    ) -> Result<SshTunnelInfo, String> {
+        if local_port == 0 || remote_port == 0 {
+            return Err("Local and remote ports must be between 1 and 65535.".to_string());
+        }
+        let remote_host = if remote_host.trim().is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            remote_host.trim().to_string()
+        };
+        let entry = self.get_entry(session_id).await?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_port))
+            .await
+            .map_err(|e| format!("Failed to bind 127.0.0.1:{}: {}", local_port, e))?;
+        let actual_local = listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or(local_port);
+
+        let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let tunnel_id = format!("tun-{}-{}", std::process::id(), seq);
+        let info = SshTunnelInfo {
+            tunnel_id: tunnel_id.clone(),
+            session_id: session_id.to_string(),
+            local_port: actual_local,
+            remote_host: remote_host.clone(),
+            remote_port,
+            label: label
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("{}:{}", remote_host, remote_port)),
+        };
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_loop = stop.clone();
+        let closed_loop = entry.closed.clone();
+        let handle_loop = entry.handle.clone();
+        let rhost_loop = remote_host.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                if stop_loop.load(Ordering::SeqCst) || closed_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let accept_res = listener.accept().await;
+                let Ok((mut tcp, peer)) = accept_res else {
+                    break;
+                };
+                if stop_loop.load(Ordering::SeqCst) || closed_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let h = handle_loop.clone();
+                let rh = rhost_loop.clone();
+                let originator_port = peer.port() as u32;
+                tokio::spawn(async move {
+                    if let Ok(ch) = h
+                        .channel_open_direct_tcpip(&rh, remote_port as u32, "127.0.0.1", originator_port)
+                        .await
+                    {
+                        let mut stream = ch.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                    }
+                });
+            }
+        });
+
+        let mut tg = entry.tunnels.lock().await;
+        tg.insert(
+            tunnel_id,
+            TunnelEntry {
+                info: info.clone(),
+                stop,
+                task,
+            },
+        );
+        Ok(info)
+    }
+
+    pub async fn list_tunnels(&self, session_id: Option<&str>) -> Vec<SshTunnelInfo> {
+        let entries: Vec<Arc<SshSessionEntry>> = {
+            let guard = self.sessions.lock().await;
+            if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+                guard.get(sid).cloned().into_iter().collect()
+            } else {
+                guard.values().cloned().collect()
+            }
+        };
+        let mut out = Vec::new();
+        for e in entries {
+            let tg = e.tunnels.lock().await;
+            for t in tg.values() {
+                out.push(t.info.clone());
+            }
+        }
+        out.sort_by_key(|t| t.local_port);
+        out
+    }
+
+    pub async fn remove_tunnel(&self, tunnel_id: &str) -> Result<(), String> {
+        let entries: Vec<Arc<SshSessionEntry>> = {
+            let guard = self.sessions.lock().await;
+            guard.values().cloned().collect()
+        };
+        for e in entries {
+            let removed = {
+                let mut tg = e.tunnels.lock().await;
+                tg.remove(tunnel_id)
+            };
+            if let Some(t) = removed {
+                t.stop.store(true, Ordering::SeqCst);
+                t.task.abort();
+                return Ok(());
+            }
+        }
+        Err("Tunnel not found.".to_string())
     }
 
     pub async fn sftp_list_dir(

@@ -30,6 +30,8 @@ export interface AppConfig {
   autoPingOnOpen: boolean;
   showStartupTips: boolean;
   sidebarCollapsed: boolean;
+  headlessPeers: Record<string, boolean>;
+  terminalFontSize: number;
 }
 
 export interface PeerInfo {
@@ -238,6 +240,8 @@ export interface SshConnectRequest {
   password?: string | null;
   keyPath?: string | null;
   keyPassphrase?: string | null;
+  credentialId?: string | null;
+  deviceKeyId?: string | null;
   cols: number;
   rows: number;
   label?: string | null;
@@ -306,4 +310,94 @@ export interface SshMetricsEvent {
   uptime: string;
   users: string;
   disks: SshDiskMetric[];
+}
+
+export interface OpenSshStatus {
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  port: number;
+  details: string;
+}
+
+export interface SshDisplayStateEvent {
+  sessionId: string;
+  host: string;
+  label: string | null;
+  headless: boolean;
+}
+
+export interface SshTunnelInfo {
+  tunnelId: string;
+  sessionId: string;
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  label: string;
+}
+
+export interface VaultStatus {
+  masterProtected: boolean;
+  unlocked: boolean;
+  hasCredentials: boolean;
+  credentialCount: number;
+  deviceKeyCount: number;
+  sessionCount: number;
+}
+
+export interface VaultCredentialSummary {
+  id: string;
+  nickname: string;
+  username: string;
+  hasPassword: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VaultDeviceKeySummary {
+  id: string;
+  nickname: string;
+  host: string;
+  username: string;
+  keyPath: string;
+  hasPassphrase: boolean;
+  updatedAt: number;
+}
+
+export interface SavedSession {
+  id: string;
+  host: string;
+  hostname: string;
+  protocol: "ssh" | "rdp" | string;
+  port: number;
+  username: string;
+  label: string;
+  authType: string;
+  credentialId?: string | null;
+  deviceKeyId?: string | null;
+  isCustomHost: boolean;
+  updatedAt: number;
+}
+
+export interface VaultSnapshot {
+  status: VaultStatus;
+  credentials: VaultCredentialSummary[];
+  deviceKeys: VaultDeviceKeySummary[];
+  sessions: SavedSession[];
+}
+
+export interface SaveCredentialInput {
+  id?: string | null;
+  nickname: string;
+  username: string;
+  password?: string | null;
+}
+
+export interface SaveDeviceKeyInput {
+  id?: string | null;
+  nickname: string;
+  host: string;
+  username: string;
+  keyPath: string;
+  passphrase?: string | null;
 }

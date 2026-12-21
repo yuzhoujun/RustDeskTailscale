@@ -1,6 +1,6 @@
 use crate::models::{
-    ActionResult, AppConfig, FirewallStatus, PowerHealthStatus, RustDeskDeployOptions,
-    RustDeskStatus,
+    ActionResult, AppConfig, FirewallStatus, OpenSshStatus, PowerHealthStatus,
+    RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use std::fs;
@@ -239,9 +239,14 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
+pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
     let target = format!("{}:{}", ip.trim(), port);
-    let url = format!("rdp://full%20address=s:{}", target);
+    let url = match cred {
+        Some((user, _)) if !user.trim().is_empty() => {
+            format!("rdp://full%20address=s:{}&username=s:{}", target, user.trim())
+        }
+        _ => format!("rdp://full%20address=s:{}", target),
+    };
     match Command::new("open").arg(url).spawn() {
         Ok(_) => ActionResult::ok(format!("Launched RDP to {}", target), None),
         Err(e) => ActionResult::err(
@@ -249,6 +254,32 @@ pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
             Some(format!("Install Windows App from the App Store ({}).", e)),
         ),
     }
+}
+
+pub fn get_openssh_status() -> OpenSshStatus {
+    let running = Command::new("launchctl")
+        .args(["list", "com.openssh.sshd"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    OpenSshStatus {
+        supported: true,
+        installed: true,
+        running,
+        port: 22,
+        details: if running {
+            "macOS Remote Login (SSH) is active.".to_string()
+        } else {
+            "Enable Remote Login in System Settings -> General -> Sharing.".to_string()
+        },
+    }
+}
+
+pub fn install_openssh_server(_tailscale_only_fw: bool) -> ActionResult {
+    ActionResult::err(
+        "Enable Remote Login manually in macOS System Settings -> General -> Sharing.",
+        None,
+    )
 }
 
 pub fn open_rustdesk_app() -> ActionResult {

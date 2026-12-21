@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
-    ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, PowerHealthStatus,
-    RustDeskDeployOptions, RustDeskStatus,
+    ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, OpenSshStatus,
+    PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use crate::tailscale::configure_hidden_command;
@@ -1140,8 +1140,21 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
-    let target = format!("{}:{}", ip.trim(), port);
+pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
+    let host = ip.trim();
+    let target = format!("{}:{}", host, port);
+    if let Some((user, pass)) = cred {
+        if !user.trim().is_empty() && !pass.is_empty() {
+            let mut cmdkey = Command::new("cmdkey.exe");
+            cmdkey.args([
+                &format!("/generic:TERMSRV/{}", host),
+                &format!("/user:{}", user.trim()),
+                &format!("/pass:{}", pass),
+            ]);
+            configure_hidden_command(&mut cmdkey);
+            let _ = cmdkey.output();
+        }
+    }
     match Command::new("mstsc.exe")
         .arg(format!("/v:{}", target))
         .spawn()
@@ -1149,6 +1162,58 @@ pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
         Ok(_) => ActionResult::ok(format!("Launched RDP to {}", target), None),
         Err(e) => ActionResult::err("Failed to launch mstsc.exe.", Some(e.to_string())),
     }
+}
+
+pub fn get_openssh_status() -> OpenSshStatus {
+    let mut cmd = Command::new("sc");
+    cmd.args(["query", "sshd"]);
+    configure_hidden_command(&mut cmd);
+    let (installed, running) = match cmd.output() {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            (true, text.contains("RUNNING"))
+        }
+        _ => (
+            Path::new(r"C:\Windows\System32\OpenSSH\sshd.exe").exists(),
+            false,
+        ),
+    };
+    let details = if running {
+        "OpenSSH Server (sshd) is running on port 22.".to_string()
+    } else if installed {
+        "OpenSSH Server is installed but stopped.".to_string()
+    } else {
+        "OpenSSH Server is not installed.".to_string()
+    };
+    OpenSshStatus {
+        supported: true,
+        installed,
+        running,
+        port: 22,
+        details,
+    }
+}
+
+pub fn install_openssh_server(tailscale_only_fw: bool) -> ActionResult {
+    let script = format!(
+        r#"
+$cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' -ErrorAction SilentlyContinue
+if ($cap -and $cap.State -ne 'Installed') {{
+    Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null
+}}
+Set-Service -Name sshd -StartupType Automatic
+Start-Service sshd
+if ({ts_fw}) {{
+    $tailscaleCidrs = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
+    Get-NetFirewallRule -DisplayName 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
+    Get-NetFirewallRule -DisplayName 'RustDeskTailscale - OpenSSH (Tailscale Only)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    New-NetFirewallRule -DisplayName 'RustDeskTailscale - OpenSSH (Tailscale Only)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
+}}
+Write-Result $true 'OpenSSH Server is enabled and running.' $null
+"#,
+        ts_fw = if tailscale_only_fw { "$true" } else { "$false" }
+    );
+    run_elevated_powershell(&script)
 }
 
 pub fn open_rustdesk_app() -> ActionResult {

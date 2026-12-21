@@ -2,9 +2,10 @@ use crate::config;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
-    LocaleSummary, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus, RuntimeInfo,
-    RustDeskDeployOptions, SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest,
-    SshConnectResponse, SystemHealthResult, TailscaleStatus, UpdateCheckResult,
+    LocaleSummary, OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus,
+    RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
+    SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest, SshConnectResponse,
+    SshTunnelInfo, SystemHealthResult, TailscaleStatus, UpdateCheckResult, VaultSnapshot,
 };
 use crate::network;
 use crate::platform;
@@ -12,6 +13,7 @@ use crate::ssh_workbench;
 use crate::tailscale;
 use crate::tray_helper;
 use crate::updater;
+use crate::vault;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
@@ -25,6 +27,7 @@ pub struct AppState {
     pub ui_locale_hint: Mutex<Option<String>>,
     pub cached_peers: Mutex<Vec<PeerInfo>>,
     pub ssh: ssh_workbench::SshManager,
+    pub vault: vault::VaultManager,
 }
 
 #[tauri::command]
@@ -434,11 +437,25 @@ pub async fn probe_peer_channels(
 }
 
 #[tauri::command]
-pub fn connect_rdp_peer(ip: String, port: u16) -> ActionResult {
+pub fn connect_rdp_peer(
+    state: State<'_, AppState>,
+    ip: String,
+    port: u16,
+    credential_id: Option<String>,
+) -> ActionResult {
     if port == 0 {
         return ActionResult::err("Invalid RDP port.", None);
     }
-    platform::connect_rdp_target(&ip, port)
+    let resolved = if let Some(cid) = credential_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        match state.vault.resolve_credential(cid) {
+            Ok(pair) => Some(pair),
+            Err(e) => return ActionResult::err(e, None),
+        }
+    } else {
+        None
+    };
+    let cred_ref = resolved.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
+    platform::connect_rdp_target(&ip, port, cred_ref)
 }
 
 #[tauri::command]
@@ -450,8 +467,22 @@ pub fn get_ssh_config_hint(host_ip: String, hostname: String) -> SshConfigHint {
 pub async fn ssh_connect(
     app: AppHandle,
     state: State<'_, AppState>,
-    req: SshConnectRequest,
+    mut req: SshConnectRequest,
 ) -> Result<SshConnectResponse, String> {
+    if let Some(cid) = req.credential_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let (u, p) = state.vault.resolve_credential(cid)?;
+        if req.username.trim().is_empty() {
+            req.username = u;
+        }
+        req.password = Some(p);
+    }
+    if let Some(kid) = req.device_key_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let (kp, pp) = state.vault.resolve_device_key(kid)?;
+        req.key_path = Some(kp);
+        if pp.is_some() {
+            req.key_passphrase = pp;
+        }
+    }
     state.ssh.connect(app, req).await
 }
 
@@ -591,6 +622,144 @@ pub async fn sftp_download_entry(
         .ssh
         .sftp_download_entry(&session_id, &remote_path, is_dir)
         .await
+}
+
+#[tauri::command]
+pub fn vault_get_snapshot(state: State<'_, AppState>) -> Result<VaultSnapshot, String> {
+    state.vault.snapshot()
+}
+
+#[tauri::command]
+pub fn vault_unlock(
+    state: State<'_, AppState>,
+    master_password: String,
+) -> Result<VaultSnapshot, String> {
+    state.vault.unlock(&master_password)
+}
+
+#[tauri::command]
+pub fn vault_lock(state: State<'_, AppState>) -> Result<VaultSnapshot, String> {
+    state.vault.lock()
+}
+
+#[tauri::command]
+pub fn vault_enable_master(
+    state: State<'_, AppState>,
+    new_password: String,
+) -> Result<VaultSnapshot, String> {
+    state.vault.enable_master_password(&new_password)
+}
+
+#[tauri::command]
+pub fn vault_change_master(
+    state: State<'_, AppState>,
+    current_password: String,
+    new_password: String,
+) -> Result<VaultSnapshot, String> {
+    state
+        .vault
+        .change_master_password(&current_password, &new_password)
+}
+
+#[tauri::command]
+pub fn vault_disable_master(
+    state: State<'_, AppState>,
+    current_password: String,
+) -> Result<VaultSnapshot, String> {
+    state.vault.disable_master_password(&current_password)
+}
+
+#[tauri::command]
+pub fn vault_save_credential(
+    state: State<'_, AppState>,
+    input: SaveCredentialInput,
+) -> Result<VaultSnapshot, String> {
+    state.vault.save_credential(input)
+}
+
+#[tauri::command]
+pub fn vault_delete_credential(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<VaultSnapshot, String> {
+    state.vault.delete_credential(&id)
+}
+
+#[tauri::command]
+pub fn vault_save_device_key(
+    state: State<'_, AppState>,
+    input: SaveDeviceKeyInput,
+) -> Result<VaultSnapshot, String> {
+    state.vault.save_device_key(input)
+}
+
+#[tauri::command]
+pub fn vault_delete_device_key(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<VaultSnapshot, String> {
+    state.vault.delete_device_key(&id)
+}
+
+#[tauri::command]
+pub fn vault_save_session(
+    state: State<'_, AppState>,
+    session: SavedSession,
+) -> Result<VaultSnapshot, String> {
+    state.vault.save_session(session)
+}
+
+#[tauri::command]
+pub fn vault_delete_session(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<VaultSnapshot, String> {
+    state.vault.delete_session(&id)
+}
+
+#[tauri::command]
+pub async fn ssh_add_tunnel(
+    state: State<'_, AppState>,
+    session_id: String,
+    local_port: u16,
+    remote_host: String,
+    remote_port: u16,
+    label: Option<String>,
+) -> Result<SshTunnelInfo, String> {
+    state
+        .ssh
+        .add_tunnel(&session_id, local_port, remote_host, remote_port, label)
+        .await
+}
+
+#[tauri::command]
+pub async fn ssh_list_tunnels(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<Vec<SshTunnelInfo>, String> {
+    Ok(state.ssh.list_tunnels(session_id.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn ssh_remove_tunnel(
+    state: State<'_, AppState>,
+    tunnel_id: String,
+) -> Result<(), String> {
+    state.ssh.remove_tunnel(&tunnel_id).await
+}
+
+#[tauri::command]
+pub async fn get_openssh_status() -> Result<OpenSshStatus, String> {
+    tauri::async_runtime::spawn_blocking(platform::get_openssh_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_openssh_server(tailscale_only_fw: bool) -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || platform::install_openssh_server(tailscale_only_fw))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
