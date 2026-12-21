@@ -10,11 +10,71 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const APP_REPO: &str = "yuzhoujun/RustDeskTailscale";
+const ATOMGIT_REPO: &str = "yuzhoujun111/RustDeskTailscale";
 const RUSTDESK_REPO: &str = "rustdesk/rustdesk";
+const DEFAULT_MIRROR_PREFIXES: [&str; 2] = ["https://ghfast.top/", "https://gh-proxy.org/"];
+const MIRRORS_JSON_URLS: [&str; 2] = [
+    "https://raw.gitcode.com/yuzhoujun111/RustDeskTailscale/raw/main/docs/mirrors.json",
+    "https://yuzhoujun.github.io/RustDeskTailscale/mirrors.json",
+];
+
+static DYNAMIC_MIRRORS: OnceLock<Vec<String>> = OnceLock::new();
+
+fn is_github_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://github.com/")
+        || trimmed.starts_with("https://objects.githubusercontent.com/")
+        || trimmed.starts_with("https://raw.githubusercontent.com/")
+}
+
+fn get_dynamic_mirror_prefixes() -> Vec<String> {
+    DYNAMIC_MIRRORS
+        .get_or_init(|| {
+            if let Ok(client) = http_client(3) {
+                for url in MIRRORS_JSON_URLS {
+                    if let Ok(resp) = client.get(url).send() {
+                        if resp.status().is_success() {
+                            if let Ok(json) = resp.json::<Value>() {
+                                if let Some(arr) = json.get("mirrors").and_then(|v| v.as_array()) {
+                                    let mut out = Vec::new();
+                                    for item in arr {
+                                        if let Some(prefix) =
+                                            item.get("prefix").and_then(|v| v.as_str())
+                                        {
+                                            let p = prefix.trim();
+                                            if p.starts_with("https://") && p.len() <= 80 {
+                                                let normalized = if p.ends_with('/') {
+                                                    p.to_string()
+                                                } else {
+                                                    format!("{}/", p)
+                                                };
+                                                if !out.contains(&normalized) {
+                                                    out.push(normalized);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !out.is_empty() {
+                                        return out;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DEFAULT_MIRROR_PREFIXES
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .clone()
+}
 
 #[derive(Debug, Clone)]
 pub struct AtomRelease {
@@ -50,25 +110,27 @@ pub fn apply_mirror(url: &str, preset: &str, custom_prefix: &str) -> String {
 }
 
 pub fn resolve_best_mirror_url(url: &str, cfg: &AppConfig) -> String {
-    if cfg.mirror_preset != "auto" {
-        return apply_mirror(url, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
-    }
-
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://github.com/")
-        || trimmed.starts_with("https://objects.githubusercontent.com/")
-        || trimmed.starts_with("https://raw.githubusercontent.com/"))
-    {
+    if !is_github_url(trimmed) {
         return trimmed.to_string();
     }
 
-    let mut candidates = vec![
-        apply_mirror(trimmed, "github_direct", ""),
-        apply_mirror(trimmed, "ghfast", ""),
-        apply_mirror(trimmed, "gh_proxy", ""),
-    ];
+    if cfg.mirror_preset != "auto" && cfg.mirror_preset != "atomgit" {
+        return apply_mirror(trimmed, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+    }
+
+    let mut candidates = vec![apply_mirror(trimmed, "github_direct", "")];
+    for prefix in get_dynamic_mirror_prefixes().into_iter().take(4) {
+        let cand = format!("{}{}", prefix, trimmed);
+        if !candidates.contains(&cand) {
+            candidates.push(cand);
+        }
+    }
     if !cfg.custom_mirror_prefix.trim().is_empty() {
-        candidates.push(apply_mirror(trimmed, "custom", &cfg.custom_mirror_prefix));
+        let custom = apply_mirror(trimmed, "custom", &cfg.custom_mirror_prefix);
+        if !candidates.contains(&custom) {
+            candidates.push(custom);
+        }
     }
 
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -275,12 +337,303 @@ fn expected_app_asset_name(ver_clean: &str) -> String {
     }
 }
 
+fn parse_github_api_releases(
+    list: &[Value],
+    current_str: &str,
+    current_ver: &Version,
+    include_prerelease: bool,
+    expected_asset_fn: impl Fn(&str) -> String,
+) -> Option<UpdateCheckResult> {
+    let releases_page = format!("https://github.com/{}/releases", APP_REPO);
+    for rel in list {
+        let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+        let pre = rel
+            .get("prerelease")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if draft || (pre && !include_prerelease) {
+            continue;
+        }
+        let tag = rel
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let Some(latest_ver) = parse_semver(&tag) else {
+            continue;
+        };
+        let ver_clean = tag.trim_start_matches('v').to_string();
+        let expected_name = expected_asset_fn(&ver_clean);
+
+        let mut asset_name = None;
+        let mut asset_url = None;
+        let mut sha_url = None;
+
+        let empty_assets = rel
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(true);
+        if empty_assets {
+            continue;
+        }
+
+        if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+            for a in assets {
+                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let url = a
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if name == "SHA256SUMS.txt" {
+                    sha_url = Some(url.to_string());
+                }
+                if name == expected_name {
+                    asset_name = Some(name.to_string());
+                    asset_url = Some(url.to_string());
+                }
+            }
+        }
+
+        // Skip partial-platform prereleases that don't include an asset for the current OS.
+        if pre && asset_name.is_none() {
+            continue;
+        }
+
+        let notes = rel
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let html_url = rel
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&releases_page)
+            .to_string();
+
+        return Some(UpdateCheckResult {
+            current_version: current_str.to_string(),
+            latest_version: ver_clean,
+            has_update: latest_ver > *current_ver,
+            is_prerelease: pre,
+            source: "github-api".to_string(),
+            asset_name,
+            asset_url,
+            sha256sums_url: sha_url,
+            release_notes: notes,
+            release_page_url: html_url,
+            error: None,
+        });
+    }
+    None
+}
+
+fn check_github_api_update(
+    client: &Client,
+    current_str: &str,
+    current_ver: &Version,
+    include_prerelease: bool,
+) -> Option<UpdateCheckResult> {
+    let api_url = format!("https://api.github.com/repos/{}/releases?per_page=15", APP_REPO);
+    let resp = client.get(&api_url).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let Value::Array(list) = resp.json::<Value>().ok()? else {
+        return None;
+    };
+    parse_github_api_releases(
+        &list,
+        current_str,
+        current_ver,
+        include_prerelease,
+        expected_app_asset_name,
+    )
+}
+
+fn parse_atomgit_releases(
+    list: &[Value],
+    current_str: &str,
+    current_ver: &Version,
+    expected_asset_fn: impl Fn(&str) -> String,
+) -> Option<UpdateCheckResult> {
+    let releases_page = format!("https://gitcode.com/{}/releases", ATOMGIT_REPO);
+    let mut best: Option<(Version, UpdateCheckResult)> = None;
+
+    for rel in list {
+        let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+        let pre = rel
+            .get("prerelease")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if draft || pre {
+            continue;
+        }
+        let tag = rel
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if tag.contains('-') {
+            continue;
+        }
+        let Some(latest_ver) = parse_semver(&tag) else {
+            continue;
+        };
+        let ver_clean = tag.trim_start_matches('v').to_string();
+        let expected_name = expected_asset_fn(&ver_clean);
+
+        let mut asset_name = None;
+        let mut asset_url = None;
+        let mut sha_url = None;
+        let mut has_attach = false;
+
+        if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+            for a in assets {
+                let kind = a.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if kind == "source" {
+                    continue;
+                }
+                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let url = a
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if name.is_empty() || url.is_empty() {
+                    continue;
+                }
+                has_attach = true;
+                if name == "SHA256SUMS.txt" {
+                    sha_url = Some(url.to_string());
+                }
+                if name == expected_name {
+                    asset_name = Some(name.to_string());
+                    asset_url = Some(url.to_string());
+                }
+            }
+        }
+        if !has_attach {
+            continue;
+        }
+
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => latest_ver > *best_ver,
+        };
+        if replace {
+            let notes = rel
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let candidate = UpdateCheckResult {
+                current_version: current_str.to_string(),
+                latest_version: ver_clean,
+                has_update: latest_ver > *current_ver,
+                is_prerelease: false,
+                source: "atomgit".to_string(),
+                asset_name,
+                asset_url,
+                sha256sums_url: sha_url,
+                release_notes: notes,
+                release_page_url: releases_page.clone(),
+                error: None,
+            };
+            best = Some((latest_ver, candidate));
+        }
+    }
+
+    best.map(|(_, r)| r)
+}
+
+fn check_atomgit_update(
+    client: &Client,
+    current_str: &str,
+    current_ver: &Version,
+) -> Option<UpdateCheckResult> {
+    let api_url = format!(
+        "https://api.gitcode.com/api/v5/repos/{}/releases?per_page=30",
+        ATOMGIT_REPO
+    );
+    let resp = client.get(&api_url).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let Value::Array(list) = resp.json::<Value>().ok()? else {
+        return None;
+    };
+    parse_atomgit_releases(&list, current_str, current_ver, expected_app_asset_name)
+}
+
+fn check_github_atom_update(
+    client: &Client,
+    cfg: &AppConfig,
+    current_str: &str,
+    current_ver: &Version,
+) -> Option<UpdateCheckResult> {
+    let releases_page = format!("https://github.com/{}/releases", APP_REPO);
+    let atom_direct = format!("https://github.com/{}/releases.atom", APP_REPO);
+    let mut attempts = vec![("github-atom".to_string(), atom_direct.clone())];
+
+    if cfg.mirror_preset == "auto" || cfg.mirror_preset == "atomgit" {
+        if let Some(first_prefix) = get_dynamic_mirror_prefixes().into_iter().next() {
+            attempts.push(("mirror-atom".to_string(), format!("{}{}", first_prefix, atom_direct)));
+        }
+    } else {
+        let atom_mirror = apply_mirror(&atom_direct, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
+        if atom_mirror != atom_direct {
+            attempts.push(("mirror-atom".to_string(), atom_mirror));
+        }
+    }
+
+    for (src_label, url) in attempts {
+        if let Ok(resp) = client.get(&url).send() {
+            if resp.status().is_success() {
+                if let Ok(xml) = resp.text() {
+                    if let Some(atom) = parse_atom_releases(&xml, cfg.include_prerelease) {
+                        if let Some(latest_ver) = parse_semver(&atom.tag) {
+                            let ver_clean = atom.tag.trim_start_matches('v').to_string();
+                            let expected_name = expected_app_asset_name(&ver_clean);
+                            let base_dl = format!(
+                                "https://github.com/{}/releases/download/{}",
+                                APP_REPO, atom.tag
+                            );
+                            return Some(UpdateCheckResult {
+                                current_version: current_str.to_string(),
+                                latest_version: ver_clean,
+                                has_update: latest_ver > *current_ver,
+                                is_prerelease: atom.tag.contains('-'),
+                                source: src_label,
+                                asset_name: Some(expected_name.clone()),
+                                asset_url: Some(format!("{}/{}", base_dl, expected_name)),
+                                sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
+                                release_notes: atom.notes,
+                                release_page_url: if atom.link.is_empty() {
+                                    releases_page
+                                } else {
+                                    atom.link
+                                },
+                                error: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
     let current_str = env!("CARGO_PKG_VERSION").to_string();
     let current_ver = parse_semver(&current_str).unwrap_or_else(|| Version::new(0, 2, 0));
-    let releases_page = format!("https://github.com/{}/releases", APP_REPO);
+    let releases_page = if cfg.mirror_preset == "atomgit" {
+        format!("https://gitcode.com/{}/releases", ATOMGIT_REPO)
+    } else {
+        format!("https://github.com/{}/releases", APP_REPO)
+    };
 
-    let client = match http_client(15) {
+    let client = match http_client(12) {
         Ok(c) => c,
         Err(e) => {
             return UpdateCheckResult {
@@ -299,129 +652,66 @@ pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
         }
     };
 
-    // 1. Try GitHub Releases API
-    let api_url = format!("https://api.github.com/repos/{}/releases?per_page=10", APP_REPO);
-    if let Ok(resp) = client.get(&api_url).send() {
-        if resp.status().is_success() {
-            if let Ok(Value::Array(list)) = resp.json::<Value>() {
-                for rel in list {
-                    let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let pre = rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
-                    if draft || (pre && !cfg.include_prerelease) {
-                        continue;
-                    }
-                    let tag = rel
-                        .get("tag_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let Some(latest_ver) = parse_semver(&tag) else {
-                        continue;
-                    };
-                    let ver_clean = tag.trim_start_matches('v').to_string();
-                    let expected_name = expected_app_asset_name(&ver_clean);
+    // When prereleases are enabled, always prefer GitHub/mirror sources first (AtomGit only mirrors stable).
+    if cfg.include_prerelease {
+        if let Some(res) = check_github_api_update(&client, &current_str, &current_ver, true) {
+            return res;
+        }
+        if let Some(res) = check_github_atom_update(&client, cfg, &current_str, &current_ver) {
+            return res;
+        }
+        if let Some(res) = check_atomgit_update(&client, &current_str, &current_ver) {
+            return res;
+        }
+    } else if cfg.mirror_preset == "atomgit" {
+        if let Some(res) = check_atomgit_update(&client, &current_str, &current_ver) {
+            return res;
+        }
+        if let Some(res) = check_github_api_update(&client, &current_str, &current_ver, false) {
+            return res;
+        }
+        if let Some(res) = check_github_atom_update(&client, cfg, &current_str, &current_ver) {
+            return res;
+        }
+    } else if cfg.mirror_preset == "auto" {
+        let (tx, rx) = std::sync::mpsc::channel::<Option<UpdateCheckResult>>();
+        let cur_s1 = current_str.clone();
+        let cur_v1 = current_ver.clone();
+        let tx1 = tx.clone();
+        std::thread::spawn(move || {
+            let res = http_client(6)
+                .ok()
+                .and_then(|c| check_github_api_update(&c, &cur_s1, &cur_v1, false));
+            let _ = tx1.send(res);
+        });
+        let cur_s2 = current_str.clone();
+        let cur_v2 = current_ver.clone();
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            let res = http_client(6)
+                .ok()
+                .and_then(|c| check_atomgit_update(&c, &cur_s2, &cur_v2));
+            let _ = tx2.send(res);
+        });
+        drop(tx);
 
-                    let mut asset_name = None;
-                    let mut asset_url = None;
-                    let mut sha_url = None;
-
-                    let empty_assets = rel
-                        .get("assets")
-                        .and_then(|v| v.as_array())
-                        .map(|a| a.is_empty())
-                        .unwrap_or(true);
-                    if empty_assets {
-                        continue;
-                    }
-
-                    if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
-                        for a in assets {
-                            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            let url = a
-                                .get("browser_download_url")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            if name == "SHA256SUMS.txt" {
-                                sha_url = Some(url.to_string());
-                            }
-                            if name == expected_name {
-                                asset_name = Some(name.to_string());
-                                asset_url = Some(url.to_string());
-                            }
-                        }
-                    }
-
-                    let notes = rel
-                        .get("body")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let html_url = rel
-                        .get("html_url")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&releases_page)
-                        .to_string();
-
-                    return UpdateCheckResult {
-                        current_version: current_str,
-                        latest_version: ver_clean,
-                        has_update: latest_ver > current_ver,
-                        is_prerelease: pre,
-                        source: "github-api".to_string(),
-                        asset_name,
-                        asset_url,
-                        sha256sums_url: sha_url,
-                        release_notes: notes,
-                        release_page_url: html_url,
-                        error: None,
-                    };
-                }
+        for _ in 0..2 {
+            if let Ok(Some(res)) = rx.recv_timeout(Duration::from_secs(7)) {
+                return res;
             }
         }
-    }
-
-    // 2. Fallback to GitHub Releases Atom feed (direct, then mirror)
-    let atom_direct = format!("https://github.com/{}/releases.atom", APP_REPO);
-    let atom_mirror = apply_mirror(&atom_direct, &cfg.mirror_preset, &cfg.custom_mirror_prefix);
-    let attempts = if atom_mirror != atom_direct {
-        vec![("github-atom", atom_direct), ("mirror-atom", atom_mirror)]
+        if let Some(res) = check_github_atom_update(&client, cfg, &current_str, &current_ver) {
+            return res;
+        }
     } else {
-        vec![("github-atom", atom_direct)]
-    };
-
-    for (src_label, url) in attempts {
-        if let Ok(resp) = client.get(&url).send() {
-            if resp.status().is_success() {
-                if let Ok(xml) = resp.text() {
-                    if let Some(atom) = parse_atom_releases(&xml, cfg.include_prerelease) {
-                        if let Some(latest_ver) = parse_semver(&atom.tag) {
-                            let ver_clean = atom.tag.trim_start_matches('v').to_string();
-                            let expected_name = expected_app_asset_name(&ver_clean);
-                            let base_dl = format!(
-                                "https://github.com/{}/releases/download/{}",
-                                APP_REPO, atom.tag
-                            );
-                            return UpdateCheckResult {
-                                current_version: current_str,
-                                latest_version: ver_clean,
-                                has_update: latest_ver > current_ver,
-                                is_prerelease: atom.tag.contains('-'),
-                                source: src_label.to_string(),
-                                asset_name: Some(expected_name.clone()),
-                                asset_url: Some(format!("{}/{}", base_dl, expected_name)),
-                                sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
-                                release_notes: atom.notes,
-                                release_page_url: if atom.link.is_empty() {
-                                    releases_page
-                                } else {
-                                    atom.link
-                                },
-                                error: None,
-                            };
-                        }
-                    }
-                }
-            }
+        if let Some(res) = check_github_api_update(&client, &current_str, &current_ver, false) {
+            return res;
+        }
+        if let Some(res) = check_github_atom_update(&client, cfg, &current_str, &current_ver) {
+            return res;
+        }
+        if let Some(res) = check_atomgit_update(&client, &current_str, &current_ver) {
+            return res;
         }
     }
 
@@ -436,7 +726,7 @@ pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
         sha256sums_url: None,
         release_notes: String::new(),
         release_page_url: releases_page,
-        error: Some("Unable to reach GitHub Releases or selected mirror.".to_string()),
+        error: Some("Unable to reach GitHub Releases, AtomGit, or selected mirror.".to_string()),
     }
 }
 
@@ -985,5 +1275,100 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         assert!(parse_sha256sums(txt, "other.zip").is_none());
+    }
+
+    #[test]
+    fn parses_atomgit_releases_and_picks_highest_semver() {
+        let json: Value = serde_json::from_str(
+            r#"[
+              {
+                "tag_name": "v0.4.1",
+                "prerelease": false,
+                "body": "Old",
+                "assets": [
+                  { "name": "v0.4.1.zip", "type": "source", "browser_download_url": "https://raw.gitcode.com/src.zip" },
+                  { "name": "RustDeskTailscale-0.4.1-win-x64-setup.exe", "type": "attach", "browser_download_url": "https://gitcode.com/0.4.1.exe" }
+                ]
+              },
+              {
+                "tag_name": "v0.5.5",
+                "prerelease": false,
+                "body": "Latest stable",
+                "assets": [
+                  { "name": "v0.5.5.zip", "type": "source", "browser_download_url": "https://raw.gitcode.com/src2.zip" },
+                  { "name": "RustDeskTailscale-0.5.5-win-x64-setup.exe", "type": "attach", "browser_download_url": "https://gitcode.com/0.5.5.exe" },
+                  { "name": "SHA256SUMS.txt", "type": "attach", "browser_download_url": "https://gitcode.com/0.5.5.sha" }
+                ]
+              },
+              {
+                "tag_name": "v0.5.2",
+                "prerelease": false,
+                "body": "Mid",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.5.2-win-x64-setup.exe", "type": "attach", "browser_download_url": "https://gitcode.com/0.5.2.exe" }
+                ]
+              },
+              {
+                "tag_name": "v0.6.0-beta.1",
+                "prerelease": true,
+                "body": "Beta ignored",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.6.0-beta.1-win-x64-setup.exe", "type": "attach", "browser_download_url": "https://gitcode.com/0.6.0.exe" }
+                ]
+              }
+            ]"#,
+        )
+        .unwrap();
+
+        let arr = json.as_array().unwrap();
+        let res = parse_atomgit_releases(arr, "0.5.0", &Version::new(0, 5, 0), |v| {
+            format!("RustDeskTailscale-{}-win-x64-setup.exe", v)
+        })
+        .unwrap();
+        assert_eq!(res.latest_version, "0.5.5");
+        assert!(res.has_update);
+        assert_eq!(res.source, "atomgit");
+        assert_eq!(
+            res.asset_url.as_deref(),
+            Some("https://gitcode.com/0.5.5.exe")
+        );
+        assert_eq!(
+            res.sha256sums_url.as_deref(),
+            Some("https://gitcode.com/0.5.5.sha")
+        );
+    }
+
+    #[test]
+    fn skips_prerelease_without_matching_platform_asset() {
+        let json: Value = serde_json::from_str(
+            r#"[
+              {
+                "tag_name": "v0.6.0-beta.1-linux",
+                "prerelease": true,
+                "body": "Linux only beta",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.6.0-beta.1-linux-linux-amd64.deb", "browser_download_url": "https://github.com/a.deb" }
+                ]
+              },
+              {
+                "tag_name": "v0.5.5",
+                "prerelease": false,
+                "body": "Stable",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.5.5-win-x64-setup.exe", "browser_download_url": "https://github.com/0.5.5.exe" }
+                ]
+              }
+            ]"#,
+        )
+        .unwrap();
+
+        let arr = json.as_array().unwrap();
+        let res =
+            parse_github_api_releases(arr, "0.5.4", &Version::new(0, 5, 4), true, |v| {
+                format!("RustDeskTailscale-{}-win-x64-setup.exe", v)
+            })
+            .unwrap();
+        assert_eq!(res.latest_version, "0.5.5");
+        assert!(!res.is_prerelease);
     }
 }

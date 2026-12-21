@@ -1,0 +1,13 @@
+{
+  "updatedAt": "2026-12-21T07:00:00Z",
+  "mirrors": [
+    {
+      "prefix": "https://ghfast.top/",
+      "latencyMs": 180
+    },
+    {
+      "prefix": "https://gh-proxy.org/",
+      "latencyMs": 240
+    }
+  ]
+}

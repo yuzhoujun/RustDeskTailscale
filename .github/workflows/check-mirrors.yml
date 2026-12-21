@@ -1,0 +1,30 @@
+name: Check GitHub Mirrors
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-mirrors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe mirrors and update docs/mirrors.json
+        run: python3 .github/scripts/check-mirrors.py --out docs/mirrors.json
+
+      - name: Commit updated mirrors.json if changed
+        run: |
+          if git diff --quiet docs/mirrors.json; then
+            echo "docs/mirrors.json unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/mirrors.json
+          git commit -m "chore: update verified GitHub mirrors list"
+          git push

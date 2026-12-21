@@ -1277,11 +1277,15 @@ function renderUpdatesCard(): string {
               : t("settings.updates.btn_reinstall", { version: up.latestVersion })
           )}</button>`
         : "";
+    const sourceBadge =
+      up.source === "atomgit" && state.config.includePrerelease
+        ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="badge badge-warn">${escapeHtml(t("settings.updates.atomgit_no_pre"))}</span><span class="mono" style="font-size:11.5px">${escapeHtml(t("settings.updates.source", { source: up.source }))}</span></div>`
+        : `<span class="mono" style="font-size:11.5px">${escapeHtml(t("settings.updates.source", { source: up.source }))}</span>`;
     updateBox = `
       <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
         <div class="panel-head">
           ${statusBadge}
-          <span class="mono" style="font-size:11.5px">${escapeHtml(t("settings.updates.source", { source: up.source }))}</span>
+          ${sourceBadge}
         </div>
         ${up.releaseNotes ? `<div class="update-notes">${escapeHtml(up.releaseNotes)}</div>` : ""}
         <div class="toolbar">${actionBtn}</div>
@@ -1290,6 +1294,11 @@ function renderUpdatesCard(): string {
   }
 
   const customClass = state.config.mirrorPreset === "custom" ? "field" : "field hidden";
+  const releasesBtnUrl =
+    up?.releasePageUrl ??
+    (state.config.mirrorPreset === "atomgit"
+      ? "https://gitcode.com/yuzhoujun111/RustDeskTailscale/releases"
+      : "https://github.com/yuzhoujun/RustDeskTailscale/releases");
 
   return `
     <div class="panel-card">
@@ -1308,6 +1317,7 @@ function renderUpdatesCard(): string {
           <label for="set-mirror">${escapeHtml(t("settings.updates.mirror_label"))}</label>
           <select id="set-mirror">
             <option value="auto" ${state.config.mirrorPreset === "auto" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_auto"))}</option>
+            <option value="atomgit" ${state.config.mirrorPreset === "atomgit" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_atomgit"))}</option>
             <option value="github_direct" ${state.config.mirrorPreset === "github_direct" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_direct"))}</option>
             <option value="ghfast" ${state.config.mirrorPreset === "ghfast" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_ghfast"))}</option>
             <option value="gh_proxy" ${state.config.mirrorPreset === "gh_proxy" ? "selected" : ""}>${escapeHtml(t("settings.updates.mirror_ghproxy"))}</option>
@@ -1332,7 +1342,7 @@ function renderUpdatesCard(): string {
 
       <div class="toolbar">
         <button class="btn btn-primary" data-action="check-update" ${state.checkingUpdate ? "disabled" : ""}>${btnContent(state.checkingUpdate, t("settings.updates.btn_check"))}</button>
-        <button class="btn" data-open-url="https://github.com/yuzhoujun/RustDeskTailscale/releases">${escapeHtml(t("settings.updates.btn_releases"))}</button>
+        <button class="btn" data-open-url="${escapeHtml(releasesBtnUrl)}">${escapeHtml(t("settings.updates.btn_releases"))}</button>
       </div>
 
       ${updateBox}
