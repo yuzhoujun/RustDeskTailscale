@@ -1,0 +1,923 @@
+use crate::models::{
+    SftpEntry, SftpListResult, SshClosedEvent, SshConfigHint, SshConnectRequest,
+    SshConnectResponse, SshDiskMetric, SshMetricsEvent, SshOutputEvent,
+};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use russh::client::{self, Handle};
+use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
+use russh::ChannelMsg;
+use russh_sftp::client::SftpSession;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::{mpsc, Mutex};
+
+const MONITOR_SCRIPT: &str = r#"sh -c 'echo "HOST:$(hostname 2>/dev/null)"; head -n 1 /proc/stat 2>/dev/null | sed "s/^/CPU:/"; grep -E "^(MemTotal|MemAvailable):" /proc/meminfo 2>/dev/null | sed "s/^/MEM:/"; cat /proc/net/dev 2>/dev/null | awk -F: "NR>2 && \$1 !~ /lo/{split(\$2,a,\" \"); rx+=a[1]; tx+=a[9]} END{printf \"NET:%0.0f %0.0f\n\", rx, tx}"; cut -d" " -f1 /proc/uptime 2>/dev/null | sed "s/^/UP:/"; who 2>/dev/null | awk "{c[\$1]++} END{for(u in c){printf \"%s%s \", u, (c[u]>1?\" (x\"c[u]\")\":\"\")}}" | sed "s/^/USR:/"; echo ""; df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk "NR>1 && \$1 ~ /^\//{print \"DSK:\" \$6 \" \" \$5}"'"#;
+
+struct WorkbenchHandler;
+
+impl client::Handler for WorkbenchHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        // Sessions run over the user's Tailscale WireGuard tailnet.
+        Ok(true)
+    }
+}
+
+enum PtyCmd {
+    Write(Vec<u8>),
+    Resize { cols: u32, rows: u32 },
+    Close,
+}
+
+struct SshSessionEntry {
+    handle: Arc<Handle<WorkbenchHandler>>,
+    pty_tx: mpsc::UnboundedSender<PtyCmd>,
+    sftp: Arc<Mutex<Option<SftpSession>>>,
+    closed: Arc<AtomicBool>,
+}
+
+pub struct SshManager {
+    sessions: Mutex<HashMap<String, Arc<SshSessionEntry>>>,
+    next_id: AtomicU64,
+}
+
+impl Default for SshManager {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim().trim_matches('"');
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str) -> SshConfigHint {
+    #[derive(Default)]
+    struct Block {
+        patterns: Vec<String>,
+        host_name: Option<String>,
+        user: Option<String>,
+        port: Option<u16>,
+        identity_files: Vec<String>,
+    }
+
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut current: Option<Block> = None;
+
+    for line in content.lines() {
+        let stripped = line.split('#').next().unwrap_or("").trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let mut parts = stripped.splitn(2, |c: char| c.is_whitespace() || c == '=');
+        let Some(key_raw) = parts.next() else {
+            continue;
+        };
+        let Some(val_raw) = parts.next() else {
+            continue;
+        };
+        let key = key_raw.trim().to_ascii_lowercase();
+        let val = val_raw.trim();
+
+        if key == "host" {
+            if let Some(b) = current.take() {
+                blocks.push(b);
+            }
+            let patterns = val
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>();
+            current = Some(Block {
+                patterns,
+                ..Default::default()
+            });
+            continue;
+        }
+
+        if let Some(ref mut b) = current {
+            match key.as_str() {
+                "hostname" => b.host_name = Some(val.to_string()),
+                "user" => b.user = Some(val.to_string()),
+                "port" => b.port = val.parse::<u16>().ok(),
+                "identityfile" => b.identity_files.push(val.to_string()),
+                _ => {}
+            }
+        }
+    }
+    if let Some(b) = current {
+        blocks.push(b);
+    }
+
+    let ip_low = host_ip.trim().to_ascii_lowercase();
+    let hn_low = hostname.trim().to_ascii_lowercase();
+    let mut hint = SshConfigHint::default();
+
+    for b in blocks {
+        if b.patterns.iter().any(|p| p == "*") {
+            continue;
+        }
+        let host_match = b.patterns.iter().any(|p| {
+            let pl = p.to_ascii_lowercase();
+            (!ip_low.is_empty() && pl == ip_low)
+                || (!hn_low.is_empty() && (pl == hn_low || hn_low.contains(&pl)))
+        });
+        let hn_match = b
+            .host_name
+            .as_deref()
+            .map(|h| !ip_low.is_empty() && h.trim().eq_ignore_ascii_case(&ip_low))
+            .unwrap_or(false);
+
+        if host_match || hn_match {
+            if hint.matched_user.is_none() {
+                hint.matched_user = b.user;
+            }
+            if hint.matched_port.is_none() {
+                hint.matched_port = b.port;
+            }
+            for f in b.identity_files {
+                let expanded = expand_tilde(&f).to_string_lossy().to_string();
+                if !hint.identity_files.contains(&expanded) {
+                    hint.identity_files.push(expanded);
+                }
+            }
+        }
+    }
+
+    hint
+}
+
+pub fn get_ssh_config_hint(host_ip: &str, hostname: &str) -> SshConfigHint {
+    let mut hint = if let Some(home) = dirs::home_dir() {
+        let cfg_path = home.join(".ssh").join("config");
+        if let Ok(raw) = fs::read_to_string(cfg_path) {
+            parse_ssh_config_text(&raw, host_ip, hostname)
+        } else {
+            SshConfigHint::default()
+        }
+    } else {
+        SshConfigHint::default()
+    };
+
+    // Keep only existing configured identity files first, then append standard defaults.
+    let mut existing = Vec::new();
+    for p in hint.identity_files {
+        if Path::new(&p).is_file() && !existing.contains(&p) {
+            existing.push(p);
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let ssh_dir = home.join(".ssh");
+        for name in ["id_ed25519", "id_rsa", "id_ecdsa"] {
+            let p = ssh_dir.join(name);
+            if p.is_file() {
+                let s = p.to_string_lossy().to_string();
+                if !existing.contains(&s) {
+                    existing.push(s);
+                }
+            }
+        }
+    }
+    hint.identity_files = existing;
+    hint
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PrevMonitorSample {
+    pub cpu_total: Option<u64>,
+    pub cpu_idle: Option<u64>,
+    pub net_rx: Option<u64>,
+    pub net_tx: Option<u64>,
+    pub at: Option<Instant>,
+}
+
+fn format_uptime(secs: f64) -> String {
+    let total = secs.max(0.0) as u64;
+    let days = total / 86_400;
+    let hours = (total % 86_400) / 3_600;
+    let mins = (total % 3_600) / 60;
+    if days > 0 {
+        format!("{}d {}h", days, hours)
+    } else if hours > 0 {
+        format!("{}h {}m", hours, mins)
+    } else {
+        format!("{}m", mins)
+    }
+}
+
+pub(crate) fn parse_monitor_output(
+    session_id: &str,
+    raw: &str,
+    prev: &mut PrevMonitorSample,
+    now: Instant,
+) -> SshMetricsEvent {
+    let mut hostname = String::new();
+    let mut cpu_pct = None;
+    let mut mem_total_kb: Option<u64> = None;
+    let mut mem_avail_kb: Option<u64> = None;
+    let mut net_rx_mbps = None;
+    let mut net_tx_mbps = None;
+    let mut uptime = String::new();
+    let mut users = String::new();
+    let mut disks: Vec<SshDiskMetric> = Vec::new();
+
+    let elapsed = prev
+        .at
+        .map(|t| now.saturating_duration_since(t).as_secs_f64())
+        .filter(|&e| e >= 0.2);
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("HOST:") {
+            hostname = v.trim().to_string();
+        } else if let Some(v) = trimmed.strip_prefix("CPU:") {
+            let nums: Vec<u64> = v
+                .split_whitespace()
+                .skip(1)
+                .filter_map(|s| s.parse::<u64>().ok())
+                .collect();
+            if nums.len() >= 4 {
+                let total: u64 = nums.iter().sum();
+                let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+                if let (Some(pt), Some(pi)) = (prev.cpu_total, prev.cpu_idle) {
+                    let dt = total.saturating_sub(pt);
+                    let di = idle.saturating_sub(pi);
+                    if dt > 0 {
+                        let used = dt.saturating_sub(di) as f64;
+                        cpu_pct = Some(((used / dt as f64) * 100.0).clamp(0.0, 100.0) as f32);
+                    }
+                }
+                prev.cpu_total = Some(total);
+                prev.cpu_idle = Some(idle);
+            }
+        } else if let Some(v) = trimmed.strip_prefix("MEM:") {
+            let mut parts = v.split_whitespace();
+            let key = parts.next().unwrap_or("");
+            let val = parts.next().and_then(|s| s.parse::<u64>().ok());
+            if key == "MemTotal:" {
+                mem_total_kb = val;
+            } else if key == "MemAvailable:" {
+                mem_avail_kb = val;
+            }
+        } else if let Some(v) = trimmed.strip_prefix("NET:") {
+            let nums: Vec<u64> = v
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u64>().ok())
+                .collect();
+            if nums.len() >= 2 {
+                let (rx, tx) = (nums[0], nums[1]);
+                if let (Some(prx), Some(ptx), Some(dt)) = (prev.net_rx, prev.net_tx, elapsed) {
+                    let drx = rx.saturating_sub(prx) as f64;
+                    let dtx = tx.saturating_sub(ptx) as f64;
+                    net_rx_mbps = Some(((drx / dt) / (1024.0 * 1024.0)) as f32);
+                    net_tx_mbps = Some(((dtx / dt) / (1024.0 * 1024.0)) as f32);
+                }
+                prev.net_rx = Some(rx);
+                prev.net_tx = Some(tx);
+            }
+        } else if let Some(v) = trimmed.strip_prefix("UP:") {
+            if let Ok(secs) = v.trim().parse::<f64>() {
+                uptime = format_uptime(secs);
+            }
+        } else if let Some(v) = trimmed.strip_prefix("USR:") {
+            users = v.trim().to_string();
+        } else if let Some(v) = trimmed.strip_prefix("DSK:") {
+            let mut parts = v.split_whitespace();
+            let mount = parts.next().unwrap_or("").to_string();
+            let pct_raw = parts.next().unwrap_or("").trim_end_matches('%');
+            if !mount.is_empty() {
+                if let Ok(pct) = pct_raw.parse::<u8>() {
+                    if disks.len() < 6 {
+                        disks.push(SshDiskMetric { mount, used_pct: pct });
+                    }
+                }
+            }
+        }
+    }
+
+    prev.at = Some(now);
+
+    let (mem_used_gb, mem_total_gb) = match (mem_total_kb, mem_avail_kb) {
+        (Some(tot), Some(avail)) => {
+            let used = tot.saturating_sub(avail);
+            (
+                Some((used as f64 / (1024.0 * 1024.0)) as f32),
+                Some((tot as f64 / (1024.0 * 1024.0)) as f32),
+            )
+        }
+        (Some(tot), None) => (None, Some((tot as f64 / (1024.0 * 1024.0)) as f32)),
+        _ => (None, None),
+    };
+
+    SshMetricsEvent {
+        session_id: session_id.to_string(),
+        hostname,
+        cpu_pct,
+        mem_used_gb,
+        mem_total_gb,
+        net_rx_mbps,
+        net_tx_mbps,
+        uptime,
+        users,
+        disks,
+    }
+}
+
+fn join_remote_path(dir: &str, name: &str) -> String {
+    let clean_dir = dir.trim_end_matches('/');
+    if clean_dir.is_empty() {
+        format!("/{}", name.trim_start_matches('/'))
+    } else {
+        format!("{}/{}", clean_dir, name.trim_start_matches('/'))
+    }
+}
+
+fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| format!(".{}", s))
+        .unwrap_or_default();
+    for i in 1..1000 {
+        let p = dir.join(format!("{} ({}){}", stem, i, ext));
+        if !p.exists() {
+            return p;
+        }
+    }
+    candidate
+}
+
+impl SshManager {
+    pub async fn connect(
+        &self,
+        app: AppHandle,
+        req: SshConnectRequest,
+    ) -> Result<SshConnectResponse, String> {
+        let host = req.host.trim().to_string();
+        let username = req.username.trim().to_string();
+        if host.is_empty() || username.is_empty() || req.port == 0 {
+            return Err("Host, port, and username are required.".to_string());
+        }
+
+        let mut cfg = client::Config::default();
+        cfg.keepalive_interval = Some(Duration::from_secs(20));
+        cfg.keepalive_max = 3;
+
+        let addr = (host.as_str(), req.port);
+        let mut handle = tokio::time::timeout(
+            Duration::from_secs(12),
+            client::connect(Arc::new(cfg), addr, WorkbenchHandler),
+        )
+        .await
+        .map_err(|_| format!("Connection to {}:{} timed out.", host, req.port))?
+        .map_err(|e| format!("SSH connect failed: {}", e))?;
+
+        let mut authenticated = false;
+        let mut last_auth_err = String::new();
+        let auth_mode = req.auth_type.trim().to_ascii_lowercase();
+
+        if auth_mode == "key" || auth_mode == "auto" {
+            let mut key_paths = Vec::new();
+            if let Some(ref kp) = req.key_path {
+                let p = expand_tilde(kp);
+                if p.is_file() {
+                    key_paths.push(p);
+                } else if auth_mode == "key" {
+                    return Err(format!("Private key file not found: {}", kp));
+                }
+            }
+            if key_paths.is_empty() {
+                let hint = get_ssh_config_hint(&host, req.label.as_deref().unwrap_or(""));
+                for p in hint.identity_files {
+                    key_paths.push(PathBuf::from(p));
+                }
+            }
+
+            let passphrase = req
+                .key_passphrase
+                .as_deref()
+                .filter(|s| !s.is_empty());
+
+            for key_path in key_paths {
+                match load_secret_key(&key_path, passphrase) {
+                    Ok(key) => {
+                        let alg = if key.algorithm().is_rsa() {
+                            handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+                        } else {
+                            None
+                        };
+                        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), alg);
+                        match handle.authenticate_publickey(&username, key_with_alg).await {
+                            Ok(res) if res.success() => {
+                                authenticated = true;
+                                break;
+                            }
+                            Ok(_) => {
+                                last_auth_err = format!(
+                                    "Key rejected by server: {}",
+                                    key_path.display()
+                                );
+                            }
+                            Err(e) => {
+                                last_auth_err = format!("Public key auth error: {}", e);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        last_auth_err = format!(
+                            "Failed to load key {}: {}",
+                            key_path.display(),
+                            e
+                        );
+                    }
+                }
+            }
+        }
+
+        if !authenticated && (auth_mode == "password" || auth_mode == "auto") {
+            if let Some(ref pwd) = req.password {
+                if !pwd.is_empty() {
+                    match handle.authenticate_password(&username, pwd).await {
+                        Ok(res) if res.success() => {
+                            authenticated = true;
+                        }
+                        Ok(_) => {
+                            last_auth_err = "Password authentication rejected.".to_string();
+                        }
+                        Err(e) => {
+                            last_auth_err = format!("Password auth error: {}", e);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !authenticated {
+            return Err(if last_auth_err.is_empty() {
+                "Authentication failed: provide a valid password or SSH private key.".to_string()
+            } else {
+                format!("Authentication failed: {}", last_auth_err)
+            });
+        }
+
+        let cols = req.cols.clamp(20, 400);
+        let rows = req.rows.clamp(5, 200);
+        let mut pty_channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| format!("Failed to open SSH shell channel: {}", e))?;
+        pty_channel
+            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+            .await
+            .map_err(|e| format!("PTY request failed: {}", e))?;
+        pty_channel
+            .request_shell(true)
+            .await
+            .map_err(|e| format!("Shell request failed: {}", e))?;
+
+        let handle = Arc::new(handle);
+
+        // Attempt SFTP subsystem on the same authenticated SSH connection.
+        let mut sftp_opt: Option<SftpSession> = None;
+        let mut initial_cwd = "/".to_string();
+        if let Ok(sftp_ch) = handle.channel_open_session().await {
+            if sftp_ch.request_subsystem(true, "sftp").await.is_ok() {
+                if let Ok(sftp) = SftpSession::new(sftp_ch.into_stream()).await {
+                    if let Ok(cwd) = sftp.canonicalize(".").await {
+                        initial_cwd = cwd.to_string();
+                    }
+                    sftp_opt = Some(sftp);
+                }
+            }
+        }
+        let sftp_ready = sftp_opt.is_some();
+
+        let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let session_id = format!("ssh-{}-{}", std::process::id(), seq);
+        let (pty_tx, mut pty_rx) = mpsc::unbounded_channel::<PtyCmd>();
+        let closed = Arc::new(AtomicBool::new(false));
+        let sftp_arc = Arc::new(Mutex::new(sftp_opt));
+
+        let entry = Arc::new(SshSessionEntry {
+            handle: handle.clone(),
+            pty_tx,
+            sftp: sftp_arc,
+            closed: closed.clone(),
+        });
+
+        {
+            let mut guard = self.sessions.lock().await;
+            guard.insert(session_id.clone(), entry);
+        }
+
+        // Spawn PTY I/O bridge task.
+        let app_pty = app.clone();
+        let sid_pty = session_id.clone();
+        let closed_pty = closed.clone();
+        tokio::spawn(async move {
+            let mut reason = "Session closed.".to_string();
+            loop {
+                tokio::select! {
+                    msg = pty_channel.wait() => {
+                        match msg {
+                            Some(ChannelMsg::Data { data }) => {
+                                let _ = app_pty.emit("ssh-output", SshOutputEvent {
+                                    session_id: sid_pty.clone(),
+                                    data_b64: BASE64.encode(&data),
+                                });
+                            }
+                            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                                let _ = app_pty.emit("ssh-output", SshOutputEvent {
+                                    session_id: sid_pty.clone(),
+                                    data_b64: BASE64.encode(&data),
+                                });
+                            }
+                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    cmd = pty_rx.recv() => {
+                        match cmd {
+                            Some(PtyCmd::Write(bytes)) => {
+                                if let Err(e) = pty_channel.data_bytes(bytes).await {
+                                    reason = format!("Write error: {}", e);
+                                    break;
+                                }
+                            }
+                            Some(PtyCmd::Resize { cols, rows }) => {
+                                let _ = pty_channel.window_change(cols, rows, 0, 0).await;
+                            }
+                            Some(PtyCmd::Close) | None => {
+                                let _ = pty_channel.close().await;
+                                reason = "Disconnected by user.".to_string();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            closed_pty.store(true, Ordering::SeqCst);
+            let _ = app_pty.emit(
+                "ssh-closed",
+                SshClosedEvent {
+                    session_id: sid_pty,
+                    reason,
+                },
+            );
+        });
+
+        // Spawn lightweight background Linux resource monitor task.
+        let app_mon = app.clone();
+        let sid_mon = session_id.clone();
+        let handle_mon = handle.clone();
+        let closed_mon = closed.clone();
+        tokio::spawn(async move {
+            let mut prev = PrevMonitorSample::default();
+            loop {
+                if closed_mon.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(mut ch) = handle_mon.channel_open_session().await {
+                    if ch.exec(true, MONITOR_SCRIPT).await.is_ok() {
+                        let mut buf = Vec::new();
+                        let read_res = tokio::time::timeout(Duration::from_secs(4), async {
+                            while let Some(msg) = ch.wait().await {
+                                match msg {
+                                    ChannelMsg::Data { data } => buf.extend_from_slice(&data),
+                                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                                    _ => {}
+                                }
+                            }
+                        })
+                        .await;
+                        if read_res.is_ok() && !buf.is_empty() {
+                            let raw = String::from_utf8_lossy(&buf);
+                            let metrics =
+                                parse_monitor_output(&sid_mon, &raw, &mut prev, Instant::now());
+                            if !metrics.hostname.is_empty()
+                                || metrics.mem_total_gb.is_some()
+                                || !metrics.disks.is_empty()
+                            {
+                                let _ = app_mon.emit("ssh-metrics", metrics);
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        });
+
+        Ok(SshConnectResponse {
+            session_id,
+            host,
+            port: req.port,
+            username,
+            sftp_ready,
+            initial_cwd,
+        })
+    }
+
+    async fn get_entry(&self, session_id: &str) -> Result<Arc<SshSessionEntry>, String> {
+        let guard = self.sessions.lock().await;
+        guard
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| format!("SSH session not found: {}", session_id))
+    }
+
+    pub async fn write(&self, session_id: &str, data: String) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        entry
+            .pty_tx
+            .send(PtyCmd::Write(data.into_bytes()))
+            .map_err(|_| "SSH session is already closed.".to_string())
+    }
+
+    pub async fn resize(&self, session_id: &str, cols: u32, rows: u32) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        entry
+            .pty_tx
+            .send(PtyCmd::Resize {
+                cols: cols.clamp(20, 400),
+                rows: rows.clamp(5, 200),
+            })
+            .map_err(|_| "SSH session is already closed.".to_string())
+    }
+
+    pub async fn disconnect(&self, session_id: &str) -> Result<(), String> {
+        let entry = {
+            let mut guard = self.sessions.lock().await;
+            guard.remove(session_id)
+        };
+        if let Some(e) = entry {
+            e.closed.store(true, Ordering::SeqCst);
+            let _ = e.pty_tx.send(PtyCmd::Close);
+            let _ = e
+                .handle
+                .disconnect(russh::Disconnect::ByApplication, "Closed", "en")
+                .await;
+        }
+        Ok(())
+    }
+
+    pub async fn disconnect_all(&self) {
+        let entries: Vec<Arc<SshSessionEntry>> = {
+            let mut guard = self.sessions.lock().await;
+            guard.drain().map(|(_, v)| v).collect()
+        };
+        for e in entries {
+            e.closed.store(true, Ordering::SeqCst);
+            let _ = e.pty_tx.send(PtyCmd::Close);
+            let _ = e
+                .handle
+                .disconnect(russh::Disconnect::ByApplication, "App exit", "en")
+                .await;
+        }
+    }
+
+    pub async fn sftp_list_dir(
+        &self,
+        session_id: &str,
+        path: &str,
+    ) -> Result<SftpListResult, String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable on this session.".to_string())?;
+
+        let target = if path.trim().is_empty() { "." } else { path.trim() };
+        let cwd = sftp
+            .canonicalize(target)
+            .await
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| target.to_string());
+        let read_dir = sftp
+            .read_dir(&cwd)
+            .await
+            .map_err(|e| format!("Failed to list {}: {}", cwd, e))?;
+
+        let mut entries = Vec::new();
+        for item in read_dir {
+            let meta = item.metadata();
+            let name = item.file_name().to_string();
+            let full_path = join_remote_path(&cwd, &name);
+            entries.push(SftpEntry {
+                name,
+                path: full_path,
+                is_dir: meta.is_dir(),
+                is_symlink: meta.is_symlink(),
+                size: meta.size.unwrap_or(0),
+                mtime: meta.mtime,
+                permissions: meta.permissions,
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        Ok(SftpListResult { cwd, entries })
+    }
+
+    pub async fn sftp_mkdir(&self, session_id: &str, path: &str) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        sftp.create_dir(path)
+            .await
+            .map_err(|e| format!("Failed to create directory: {}", e))
+    }
+
+    pub async fn sftp_delete(
+        &self,
+        session_id: &str,
+        path: &str,
+        is_dir: bool,
+    ) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        if is_dir {
+            sftp.remove_dir(path)
+                .await
+                .map_err(|e| format!("Failed to remove directory: {}", e))
+        } else {
+            sftp.remove_file(path)
+                .await
+                .map_err(|e| format!("Failed to remove file: {}", e))
+        }
+    }
+
+    pub async fn sftp_rename(
+        &self,
+        session_id: &str,
+        old_path: &str,
+        new_path: &str,
+    ) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        sftp.rename(old_path, new_path)
+            .await
+            .map_err(|e| format!("Failed to rename: {}", e))
+    }
+
+    pub async fn sftp_upload_file(
+        &self,
+        session_id: &str,
+        remote_dir: &str,
+        filename: &str,
+        data_b64: &str,
+    ) -> Result<String, String> {
+        let bytes = BASE64
+            .decode(data_b64)
+            .map_err(|e| format!("Invalid upload payload: {}", e))?;
+        let safe_name = Path::new(filename)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Invalid filename.".to_string())?;
+        let remote_path = join_remote_path(remote_dir, safe_name);
+
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        sftp.write(&remote_path, &bytes)
+            .await
+            .map_err(|e| format!("Upload failed: {}", e))?;
+        Ok(remote_path)
+    }
+
+    pub async fn sftp_download_file(
+        &self,
+        session_id: &str,
+        remote_path: &str,
+    ) -> Result<String, String> {
+        let entry = self.get_entry(session_id).await?;
+        let bytes = {
+            let guard = entry.sftp.lock().await;
+            let sftp = guard
+                .as_ref()
+                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+            sftp.read(remote_path)
+                .await
+                .map_err(|e| format!("Download failed: {}", e))?
+        };
+
+        let filename = remote_path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download.bin");
+        let download_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = fs::create_dir_all(&download_dir);
+        let dest = unique_download_path(&download_dir, filename);
+        fs::write(&dest, bytes).map_err(|e| format!("Failed to save downloaded file: {}", e))?;
+        Ok(dest.to_string_lossy().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ssh_config_blocks() {
+        let cfg = r#"
+Host *
+    ServerAliveInterval 60
+
+Host demo-srv
+    HostName 100.64.0.10
+    User alice
+    Port 6288
+    IdentityFile ~/.ssh/id_ed25519
+"#;
+        let by_ip = parse_ssh_config_text(cfg, "100.64.0.10", "demo-server");
+        assert_eq!(by_ip.matched_user.as_deref(), Some("alice"));
+        assert_eq!(by_ip.matched_port, Some(6288));
+        assert_eq!(by_ip.identity_files.len(), 1);
+        assert!(by_ip.identity_files[0].contains("id_ed25519"));
+    }
+
+    #[test]
+    fn parses_linux_monitor_metrics_with_delta() {
+        let mut prev = PrevMonitorSample::default();
+        let t0 = Instant::now();
+        let sample1 = r#"HOST:demo-server
+CPU:cpu  1000 0 200 8800 0 0 0 0 0 0
+MEM:MemTotal:       98587200 kB
+MEM:MemAvailable:   80000000 kB
+NET:10485760 5242880
+UP:144000.5
+USR:root (x2) bob
+DSK:/ 95%
+DSK:/mnt/hdd2t 87%
+"#;
+        let m1 = parse_monitor_output("s1", sample1, &mut prev, t0);
+        assert_eq!(m1.hostname, "demo-server");
+        assert!(m1.cpu_pct.is_none());
+        assert_eq!(m1.uptime, "1d 16h");
+        assert_eq!(m1.users, "root (x2) bob");
+        assert_eq!(m1.disks.len(), 2);
+        assert_eq!(m1.disks[0].mount, "/");
+        assert_eq!(m1.disks[0].used_pct, 95);
+
+        let sample2 = r#"HOST:demo-server
+CPU:cpu  1200 0 300 9500 0 0 0 0 0 0
+MEM:MemTotal:       98587200 kB
+MEM:MemAvailable:   80000000 kB
+NET:12582912 6291456
+UP:144002.5
+USR:root (x2)
+DSK:/ 95%
+"#;
+        let m2 = parse_monitor_output("s1", sample2, &mut prev, t0 + Duration::from_secs(2));
+        let cpu = m2.cpu_pct.unwrap();
+        assert!((cpu - 30.0).abs() < 0.1);
+        let rx = m2.net_rx_mbps.unwrap();
+        let tx = m2.net_tx_mbps.unwrap();
+        assert!((rx - 1.0).abs() < 0.05);
+        assert!((tx - 0.5).abs() < 0.05);
+    }
+}

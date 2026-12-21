@@ -68,6 +68,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub peer_ports: HashMap<String, u16>,
     #[serde(default)]
+    pub peer_rdp_ports: HashMap<String, u16>,
+    #[serde(default)]
+    pub peer_ssh_ports: HashMap<String, u16>,
+    #[serde(default)]
+    pub peer_ssh_users: HashMap<String, String>,
+    #[serde(default)]
     pub connection_mode: ConnectionMode,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
@@ -97,6 +103,9 @@ impl Default for AppConfig {
             language: default_language(),
             default_port: default_port(),
             peer_ports: HashMap::new(),
+            peer_rdp_ports: HashMap::new(),
+            peer_ssh_ports: HashMap::new(),
+            peer_ssh_users: HashMap::new(),
             connection_mode: ConnectionMode::TailscaleDirect,
             close_to_tray: default_close_to_tray(),
             theme: default_theme(),
@@ -360,4 +369,106 @@ pub struct LocalePack {
     pub meta: LocaleMeta,
     pub source: String,
     pub messages: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerProbeResult {
+    pub ip: String,
+    pub rustdesk_open: bool,
+    pub rdp_open: bool,
+    pub ssh_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHint {
+    pub matched_user: Option<String>,
+    pub matched_port: Option<u16>,
+    pub identity_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConnectRequest {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_type: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    #[serde(default)]
+    pub key_passphrase: Option<String>,
+    pub cols: u32,
+    pub rows: u32,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConnectResponse {
+    pub session_id: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub sftp_ready: bool,
+    pub initial_cwd: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshOutputEvent {
+    pub session_id: String,
+    pub data_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshClosedEvent {
+    pub session_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mtime: Option<u32>,
+    pub permissions: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpListResult {
+    pub cwd: String,
+    pub entries: Vec<SftpEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDiskMetric {
+    pub mount: String,
+    pub used_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshMetricsEvent {
+    pub session_id: String,
+    pub hostname: String,
+    pub cpu_pct: Option<f32>,
+    pub mem_used_gb: Option<f32>,
+    pub mem_total_gb: Option<f32>,
+    pub net_rx_mbps: Option<f32>,
+    pub net_tx_mbps: Option<f32>,
+    pub uptime: String,
+    pub users: String,
+    pub disks: Vec<SshDiskMetric>,
 }

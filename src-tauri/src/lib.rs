@@ -5,6 +5,7 @@ mod models;
 mod network;
 mod platform;
 mod rustdesk_toml;
+mod ssh_workbench;
 mod tailscale;
 mod updater;
 
@@ -266,6 +267,7 @@ pub fn run() {
             revealed: AtomicBool::new(false),
             ui_locale_hint: Mutex::new(None),
             cached_peers: Mutex::new(Vec::new()),
+            ssh: ssh_workbench::SshManager::default(),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
@@ -325,6 +327,7 @@ pub fn run() {
                         "exit_app" => {
                             let state = app.state::<AppState>();
                             state.exiting.store(true, Ordering::SeqCst);
+                            tauri::async_runtime::block_on(state.ssh.disconnect_all());
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.destroy();
                             }
@@ -410,7 +413,20 @@ pub fn run() {
             commands::deploy_rustdesk_config,
             commands::restart_rustdesk_service,
             commands::connect_peer,
+            commands::connect_rdp_peer,
             commands::connect_rustdesk_id,
+            commands::probe_peer_channels,
+            commands::get_ssh_config_hint,
+            commands::ssh_connect,
+            commands::ssh_write,
+            commands::ssh_resize,
+            commands::ssh_disconnect,
+            commands::sftp_list_dir,
+            commands::sftp_mkdir,
+            commands::sftp_delete,
+            commands::sftp_rename,
+            commands::sftp_upload_file,
+            commands::sftp_download_file,
             commands::open_rustdesk_app,
             commands::open_power_settings,
             commands::open_external_url,

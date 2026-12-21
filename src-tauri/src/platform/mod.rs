@@ -76,6 +76,10 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     imp::connect_rustdesk_target(target)
 }
 
+pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
+    imp::connect_rdp_target(ip, port)
+}
+
 pub fn open_rustdesk_app() -> ActionResult {
     imp::open_rustdesk_app()
 }

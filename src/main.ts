@@ -2,6 +2,12 @@ import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
+import {
+  initTerminalWorkbench,
+  openTerminalConnectModal,
+  setTerminalVisible,
+  updateTerminalLocale,
+} from "./terminal";
 import type {
   ActionResult,
   AppConfig,
@@ -12,6 +18,7 @@ import type {
   EnvOverview,
   LocaleSummary,
   PeerInfo,
+  PeerProbeResult,
   PingResult,
   RuntimeInfo,
   RustDeskDeployOptions,
@@ -21,7 +28,7 @@ import type {
   UpdateCheckResult,
 } from "./types";
 
-type TabId = "dashboard" | "wizard" | "diagnostics" | "settings";
+type TabId = "dashboard" | "terminal" | "wizard" | "diagnostics" | "settings";
 
 interface UiState {
   tab: TabId;
@@ -33,6 +40,8 @@ interface UiState {
   showGenericRules: boolean;
   diagJsMode: "new" | "merge";
   pingMap: Record<string, PingResult>;
+  probeMap: Record<string, PeerProbeResult>;
+  activeSshCount: number;
   updateResult: UpdateCheckResult | null;
   checkingUpdate: boolean;
   config: AppConfig;
@@ -71,12 +80,17 @@ const state: UiState = {
   showGenericRules: false,
   diagJsMode: "new",
   pingMap: {},
+  probeMap: {},
+  activeSshCount: 0,
   updateResult: null,
   checkingUpdate: false,
   config: {
     language: "auto",
     defaultPort: 21118,
     peerPorts: {},
+    peerRdpPorts: {},
+    peerSshPorts: {},
+    peerSshUsers: {},
     connectionMode: "tailscaleDirect",
     closeToTray: true,
     theme: "system",
@@ -117,6 +131,7 @@ const state: UiState = {
 // Crisp 15px SVG icons
 const ICONS = {
   dashboard: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+  terminal: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   wizard: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6l2.1 2.1M5.6 18.4l2.1-2.1m8.6-8.6l2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg>`,
   network: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
   settings: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.86 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
@@ -311,6 +326,32 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardPermanentPassword = "";
 }
 
+async function probeOnlinePeers(peers: PeerInfo[]) {
+  const online = peers.filter((p) => p.online);
+  if (online.length === 0) return;
+  await Promise.all(
+    online.map(async (p) => {
+      const rdPort = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
+      const rdpPort = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
+      const sshPort = state.config.peerSshPorts?.[p.hostname] ?? 22;
+      try {
+        const res = await invoke<PeerProbeResult>("probe_peer_channels", {
+          ip: p.tailscaleIp,
+          rustdeskPort: rdPort,
+          rdpPort,
+          sshPort,
+        });
+        state.probeMap[p.tailscaleIp] = res;
+      } catch {
+        // Ignore single peer probe error
+      }
+    })
+  );
+  if (state.tab === "dashboard") {
+    render();
+  }
+}
+
 async function autoPingOnlinePeers(peers: PeerInfo[], showSpinners = false) {
   const online = peers.filter((p) => p.online);
   if (online.length === 0) return;
@@ -407,6 +448,7 @@ function maybeScheduleBootRecovery(env: EnvOverview) {
 
       if (state.config.autoPingOnOpen && newlyOnline.length > 0) {
         void autoPingOnlinePeers(newlyOnline, false);
+        void probeOnlinePeers(newlyOnline);
       }
 
       if ((nextTs.running && nextTs.peers.some((p) => p.online)) || bootPollAttempts >= 12) {
@@ -509,8 +551,11 @@ async function refreshAll(
     }
 
     if (fast) {
-      if (normalized.pingPeers && fast.tailscale.loggedIn) {
-        void autoPingOnlinePeers(fast.tailscale.peers, true);
+      if (fast.tailscale.loggedIn) {
+        void probeOnlinePeers(fast.tailscale.peers);
+        if (normalized.pingPeers) {
+          void autoPingOnlinePeers(fast.tailscale.peers, true);
+        }
       }
       maybeScheduleBootRecovery(fast);
 
@@ -789,6 +834,10 @@ function renderDashboard(env: EnvOverview): string {
       : peers
           .map((p, idx) => {
             const port = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
+            const probe = state.probeMap[p.tailscaleIp];
+            const rdReady = p.online && (probe ? probe.rustdeskOpen : true);
+            const rdpReady = p.online && !!probe?.rdpOpen;
+            const sshReady = p.online && (probe ? probe.sshOpen : true);
             const ipv6Line = p.ipv6
               ? `<span class="ip-copy-chip ipv6" data-copy-ip="${escapeHtml(p.ipv6)}" title="${escapeHtml(p.ipv6)}">${escapeHtml(p.ipv6)}</span>`
               : "";
@@ -812,8 +861,10 @@ function renderDashboard(env: EnvOverview): string {
                   <input class="port-input mono" type="number" min="1" max="65535" value="${port}" data-port-host="${escapeHtml(p.hostname)}" />
                 </td>
                 <td>
-                  <div class="toolbar" style="gap:6px;flex-wrap:nowrap">
-                    <button class="btn btn-primary btn-sm" data-connect-idx="${idx}" ${p.online ? "" : "disabled"}>${escapeHtml(t("dashboard.btn.connect"))}</button>
+                  <div class="toolbar peer-actions">
+                    <button class="btn ${rdReady ? "btn-primary" : ""} btn-sm" data-connect-idx="${idx}" ${rdReady ? "" : "disabled"} title="RustDesk ${port}">${escapeHtml(t("dashboard.btn.connect"))}</button>
+                    <button class="btn ${rdpReady ? "btn-accent" : ""} btn-sm" data-rdp-idx="${idx}" ${rdpReady ? "" : "disabled"} title="RDP ${state.config.peerRdpPorts?.[p.hostname] ?? 3389}">${escapeHtml(t("dashboard.btn.rdp"))}</button>
+                    <button class="btn ${sshReady && probe?.sshOpen ? "btn-accent" : ""} btn-sm" data-ssh-idx="${idx}" ${p.online ? "" : "disabled"} title="SSH ${state.config.peerSshPorts?.[p.hostname] ?? 22}">${escapeHtml(t("dashboard.btn.terminal"))}</button>
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
                 </td>
@@ -1433,7 +1484,7 @@ function renderSettings(): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.5.5")} • MIT</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.1")} • MIT</span>
       </div>
       <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
@@ -1511,12 +1562,49 @@ function renderOnboardingModal(): string {
   `;
 }
 
-function render(resetScroll = false) {
+function ensureLayoutShell() {
   const root = document.getElementById("app");
   if (!root) return;
+  if (document.getElementById("layout-shell")) return;
+  root.innerHTML = `
+    <div class="layout" id="layout-shell">
+      <aside class="sidebar" id="sidebar-mount"></aside>
+      <main class="main" id="main-mount"></main>
+      <section class="terminal-layer hidden" id="terminal-mount"></section>
+    </div>
+    <div id="modal-mount"></div>
+  `;
+  const termMount = document.getElementById("terminal-mount");
+  if (termMount) {
+    initTerminalWorkbench(termMount, {
+      showToast,
+      onSessionCountChange: (count) => {
+        state.activeSshCount = count;
+        const dot = document.getElementById("nav-ssh-dot");
+        if (dot) dot.classList.toggle("hidden", count === 0);
+      },
+      getSavedSshPrefs: (hostname) => ({
+        user: state.config.peerSshUsers?.[hostname],
+        port: state.config.peerSshPorts?.[hostname],
+      }),
+      saveSshPrefs: (hostname, user, port) => {
+        const nextUsers = { ...(state.config.peerSshUsers ?? {}), [hostname]: user };
+        const nextPorts = { ...(state.config.peerSshPorts ?? {}), [hostname]: port };
+        void saveConfig({ ...state.config, peerSshUsers: nextUsers, peerSshPorts: nextPorts });
+      },
+    });
+  }
+}
 
-  const prevMain = root.querySelector<HTMLElement>(".main");
-  const savedScroll = resetScroll ? 0 : prevMain ? prevMain.scrollTop : 0;
+function render(resetScroll = false) {
+  ensureLayoutShell();
+  const layoutEl = document.getElementById("layout-shell");
+  const sidebarEl = document.getElementById("sidebar-mount");
+  const mainEl = document.getElementById("main-mount");
+  const modalEl = document.getElementById("modal-mount");
+  if (!layoutEl || !sidebarEl || !mainEl || !modalEl) return;
+
+  const savedScroll = resetScroll ? 0 : mainEl.scrollTop;
 
   const env = state.overview;
   const tsOk = !!(env && env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running);
@@ -1534,26 +1622,32 @@ function render(resetScroll = false) {
       : `<span class="badge badge-err">${escapeHtml(t("status.stopped"))}</span>`
     : `<span class="badge badge-muted">...</span>`;
 
+  const isTerminal = state.tab === "terminal";
+  mainEl.classList.toggle("hidden", isTerminal);
+  setTerminalVisible(isTerminal);
+
   let bodyHtml = "";
-  if (!env) {
-    bodyHtml = `
-      <div class="page-header">
-        <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
-      </div>
-      <div class="cards-grid">
-        <div class="card"><div class="card-label">${escapeHtml(t("status.tailscale"))}</div><div class="card-value">...</div></div>
-        <div class="card"><div class="card-label">${escapeHtml(t("status.rustdesk"))}</div><div class="card-value">...</div></div>
-        <div class="card"><div class="card-label">${escapeHtml(t("status.firewall"))}</div><div class="card-value">...</div></div>
-      </div>
-    `;
-  } else if (state.tab === "dashboard") {
-    bodyHtml = renderDashboard(env);
-  } else if (state.tab === "wizard") {
-    bodyHtml = renderWizard(env);
-  } else if (state.tab === "diagnostics") {
-    bodyHtml = renderDiagnostics(env);
-  } else {
-    bodyHtml = renderSettings();
+  if (!isTerminal) {
+    if (!env) {
+      bodyHtml = `
+        <div class="page-header">
+          <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
+        </div>
+        <div class="cards-grid">
+          <div class="card"><div class="card-label">${escapeHtml(t("status.tailscale"))}</div><div class="card-value">...</div></div>
+          <div class="card"><div class="card-label">${escapeHtml(t("status.rustdesk"))}</div><div class="card-value">...</div></div>
+          <div class="card"><div class="card-label">${escapeHtml(t("status.firewall"))}</div><div class="card-value">...</div></div>
+        </div>
+      `;
+    } else if (state.tab === "dashboard") {
+      bodyHtml = renderDashboard(env);
+    } else if (state.tab === "wizard") {
+      bodyHtml = renderWizard(env);
+    } else if (state.tab === "diagnostics") {
+      bodyHtml = renderDiagnostics(env);
+    } else {
+      bodyHtml = renderSettings();
+    }
   }
 
   const activeLocCode = getActiveLocaleCode();
@@ -1568,6 +1662,8 @@ function render(resetScroll = false) {
     .join("");
 
   const collapsed = !!state.config.sidebarCollapsed;
+  layoutEl.classList.toggle("collapsed", collapsed);
+
   const footerHtml = collapsed
     ? `
       <div class="compact-status-row">
@@ -1582,37 +1678,34 @@ function render(resetScroll = false) {
       <select id="quick-lang" aria-label="Language">${quickLangOpts}</select>
     `;
 
-  root.innerHTML = `
-    <div class="layout ${collapsed ? "collapsed" : ""}">
-      <aside class="sidebar">
-        <div class="brand-row">
-          <div class="brand">
-            <div class="brand-mark">RT</div>
-            <div class="brand-text">
-              <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-              <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.5.5")}</div>
-            </div>
-          </div>
-          <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
+  sidebarEl.innerHTML = `
+    <div class="brand-row">
+      <div class="brand">
+        <div class="brand-mark">RT</div>
+        <div class="brand-text">
+          <div class="brand-name">${escapeHtml(t("app.title"))}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.1")}</div>
         </div>
-        <nav class="nav">
-          <button class="nav-btn ${state.tab === "dashboard" ? "active" : ""}" data-nav="dashboard" title="${escapeHtml(t("nav.dashboard"))}">${ICONS.dashboard}<span class="nav-label">${escapeHtml(t("nav.dashboard"))}</span></button>
-          <button class="nav-btn ${state.tab === "wizard" ? "active" : ""}" data-nav="wizard" title="${escapeHtml(t("nav.wizard"))}">${ICONS.wizard}<span class="nav-label">${escapeHtml(t("nav.wizard"))}</span></button>
-          <button class="nav-btn ${state.tab === "diagnostics" ? "active" : ""}" data-nav="diagnostics" title="${escapeHtml(t("nav.diagnostics"))}">${ICONS.network}<span class="nav-label">${escapeHtml(t("nav.diagnostics"))}</span></button>
-          <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" data-nav="settings" title="${escapeHtml(t("nav.settings"))}">${ICONS.settings}<span class="nav-label">${escapeHtml(t("nav.settings"))}</span></button>
-        </nav>
-        <div class="sidebar-footer">${footerHtml}</div>
-      </aside>
-      <main class="main">${bodyHtml}</main>
+      </div>
+      <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
     </div>
-    ${renderOnboardingModal()}
+    <nav class="nav">
+      <button class="nav-btn ${state.tab === "dashboard" ? "active" : ""}" data-nav="dashboard" title="${escapeHtml(t("nav.dashboard"))}">${ICONS.dashboard}<span class="nav-label">${escapeHtml(t("nav.dashboard"))}</span></button>
+      <button class="nav-btn ${state.tab === "terminal" ? "active" : ""}" data-nav="terminal" title="${escapeHtml(t("nav.terminal"))}">${ICONS.terminal}<span class="nav-label">${escapeHtml(t("nav.terminal"))}</span><span id="nav-ssh-dot" class="nav-ssh-dot ${state.activeSshCount > 0 ? "" : "hidden"}"></span></button>
+      <button class="nav-btn ${state.tab === "wizard" ? "active" : ""}" data-nav="wizard" title="${escapeHtml(t("nav.wizard"))}">${ICONS.wizard}<span class="nav-label">${escapeHtml(t("nav.wizard"))}</span></button>
+      <button class="nav-btn ${state.tab === "diagnostics" ? "active" : ""}" data-nav="diagnostics" title="${escapeHtml(t("nav.diagnostics"))}">${ICONS.network}<span class="nav-label">${escapeHtml(t("nav.diagnostics"))}</span></button>
+      <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" data-nav="settings" title="${escapeHtml(t("nav.settings"))}">${ICONS.settings}<span class="nav-label">${escapeHtml(t("nav.settings"))}</span></button>
+    </nav>
+    <div class="sidebar-footer">${footerHtml}</div>
   `;
 
-  const nextMain = root.querySelector<HTMLElement>(".main");
-  if (nextMain) {
-    nextMain.scrollTop = savedScroll;
+  if (!isTerminal) {
+    mainEl.innerHTML = bodyHtml;
+    mainEl.scrollTop = savedScroll;
   }
+  modalEl.innerHTML = renderOnboardingModal();
 
+  updateTerminalLocale();
   bindEvents();
 }
 
@@ -1710,6 +1803,44 @@ function bindEvents() {
       const idx = Number(el.dataset.connectIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (peer) await connectPeer(peer);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-rdp-idx]").forEach((el) => {
+    el.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.rdpIdx);
+      const peer = state.overview?.tailscale.peers[idx];
+      if (!peer) return;
+      const port = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
+      const res = await invoke<ActionResult>("connect_rdp_peer", {
+        ip: peer.tailscaleIp,
+        port,
+      });
+      showToast(
+        res.success
+          ? t("msg.rdp_launching", { target: `${peer.tailscaleIp}:${port}` })
+          : res.details
+          ? `${res.message} (${res.details})`
+          : res.message,
+        !res.success
+      );
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-ssh-idx]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.sshIdx);
+      const peer = state.overview?.tailscale.peers[idx];
+      if (!peer || !peer.online) return;
+      state.tab = "terminal";
+      render(true);
+      void openTerminalConnectModal({
+        hostname: peer.hostname,
+        ip: peer.tailscaleIp,
+        port: state.config.peerSshPorts?.[peer.hostname] ?? 22,
+      });
     });
   });
 
@@ -2194,8 +2325,11 @@ async function bootstrap() {
       state.autoSwitchedToWizard = true;
     }
     render();
-    if (cfg.autoPingOnOpen && fast.tailscale.loggedIn) {
-      void autoPingOnlinePeers(fast.tailscale.peers, false);
+    if (fast.tailscale.loggedIn) {
+      void probeOnlinePeers(fast.tailscale.peers);
+      if (cfg.autoPingOnOpen) {
+        void autoPingOnlinePeers(fast.tailscale.peers, false);
+      }
     }
     maybeScheduleBootRecovery(fast);
   } catch (err) {

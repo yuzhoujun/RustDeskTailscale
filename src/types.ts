@@ -16,6 +16,9 @@ export interface AppConfig {
   language: string;
   defaultPort: number;
   peerPorts: Record<string, number>;
+  peerRdpPorts: Record<string, number>;
+  peerSshPorts: Record<string, number>;
+  peerSshUsers: Record<string, string>;
   connectionMode: ConnectionMode;
   closeToTray: boolean;
   theme: string;
@@ -211,4 +214,82 @@ export interface LocalePack {
   };
   source: string;
   messages: Record<string, string>;
+}
+
+export interface PeerProbeResult {
+  ip: string;
+  rustdeskOpen: boolean;
+  rdpOpen: boolean;
+  sshOpen: boolean;
+}
+
+export interface SshConfigHint {
+  matchedUser: string | null;
+  matchedPort: number | null;
+  identityFiles: string[];
+}
+
+export interface SshConnectRequest {
+  host: string;
+  port: number;
+  username: string;
+  authType: "auto" | "key" | "password";
+  password?: string | null;
+  keyPath?: string | null;
+  keyPassphrase?: string | null;
+  cols: number;
+  rows: number;
+  label?: string | null;
+}
+
+export interface SshConnectResponse {
+  sessionId: string;
+  host: string;
+  port: number;
+  username: string;
+  sftpReady: boolean;
+  initialCwd: string;
+}
+
+export interface SshOutputEvent {
+  sessionId: string;
+  dataB64: string;
+}
+
+export interface SshClosedEvent {
+  sessionId: string;
+  reason: string;
+}
+
+export interface SftpEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  size: number;
+  mtime: number | null;
+  permissions: number | null;
+}
+
+export interface SftpListResult {
+  cwd: string;
+  entries: SftpEntry[];
+}
+
+export interface SshDiskMetric {
+  mount: string;
+  usedPct: number;
+}
+
+export interface SshMetricsEvent {
+  sessionId: string;
+  hostname: string;
+  cpuPct: number | null;
+  memUsedGb: number | null;
+  memTotalGb: number | null;
+  netRxMbps: number | null;
+  netTxMbps: number | null;
+  uptime: string;
+  users: string;
+  disks: SshDiskMetric[];
 }

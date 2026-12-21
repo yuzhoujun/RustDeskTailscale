@@ -2,11 +2,13 @@ use crate::config;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
-    LocaleSummary, PeerInfo, PingResult, PowerHealthStatus, RuntimeInfo, RustDeskDeployOptions,
+    LocaleSummary, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus, RuntimeInfo,
+    RustDeskDeployOptions, SftpListResult, SshConfigHint, SshConnectRequest, SshConnectResponse,
     SystemHealthResult, TailscaleStatus, UpdateCheckResult,
 };
 use crate::network;
 use crate::platform;
+use crate::ssh_workbench;
 use crate::tailscale;
 use crate::tray_helper;
 use crate::updater;
@@ -22,6 +24,7 @@ pub struct AppState {
     pub revealed: AtomicBool,
     pub ui_locale_hint: Mutex<Option<String>>,
     pub cached_peers: Mutex<Vec<PeerInfo>>,
+    pub ssh: ssh_workbench::SshManager,
 }
 
 #[tauri::command]
@@ -421,8 +424,129 @@ pub fn set_autostart_enabled(
 }
 
 #[tauri::command]
+pub async fn probe_peer_channels(
+    ip: String,
+    rustdesk_port: u16,
+    rdp_port: u16,
+    ssh_port: u16,
+) -> Result<PeerProbeResult, String> {
+    Ok(network::probe_peer_channels(&ip, rustdesk_port, rdp_port, ssh_port).await)
+}
+
+#[tauri::command]
+pub fn connect_rdp_peer(ip: String, port: u16) -> ActionResult {
+    if port == 0 {
+        return ActionResult::err("Invalid RDP port.", None);
+    }
+    platform::connect_rdp_target(&ip, port)
+}
+
+#[tauri::command]
+pub fn get_ssh_config_hint(host_ip: String, hostname: String) -> SshConfigHint {
+    ssh_workbench::get_ssh_config_hint(&host_ip, &hostname)
+}
+
+#[tauri::command]
+pub async fn ssh_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: SshConnectRequest,
+) -> Result<SshConnectResponse, String> {
+    state.ssh.connect(app, req).await
+}
+
+#[tauri::command]
+pub async fn ssh_write(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    state.ssh.write(&session_id, data).await
+}
+
+#[tauri::command]
+pub async fn ssh_resize(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u32,
+    rows: u32,
+) -> Result<(), String> {
+    state.ssh.resize(&session_id, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn ssh_disconnect(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.ssh.disconnect(&session_id).await
+}
+
+#[tauri::command]
+pub async fn sftp_list_dir(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+) -> Result<SftpListResult, String> {
+    state.ssh.sftp_list_dir(&session_id, &path).await
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+) -> Result<(), String> {
+    state.ssh.sftp_mkdir(&session_id, &path).await
+}
+
+#[tauri::command]
+pub async fn sftp_delete(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+    is_dir: bool,
+) -> Result<(), String> {
+    state.ssh.sftp_delete(&session_id, &path, is_dir).await
+}
+
+#[tauri::command]
+pub async fn sftp_rename(
+    state: State<'_, AppState>,
+    session_id: String,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    state.ssh.sftp_rename(&session_id, &old_path, &new_path).await
+}
+
+#[tauri::command]
+pub async fn sftp_upload_file(
+    state: State<'_, AppState>,
+    session_id: String,
+    remote_dir: String,
+    filename: String,
+    data_b64: String,
+) -> Result<String, String> {
+    state
+        .ssh
+        .sftp_upload_file(&session_id, &remote_dir, &filename, &data_b64)
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_download_file(
+    state: State<'_, AppState>,
+    session_id: String,
+    remote_path: String,
+) -> Result<String, String> {
+    state.ssh.sftp_download_file(&session_id, &remote_path).await
+}
+
+#[tauri::command]
 pub fn exit_application(app: AppHandle, state: State<AppState>) {
     state.exiting.store(true, Ordering::SeqCst);
+    tauri::async_runtime::block_on(state.ssh.disconnect_all());
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.destroy();
     }

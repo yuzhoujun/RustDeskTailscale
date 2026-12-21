@@ -1088,3 +1088,377 @@ tbody tr:last-child td {
   border-top: 1px solid var(--border);
   background: var(--bg-elev);
 }
+
+/* Split peer actions & Accent button */
+.peer-actions {
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.btn-accent {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.btn-accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 26%, var(--bg-elev));
+}
+
+.nav-ssh-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* Built-in SSH / SFTP / Resource Monitor Workbench */
+.terminal-layer {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0c0e12;
+  overflow: hidden;
+}
+
+.term-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.term-topbar {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.term-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1;
+}
+
+.term-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.term-tab.active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--bg-card));
+}
+
+.term-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.term-tab-dot.open {
+  background: var(--ok);
+}
+
+.term-tab-dot.closed {
+  background: var(--warn);
+}
+
+.term-tab-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.term-tab-close:hover {
+  color: var(--err);
+}
+
+.term-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn.active {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.term-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.sftp-pane {
+  width: 268px;
+  min-width: 210px;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sftp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 6px 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sftp-tool-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  border-radius: 6px;
+  width: 26px;
+  height: 24px;
+  font-size: 12px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.sftp-tool-btn:hover,
+.sftp-tool-btn.active {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.sftp-path {
+  margin: 5px 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.sftp-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px;
+}
+
+.sftp-list.drag-over {
+  outline: 2px dashed var(--primary);
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+.sftp-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sftp-row:hover {
+  background: var(--bg-hover);
+}
+
+.sftp-icon {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.sftp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sftp-size {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sftp-row-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.sftp-row:hover .sftp-row-actions {
+  display: inline-flex;
+}
+
+.sftp-row:hover .sftp-size {
+  display: none;
+}
+
+.sftp-mini-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 3px;
+}
+
+.sftp-mini-btn:hover {
+  color: var(--primary);
+}
+
+.sftp-mini-btn.danger:hover {
+  color: var(--err);
+}
+
+.sftp-empty {
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.sftp-follow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.term-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  background: #0c0e12;
+  overflow: hidden;
+}
+
+.term-panes,
+.term-pane {
+  position: absolute;
+  inset: 0;
+  padding: 4px 6px;
+}
+
+.term-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+.term-empty-card {
+  text-align: center;
+  max-width: 340px;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+
+.term-empty-card h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.term-empty-card p {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.term-monitor {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 10px;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-x: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mon-chip {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.mon-item {
+  color: var(--text);
+}
+
+.mon-disks {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.mon-disk {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+}
+
+.mon-disk.warn {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+
+.mon-disk.crit {
+  background: color-mix(in srgb, var(--err) 18%, transparent);
+  color: var(--err);
+  font-weight: 600;
+}

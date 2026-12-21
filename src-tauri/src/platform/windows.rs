@@ -1140,6 +1140,17 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
+pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
+    let target = format!("{}:{}", ip.trim(), port);
+    match Command::new("mstsc.exe")
+        .arg(format!("/v:{}", target))
+        .spawn()
+    {
+        Ok(_) => ActionResult::ok(format!("Launched RDP to {}", target), None),
+        Err(e) => ActionResult::err("Failed to launch mstsc.exe.", Some(e.to_string())),
+    }
+}
+
 pub fn open_rustdesk_app() -> ActionResult {
     let Some(bin) = find_rustdesk_binary() else {
         return ActionResult::err("RustDesk is not installed.", None);

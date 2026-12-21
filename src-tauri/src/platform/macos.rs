@@ -239,6 +239,18 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
+pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
+    let target = format!("{}:{}", ip.trim(), port);
+    let url = format!("rdp://full%20address=s:{}", target);
+    match Command::new("open").arg(url).spawn() {
+        Ok(_) => ActionResult::ok(format!("Launched RDP to {}", target), None),
+        Err(e) => ActionResult::err(
+            "Failed to open RDP client.",
+            Some(format!("Install Windows App from the App Store ({}).", e)),
+        ),
+    }
+}
+
 pub fn open_rustdesk_app() -> ActionResult {
     match Command::new("open").args(["-a", "RustDesk"]).spawn() {
         Ok(_) => ActionResult::ok("Opened RustDesk.", None),

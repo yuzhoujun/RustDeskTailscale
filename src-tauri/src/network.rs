@@ -1,7 +1,8 @@
-use crate::models::{ClashBypassSnippets, DetectedProxyClient};
+use crate::models::{ClashBypassSnippets, DetectedProxyClient, PeerProbeResult};
 use crate::tailscale::configure_hidden_command;
 use std::collections::BTreeMap;
 use std::process::Command;
+use std::time::Duration;
 
 struct ClientAcc {
     id: &'static str,
@@ -345,6 +346,43 @@ rustdesk.exe
         js_merge_snippet,
         v2rayn_snippet,
         singbox_snippet,
+    }
+}
+
+async fn tcp_port_open(ip: &str, port: u16) -> bool {
+    if port == 0 || ip.trim().is_empty() {
+        return false;
+    }
+    let addr = if ip.contains(':') && !ip.starts_with('[') {
+        format!("[{}]:{}", ip.trim(), port)
+    } else {
+        format!("{}:{}", ip.trim(), port)
+    };
+    tokio::time::timeout(
+        Duration::from_millis(750),
+        tokio::net::TcpStream::connect(&addr),
+    )
+    .await
+    .map(|r| r.is_ok())
+    .unwrap_or(false)
+}
+
+pub async fn probe_peer_channels(
+    ip: &str,
+    rustdesk_port: u16,
+    rdp_port: u16,
+    ssh_port: u16,
+) -> PeerProbeResult {
+    let (rustdesk_open, rdp_open, ssh_open) = tokio::join!(
+        tcp_port_open(ip, rustdesk_port),
+        tcp_port_open(ip, rdp_port),
+        tcp_port_open(ip, ssh_port),
+    );
+    PeerProbeResult {
+        ip: ip.to_string(),
+        rustdesk_open,
+        rdp_open,
+        ssh_open,
     }
 }
 

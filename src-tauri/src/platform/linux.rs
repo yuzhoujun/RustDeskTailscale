@@ -693,6 +693,39 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
+pub fn connect_rdp_target(ip: &str, port: u16) -> ActionResult {
+    let target = format!("{}:{}", ip.trim(), port);
+    for bin in ["xfreerdp3", "xfreerdp", "wlfreerdp"] {
+        if let Some(path) = find_in_path(bin) {
+            return match Command::new(path)
+                .args([
+                    &format!("/v:{}", target),
+                    "/dynamic-resolution",
+                    "+clipboard",
+                    "/cert:ignore",
+                ])
+                .spawn()
+            {
+                Ok(_) => ActionResult::ok(format!("Launched {} to {}", bin, target), None),
+                Err(e) => ActionResult::err(format!("Failed to launch {}.", bin), Some(e.to_string())),
+            };
+        }
+    }
+    if let Some(path) = find_in_path("remmina") {
+        return match Command::new(path)
+            .args(["-c", &format!("rdp://{}", target)])
+            .spawn()
+        {
+            Ok(_) => ActionResult::ok(format!("Launched remmina to {}", target), None),
+            Err(e) => ActionResult::err("Failed to launch remmina.", Some(e.to_string())),
+        };
+    }
+    ActionResult::err(
+        "No RDP client found.",
+        Some("Install freerdp2-x11 or remmina (e.g. sudo apt install remmina).".to_string()),
+    )
+}
+
 pub fn open_rustdesk_app() -> ActionResult {
     let Some(bin) = find_rustdesk_binary() else {
         return ActionResult::err("RustDesk is not installed.", None);

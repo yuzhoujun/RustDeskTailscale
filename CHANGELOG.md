@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.1] - 2026-12-21
+
+### Added
+- **Multi-Channel Peer Probe & Split Actions**: Concurrently probes TCP ports for RustDesk (`21118`/custom), RDP (`3389`/custom), and SSH (`22`/custom) on online peers, splitting the peer action column into **Direct**, **Virtual Screen (RDP)**, **Terminal (SSH)**, and **Ping**.
+- **Native RDP Virtual Screen Launcher**: Launches `mstsc.exe` on Windows, `xfreerdp3`/`xfreerdp`/`wlfreerdp`/`remmina` on Linux, and `rdp://` on macOS over Tailscale without touching headless server GPU drivers.
+- **Built-in SSH + SFTP + Resource Monitor Workbench**: Added a persistent multi-tab **Terminal** page powered by `@xterm/xterm` + `russh` + `russh-sftp`, featuring `~/.ssh/config` & key discovery, password/key auth, collapsible SFTP browser (drag-and-drop upload, download, mkdir, delete, dotfiles toggle, OSC 7 follow-terminal-folder), and a live bottom Linux resource bar (CPU, RAM, net RX/TX, uptime, users, disk usage with ≥90% critical highlighting).
+- **Selective-Platform Prerelease CI, AtomGit Source & Weekly Mirror Check**: Already landed on `main` (supports `-linux`/`-win`/`-mac`/`-win-linux` alpha/beta tags, AtomGit update/download source with prerelease fallback notice, and weekly `docs/mirrors.json` probing).
+
 ## [0.5.5] - 2026-12-19
 
 ### Fixed
