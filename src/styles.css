@@ -1462,3 +1462,110 @@ tbody tr:last-child td {
   color: var(--err);
   font-weight: 600;
 }
+
+/* v0.6.0-alpha.2 SFTP menu, chmod, properties, preview & muted terminal button */
+.btn-soft-muted {
+  color: var(--text-muted);
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.btn-soft-muted:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--text);
+}
+
+.sftp-row.selected {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--primary) 36%, transparent);
+}
+
+.sftp-ctx-menu {
+  position: fixed;
+  min-width: 220px;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  padding: 5px;
+  z-index: 1300;
+  font-size: 12.5px;
+}
+
+.sftp-ctx-item {
+  width: 100%;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.sftp-ctx-item:hover {
+  background: var(--bg-hover);
+}
+
+.sftp-ctx-item.danger:hover {
+  background: color-mix(in srgb, var(--err) 16%, transparent);
+  color: var(--err);
+}
+
+.sftp-ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+
+.prop-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 8px 12px;
+  font-size: 12.5px;
+  align-items: center;
+}
+
+.prop-label {
+  color: var(--text-muted);
+}
+
+.chmod-grid {
+  display: grid;
+  grid-template-columns: 90px repeat(3, 1fr);
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+}
+
+.chmod-head {
+  color: var(--text-muted);
+  font-weight: 600;
+  text-align: center;
+}
+
+.chmod-cell {
+  display: flex;
+  justify-content: center;
+}
+
+.preview-pre {
+  margin: 0;
+  padding: 12px;
+  max-height: 56vh;
+  overflow: auto;
+  background: #0c0e12;
+  color: #e4e4e7;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}

@@ -226,6 +226,7 @@ export interface PeerProbeResult {
 export interface SshConfigHint {
   matchedUser: string | null;
   matchedPort: number | null;
+  matchedKey: string | null;
   identityFiles: string[];
 }
 
@@ -274,6 +275,19 @@ export interface SftpEntry {
 export interface SftpListResult {
   cwd: string;
   entries: SftpEntry[];
+}
+
+export interface SftpEntryDetails {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  size: number;
+  uid: number | null;
+  gid: number | null;
+  mtime: number | null;
+  permissions: number | null;
+  linkTarget: string | null;
 }
 
 export interface SshDiskMetric {

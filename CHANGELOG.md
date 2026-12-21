@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.2] - 2026-12-21
+
+### Added
+- **Full SFTP Right-Click Context Menu**: Open (folder enter or UTF-8 text preview up to 512 KB), Download (files and recursive folders), Delete, Rename, Copy file path, Copy path to terminal, Properties modal (size, owner UID/GID, mtime, octal + symbolic mode, symlink target), and Permissions (`chmod`) 3x3 checkbox + octal editor.
+- **Middle-Click Path Injection & Toolbar Download**: Middle-clicking any SFTP entry inserts the safely POSIX-quoted remote path into the active terminal; added a dedicated Download button to the SFTP toolbar for the selected entry.
+- **Upload Same-Name Conflict Modal**: Checks `sftp_exists` before uploading via button or drag-and-drop, letting users choose **Overwrite**, **Keep Both**, or **Skip**.
+
+### Fixed
+- **SSH Login MOTD / Announcement Banner Lost on Connect**: Buffered early `"ssh-output"` events per `sessionId` until `xterm.js` finishes mounting so PAM `/etc/motd` banners appear completely.
+- **SSH Private Key Prefill Isolation**: Only prefills `keyPath` when `~/.ssh/config` explicitly matches that host (`matchedKey`); global keys remain selectable in the dropdown and tried automatically under Auto auth.
+- **Consistent Dashboard Terminal Button State**: Styled closed-SSH peers with a subtle dashed muted button and tooltip explaining that clicking lets you specify a custom SSH port.
+
 ## [0.6.0-alpha.1] - 2026-12-21
 
 ### Added

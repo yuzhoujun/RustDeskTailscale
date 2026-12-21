@@ -1,5 +1,5 @@
 use crate::models::{
-    SftpEntry, SftpListResult, SshClosedEvent, SshConfigHint, SshConnectRequest,
+    SftpEntry, SftpEntryDetails, SftpListResult, SshClosedEvent, SshConfigHint, SshConnectRequest,
     SshConnectResponse, SshDiskMetric, SshMetricsEvent, SshOutputEvent,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -177,13 +177,20 @@ pub fn get_ssh_config_hint(host_ip: &str, hostname: &str) -> SshConfigHint {
         SshConfigHint::default()
     };
 
-    // Keep only existing configured identity files first, then append standard defaults.
+    // Track explicit host-matched key separately so unrelated hosts do not prefill the same global key.
+    let mut matched_key = None;
     let mut existing = Vec::new();
     for p in hint.identity_files {
-        if Path::new(&p).is_file() && !existing.contains(&p) {
-            existing.push(p);
+        if Path::new(&p).is_file() {
+            if matched_key.is_none() {
+                matched_key = Some(p.clone());
+            }
+            if !existing.contains(&p) {
+                existing.push(p);
+            }
         }
     }
+    hint.matched_key = matched_key;
     if let Some(home) = dirs::home_dir() {
         let ssh_dir = home.join(".ssh");
         for name in ["id_ed25519", "id_rsa", "id_ecdsa"] {
@@ -854,6 +861,163 @@ impl SshManager {
         let dest = unique_download_path(&download_dir, filename);
         fs::write(&dest, bytes).map_err(|e| format!("Failed to save downloaded file: {}", e))?;
         Ok(dest.to_string_lossy().to_string())
+    }
+
+    pub async fn sftp_exists(&self, session_id: &str, path: &str) -> Result<bool, String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        sftp.try_exists(path)
+            .await
+            .map_err(|e| format!("Failed to check remote path: {}", e))
+    }
+
+    pub async fn sftp_stat(
+        &self,
+        session_id: &str,
+        path: &str,
+    ) -> Result<SftpEntryDetails, String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        let meta = sftp
+            .symlink_metadata(path)
+            .await
+            .map_err(|e| format!("Failed to read metadata: {}", e))?;
+        let link_target = if meta.is_symlink() {
+            sftp.read_link(path).await.ok().map(|s| s.to_string())
+        } else {
+            None
+        };
+        let name = path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/")
+            .to_string();
+        Ok(SftpEntryDetails {
+            name,
+            path: path.to_string(),
+            is_dir: meta.is_dir(),
+            is_symlink: meta.is_symlink(),
+            size: meta.size.unwrap_or(0),
+            uid: meta.uid,
+            gid: meta.gid,
+            mtime: meta.mtime,
+            permissions: meta.permissions,
+            link_target,
+        })
+    }
+
+    pub async fn sftp_chmod(
+        &self,
+        session_id: &str,
+        path: &str,
+        mode: u32,
+    ) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+        attrs.permissions = Some(mode & 0o7777);
+        sftp.set_metadata(path, attrs)
+            .await
+            .map_err(|e| format!("Failed to update permissions: {}", e))
+    }
+
+    pub async fn sftp_read_text(&self, session_id: &str, path: &str) -> Result<String, String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        let meta = sftp
+            .metadata(path)
+            .await
+            .map_err(|e| format!("Failed to inspect file: {}", e))?;
+        const MAX_PREVIEW_BYTES: u64 = 512 * 1024;
+        if meta.size.unwrap_or(0) > MAX_PREVIEW_BYTES {
+            return Err("File is larger than 512 KB. Please download it instead.".to_string());
+        }
+        let bytes = sftp
+            .read(path)
+            .await
+            .map_err(|e| format!("Failed to read file: {}", e))?;
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            return Err("Binary file cannot be previewed. Please download it instead.".to_string());
+        }
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    pub async fn sftp_download_entry(
+        &self,
+        session_id: &str,
+        remote_path: &str,
+        is_dir: bool,
+    ) -> Result<String, String> {
+        if !is_dir {
+            return self.sftp_download_file(session_id, remote_path).await;
+        }
+        let entry = self.get_entry(session_id).await?;
+        let folder_name = remote_path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("remote-folder");
+        let download_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = fs::create_dir_all(&download_dir);
+        let dest_root = unique_download_path(&download_dir, folder_name);
+        fs::create_dir_all(&dest_root)
+            .map_err(|e| format!("Failed to create local folder: {}", e))?;
+
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+
+        // Iterative BFS with depth cap 8 (skips symlinks to avoid cycles).
+        let mut queue: Vec<(String, PathBuf, usize)> = vec![(remote_path.to_string(), dest_root.clone(), 0)];
+        while let Some((cur_remote, cur_local, depth)) = queue.pop() {
+            if depth > 8 {
+                continue;
+            }
+            let items = sftp
+                .read_dir(&cur_remote)
+                .await
+                .map_err(|e| format!("Failed to list {}: {}", cur_remote, e))?;
+            for item in items {
+                let meta = item.metadata();
+                if meta.is_symlink() {
+                    continue;
+                }
+                let name = item.file_name().to_string();
+                let child_remote = join_remote_path(&cur_remote, &name);
+                let child_local = cur_local.join(&name);
+                if meta.is_dir() {
+                    fs::create_dir_all(&child_local)
+                        .map_err(|e| format!("Failed to create folder {}: {}", child_local.display(), e))?;
+                    queue.push((child_remote, child_local, depth + 1));
+                } else {
+                    let bytes = sftp
+                        .read(&child_remote)
+                        .await
+                        .map_err(|e| format!("Failed to download {}: {}", child_remote, e))?;
+                    fs::write(&child_local, bytes)
+                        .map_err(|e| format!("Failed to save {}: {}", child_local.display(), e))?;
+                }
+            }
+        }
+        Ok(dest_root.to_string_lossy().to_string())
     }
 }
 

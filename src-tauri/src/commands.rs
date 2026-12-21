@@ -3,8 +3,8 @@ use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
     LocaleSummary, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus, RuntimeInfo,
-    RustDeskDeployOptions, SftpListResult, SshConfigHint, SshConnectRequest, SshConnectResponse,
-    SystemHealthResult, TailscaleStatus, UpdateCheckResult,
+    RustDeskDeployOptions, SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest,
+    SshConnectResponse, SystemHealthResult, TailscaleStatus, UpdateCheckResult,
 };
 use crate::network;
 use crate::platform;
@@ -541,6 +541,56 @@ pub async fn sftp_download_file(
     remote_path: String,
 ) -> Result<String, String> {
     state.ssh.sftp_download_file(&session_id, &remote_path).await
+}
+
+#[tauri::command]
+pub async fn sftp_exists(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+) -> Result<bool, String> {
+    state.ssh.sftp_exists(&session_id, &path).await
+}
+
+#[tauri::command]
+pub async fn sftp_stat(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+) -> Result<SftpEntryDetails, String> {
+    state.ssh.sftp_stat(&session_id, &path).await
+}
+
+#[tauri::command]
+pub async fn sftp_chmod(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+    mode: u32,
+) -> Result<(), String> {
+    state.ssh.sftp_chmod(&session_id, &path, mode).await
+}
+
+#[tauri::command]
+pub async fn sftp_read_text(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+) -> Result<String, String> {
+    state.ssh.sftp_read_text(&session_id, &path).await
+}
+
+#[tauri::command]
+pub async fn sftp_download_entry(
+    state: State<'_, AppState>,
+    session_id: String,
+    remote_path: String,
+    is_dir: bool,
+) -> Result<String, String> {
+    state
+        .ssh
+        .sftp_download_entry(&session_id, &remote_path, is_dir)
+        .await
 }
 
 #[tauri::command]

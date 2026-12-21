@@ -385,6 +385,7 @@ pub struct PeerProbeResult {
 pub struct SshConfigHint {
     pub matched_user: Option<String>,
     pub matched_port: Option<u16>,
+    pub matched_key: Option<String>,
     pub identity_files: Vec<String>,
 }
 
@@ -449,6 +450,21 @@ pub struct SftpEntry {
 pub struct SftpListResult {
     pub cwd: String,
     pub entries: Vec<SftpEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpEntryDetails {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub mtime: Option<u32>,
+    pub permissions: Option<u32>,
+    pub link_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
