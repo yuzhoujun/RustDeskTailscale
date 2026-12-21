@@ -30,6 +30,11 @@ on:
         required: false
         type: boolean
         default: false
+      include_portable:
+        description: "Include portable ZIP (Windows) and AppImage (Linux)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -43,6 +48,7 @@ jobs:
       tag: ${{ steps.calc.outputs.tag }}
       is_prerelease: ${{ steps.calc.outputs.is_prerelease }}
       should_publish: ${{ steps.calc.outputs.should_publish }}
+      include_portable: ${{ steps.calc.outputs.include_portable }}
     steps:
       - name: Compute build matrix and release metadata
         id: calc
@@ -55,6 +61,7 @@ jobs:
           INPUT_WIN: ${{ inputs.build_windows }}
           INPUT_LINUX: ${{ inputs.build_linux }}
           INPUT_MAC: ${{ inputs.build_macos }}
+          INPUT_PORTABLE: ${{ inputs.include_portable }}
         run: |
           python3 - <<'PY'
           import json
@@ -74,12 +81,14 @@ jobs:
           version = ""
           is_pre = False
           should_publish = False
+          include_portable = False
 
           if event == "push" and ref.startswith("refs/tags/v"):
               tag = ref[len("refs/tags/"):]
               version = tag[1:] if tag.startswith("v") else tag
               is_pre = "-" in version
               should_publish = True
+              include_portable = not is_pre
 
               if is_pre:
                   low = version.lower()
@@ -114,6 +123,7 @@ jobs:
                   selected.append(ALL_PLATFORMS["linux"])
               if os.environ.get("INPUT_MAC", "false").lower() == "true":
                   selected.append(ALL_PLATFORMS["mac"])
+              include_portable = os.environ.get("INPUT_PORTABLE", "false").lower() == "true"
 
           if not selected:
               raise SystemExit("No platforms selected to build.")
@@ -125,8 +135,9 @@ jobs:
               f.write(f"tag={tag}\n")
               f.write(f"is_prerelease={'true' if is_pre else 'false'}\n")
               f.write(f"should_publish={'true' if should_publish else 'false'}\n")
+              f.write(f"include_portable={'true' if include_portable else 'false'}\n")
 
-          print(f"Plan: tag={tag!r} version={version!r} prerelease={is_pre} publish={should_publish} platforms={[p['platform'] for p in selected]}")
+          print(f"Plan: tag={tag!r} version={version!r} prerelease={is_pre} portable={include_portable} publish={should_publish} platforms={[p['platform'] for p in selected]}")
           PY
 
   build:
@@ -175,26 +186,35 @@ jobs:
             Copy-Item $nsis.FullName "release-assets/RustDeskTailscale-$ver-win-x64-setup.exe"
           }
 
-          $portableDir = "portable-staging"
-          New-Item -ItemType Directory -Force "$portableDir/locales" | Out-Null
-          Copy-Item "src-tauri/target/release/rustdesk-tailscale.exe" "$portableDir/RustDeskTailscale.exe"
-          Copy-Item "locales/*.json" "$portableDir/locales/"
-          Copy-Item "LICENSE" "$portableDir/LICENSE"
-          Copy-Item "THIRD_PARTY_NOTICES.md" "$portableDir/THIRD_PARTY_NOTICES.md"
-          New-Item -ItemType File -Force "$portableDir/.portable" | Out-Null
-          Compress-Archive -Path "$portableDir/*" -DestinationPath "release-assets/RustDeskTailscale-$ver-win-x64-portable.zip" -Force
+          if ("${{ needs.plan.outputs.include_portable }}" -eq "true") {
+            $portableDir = "portable-staging"
+            New-Item -ItemType Directory -Force "$portableDir/locales" | Out-Null
+            Copy-Item "src-tauri/target/release/rustdesk-tailscale.exe" "$portableDir/RustDeskTailscale.exe"
+            Copy-Item "locales/*.json" "$portableDir/locales/"
+            Copy-Item "LICENSE" "$portableDir/LICENSE"
+            Copy-Item "THIRD_PARTY_NOTICES.md" "$portableDir/THIRD_PARTY_NOTICES.md"
+            New-Item -ItemType File -Force "$portableDir/.portable" | Out-Null
+            Compress-Archive -Path "$portableDir/*" -DestinationPath "release-assets/RustDeskTailscale-$ver-win-x64-portable.zip" -Force
+          }
 
       - name: Build Linux DEB & AppImage
         if: matrix.os == 'ubuntu-22.04'
         run: |
-          npm run tauri build -- --bundles deb,appimage
           VER="${{ needs.plan.outputs.version }}"
           mkdir -p release-assets
-          find src-tauri/target/release/bundle/deb -maxdepth 1 -name "RustDeskTailscale*.deb" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb" \;
-          find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "RustDeskTailscale*.AppImage" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage" \;
-          ls -lh release-assets/
-          test -s "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb"
-          test -s "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage"
+          if [ "${{ needs.plan.outputs.include_portable }}" = "true" ]; then
+            npm run tauri build -- --bundles deb,appimage
+            find src-tauri/target/release/bundle/deb -maxdepth 1 -name "RustDeskTailscale*.deb" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb" \;
+            find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "RustDeskTailscale*.AppImage" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage" \;
+            ls -lh release-assets/
+            test -s "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb"
+            test -s "release-assets/RustDeskTailscale-${VER}-linux-x86_64.AppImage"
+          else
+            npm run tauri build -- --bundles deb
+            find src-tauri/target/release/bundle/deb -maxdepth 1 -name "RustDeskTailscale*.deb" -exec cp {} "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb" \;
+            ls -lh release-assets/
+            test -s "release-assets/RustDeskTailscale-${VER}-linux-amd64.deb"
+          fi
 
       - name: Build macOS DMG
         if: matrix.os == 'macos-latest'
