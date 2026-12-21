@@ -154,7 +154,11 @@ let refreshInFlight: Promise<void> | null = null;
 function installNativeDesktopGuards() {
   document.addEventListener("contextmenu", (e) => {
     const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.closest("#terminal-mount"))) {
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        (target.tagName === "TEXTAREA" && !target.classList.contains("xterm-helper-textarea")))
+    ) {
       return;
     }
     e.preventDefault();
@@ -837,11 +841,21 @@ function renderDashboard(env: EnvOverview): string {
             const probe = state.probeMap[p.tailscaleIp];
             const rdReady = p.online && (probe ? probe.rustdeskOpen : true);
             const rdpReady = p.online && !!probe?.rdpOpen;
+            const hasSavedSsh = Boolean(
+              state.config.peerSshPorts?.[p.hostname] || state.config.peerSshUsers?.[p.hostname]
+            );
             const sshKnownOpen = p.online && probe?.sshOpen === true;
             const sshKnownClosed = p.online && probe !== undefined && !probe.sshOpen;
-            const sshBtnCls = sshKnownOpen ? "btn-accent" : sshKnownClosed ? "btn-soft-muted" : "";
+            const sshDisabled = !p.online || (sshKnownClosed && !hasSavedSsh);
+            const sshBtnCls = sshKnownOpen
+              ? "btn-accent"
+              : sshKnownClosed && hasSavedSsh
+              ? "btn-warn-outline"
+              : "";
             const sshTip = sshKnownClosed
-              ? t("dashboard.btn.terminal_closed_tip")
+              ? hasSavedSsh
+                ? t("dashboard.btn.terminal_warn_tip")
+                : t("dashboard.btn.terminal_closed_tip")
               : `SSH ${state.config.peerSshPorts?.[p.hostname] ?? 22}`;
             const ipv6Line = p.ipv6
               ? `<span class="ip-copy-chip ipv6" data-copy-ip="${escapeHtml(p.ipv6)}" title="${escapeHtml(p.ipv6)}">${escapeHtml(p.ipv6)}</span>`
@@ -869,7 +883,7 @@ function renderDashboard(env: EnvOverview): string {
                   <div class="toolbar peer-actions">
                     <button class="btn ${rdReady ? "btn-primary" : ""} btn-sm" data-connect-idx="${idx}" ${rdReady ? "" : "disabled"} title="RustDesk ${port}">${escapeHtml(t("dashboard.btn.connect"))}</button>
                     <button class="btn ${rdpReady ? "btn-accent" : ""} btn-sm" data-rdp-idx="${idx}" ${rdpReady ? "" : "disabled"} title="RDP ${state.config.peerRdpPorts?.[p.hostname] ?? 3389}">${escapeHtml(t("dashboard.btn.rdp"))}</button>
-                    <button class="btn ${sshBtnCls} btn-sm" data-ssh-idx="${idx}" ${p.online ? "" : "disabled"} title="${escapeHtml(sshTip)}">${escapeHtml(t("dashboard.btn.terminal"))}</button>
+                    <button class="btn ${sshBtnCls} btn-sm" data-ssh-idx="${idx}" ${sshDisabled ? "disabled" : ""} title="${escapeHtml(sshTip)}">${escapeHtml(t("dashboard.btn.terminal"))}</button>
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
                 </td>
@@ -1489,7 +1503,7 @@ function renderSettings(): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.2")} • MIT</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.3")} • MIT</span>
       </div>
       <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
     </div>
@@ -1689,7 +1703,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.2")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.3")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>

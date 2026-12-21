@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.3] - 2026-12-22
+
+### Added
+- **Custom Localized Terminal & SFTP Blank-Area Context Menus**: Replaced native WebView2 right-click menus with app-localized menus for Terminal (**Copy**, **Paste**, **Select All**, **Clear Terminal**) and SFTP blank space (**Refresh**, **New Folder**, **Upload File**, **Copy current folder path**, **Copy folder path to terminal**).
+- **Smart Cross-Platform Terminal Copy & Paste**: Supports `Ctrl+Shift+C`/`Ctrl+Shift+V`, `Ctrl+V`, `Cmd+C`/`Cmd+V` (macOS), and smart `Ctrl+C` (copies when text is selected, sends `SIGINT` otherwise).
+- **Blank-Area Middle-Click**: Middle-clicking empty space in the SFTP browser sends the current directory path safely into the active terminal.
+
+### Changed
+- **Crisp SVG Icons in SFTP Workbench**: Replaced Unicode/emoji glyphs in the SFTP toolbar, file list rows, hover actions, and context menus with Lucide-style stroke SVG icons matching the sidebar.
+- **3-State Solid Terminal Button**: Removed dashed borders—blue solid when SSH port is open, amber solid when a custom SSH config is saved but unreachable, and standard solid disabled grey-white when no SSH service is detected.
+
 ## [0.6.0-alpha.2] - 2026-12-21
 
 ### Added

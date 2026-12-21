@@ -1463,16 +1463,60 @@ tbody tr:last-child td {
   font-weight: 600;
 }
 
-/* v0.6.0-alpha.2 SFTP menu, chmod, properties, preview & muted terminal button */
-.btn-soft-muted {
-  color: var(--text-muted);
-  border-style: dashed;
-  opacity: 0.78;
+/* v0.6.0-alpha.3 SFTP SVG icons, custom menus & 3-state solid terminal button */
+.btn-warn-outline {
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg-elev));
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
 }
 
-.btn-soft-muted:hover:not(:disabled) {
-  opacity: 1;
-  color: var(--text);
+.btn-warn-outline:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn) 22%, var(--bg-elev));
+}
+
+.sftp-tool-btn svg,
+.sftp-icon svg,
+.sftp-mini-btn svg,
+.sftp-ctx-item svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.sftp-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.sftp-icon.is-dir {
+  color: #f59e0b;
+}
+
+.sftp-icon.is-link {
+  color: var(--accent);
+}
+
+.sftp-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sftp-ctx-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sftp-ctx-item:disabled:hover {
+  background: transparent;
+}
+
+.sftp-ctx-kbd {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 
 .sftp-row.selected {

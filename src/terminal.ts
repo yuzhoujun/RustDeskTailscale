@@ -69,6 +69,30 @@ let pendingPrefill: {
   detectedKeys: [],
 };
 
+const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+
+const SFTP_ICONS = {
+  up: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>`,
+  home: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>`,
+  refresh: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/></svg>`,
+  mkdir: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`,
+  upload: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.7 21.7 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
+  folder: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+  file: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+  link: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
+  trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+  rename: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>`,
+  copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+  sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
+  paste: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>`,
+  clear: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M8 6V4h8v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+};
+
 const sessions = new Map<string, TermSession>();
 // Buffers early ssh-output chunks (e.g. PAM /etc/motd banners) arriving before xterm mounts.
 const earlyOutputQueue = new Map<string, string[]>();
@@ -222,33 +246,125 @@ function sendPathToTerminal(s: TermSession, remotePath: string) {
   callbacks?.showToast(t("term.sftp_path_sent"));
 }
 
-function openContextMenu(s: TermSession, entry: SftpEntry, x: number, y: number) {
-  closeContextMenu();
+function placeContextMenu(menu: HTMLElement, x: number, y: number) {
   if (!mountEl) return;
-  const menu = document.createElement("div");
-  menu.id = "sftp-ctx-menu";
-  menu.className = "sftp-ctx-menu";
-  menu.innerHTML = `
-    <button class="sftp-ctx-item" data-ctx="open">📂 <span>${esc(t("term.ctx_open"))}</span></button>
-    <button class="sftp-ctx-item" data-ctx="download">↓ <span>${esc(t("term.ctx_download"))}</span></button>
-    <div class="sftp-ctx-sep"></div>
-    <button class="sftp-ctx-item danger" data-ctx="delete">🗑 <span>${esc(t("term.ctx_delete"))}</span></button>
-    <button class="sftp-ctx-item" data-ctx="rename">✎ <span>${esc(t("term.ctx_rename"))}</span></button>
-    <div class="sftp-ctx-sep"></div>
-    <button class="sftp-ctx-item" data-ctx="copy-path">📋 <span>${esc(t("term.ctx_copy_path"))}</span></button>
-    <button class="sftp-ctx-item" data-ctx="copy-term">▸ <span>${esc(t("term.ctx_copy_to_term"))}</span></button>
-    <div class="sftp-ctx-sep"></div>
-    <button class="sftp-ctx-item" data-ctx="props">ⓘ <span>${esc(t("term.ctx_properties"))}</span></button>
-    <button class="sftp-ctx-item" data-ctx="perms">⚙ <span>${esc(t("term.ctx_permissions"))}</span></button>
-  `;
   mountEl.appendChild(menu);
-
-  // Clamp menu within viewport
   const rect = menu.getBoundingClientRect();
   const left = Math.min(x, window.innerWidth - rect.width - 8);
   const top = Math.min(y, window.innerHeight - rect.height - 8);
   menu.style.left = `${Math.max(8, left)}px`;
   menu.style.top = `${Math.max(8, top)}px`;
+}
+
+function openTerminalContextMenu(s: TermSession, x: number, y: number) {
+  closeContextMenu();
+  const hasSel = s.term.hasSelection();
+  const copyKbd = isMac ? "Cmd+C" : "Ctrl+Shift+C";
+  const pasteKbd = isMac ? "Cmd+V" : "Ctrl+Shift+V";
+  const menu = document.createElement("div");
+  menu.id = "sftp-ctx-menu";
+  menu.className = "sftp-ctx-menu";
+  menu.innerHTML = `
+    <button class="sftp-ctx-item" data-tctx="copy" ${hasSel ? "" : "disabled"}>${SFTP_ICONS.copy}<span>${esc(t("term.ctx_copy"))}</span><span class="sftp-ctx-kbd">${copyKbd}</span></button>
+    <button class="sftp-ctx-item" data-tctx="paste" ${s.closed ? "disabled" : ""}>${SFTP_ICONS.paste}<span>${esc(t("term.ctx_paste"))}</span><span class="sftp-ctx-kbd">${pasteKbd}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-tctx="select-all">${SFTP_ICONS.info}<span>${esc(t("term.ctx_select_all"))}</span></button>
+    <button class="sftp-ctx-item" data-tctx="clear">${SFTP_ICONS.clear}<span>${esc(t("term.ctx_clear"))}</span></button>
+  `;
+  placeContextMenu(menu, x, y);
+
+  menu.querySelectorAll<HTMLElement>("[data-tctx]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.tctx;
+      closeContextMenu();
+      if (act === "copy") {
+        const txt = s.term.getSelection();
+        if (txt) {
+          await navigator.clipboard.writeText(txt);
+          s.term.clearSelection();
+          callbacks?.showToast(t("msg.copied_text"));
+        }
+      } else if (act === "paste") {
+        if (!s.closed) {
+          try {
+            const txt = await navigator.clipboard.readText();
+            if (txt) void invoke("ssh_write", { sessionId: s.id, data: txt });
+          } catch {
+            // Ignore clipboard read error
+          }
+        }
+      } else if (act === "select-all") {
+        s.term.selectAll();
+      } else if (act === "clear") {
+        s.term.clear();
+      }
+      s.term.focus();
+    });
+  });
+}
+
+function openSftpBlankContextMenu(s: TermSession, x: number, y: number) {
+  closeContextMenu();
+  const menu = document.createElement("div");
+  menu.id = "sftp-ctx-menu";
+  menu.className = "sftp-ctx-menu";
+  menu.innerHTML = `
+    <button class="sftp-ctx-item" data-bctx="refresh">${SFTP_ICONS.refresh}<span>${esc(t("term.sftp_refresh"))}</span></button>
+    <button class="sftp-ctx-item" data-bctx="mkdir">${SFTP_ICONS.mkdir}<span>${esc(t("term.sftp_mkdir"))}</span></button>
+    <button class="sftp-ctx-item" data-bctx="upload">${SFTP_ICONS.upload}<span>${esc(t("term.sftp_upload"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-bctx="copy-cwd">${SFTP_ICONS.copy}<span>${esc(t("term.ctx_copy_cwd"))}</span></button>
+    <button class="sftp-ctx-item" data-bctx="copy-cwd-term">${SFTP_ICONS.terminal}<span>${esc(t("term.ctx_copy_cwd_to_term"))}</span></button>
+  `;
+  placeContextMenu(menu, x, y);
+
+  menu.querySelectorAll<HTMLElement>("[data-bctx]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.bctx;
+      closeContextMenu();
+      if (act === "refresh") {
+        await loadSftpDir(s.id, s.cwd);
+      } else if (act === "mkdir") {
+        const name = window.prompt(t("term.sftp_mkdir_prompt"));
+        if (!name || !name.trim()) return;
+        const target = joinRemotePath(s.cwd, name.trim());
+        try {
+          await invoke("sftp_mkdir", { sessionId: s.id, path: target });
+          await loadSftpDir(s.id, s.cwd);
+        } catch (err) {
+          callbacks?.showToast(String(err), true);
+        }
+      } else if (act === "upload") {
+        mountEl?.querySelector<HTMLInputElement>("#sftp-file-input")?.click();
+      } else if (act === "copy-cwd") {
+        await navigator.clipboard.writeText(s.cwd);
+        callbacks?.showToast(t("term.sftp_path_copied"));
+      } else if (act === "copy-cwd-term") {
+        sendPathToTerminal(s, s.cwd);
+      }
+    });
+  });
+}
+
+function openContextMenu(s: TermSession, entry: SftpEntry, x: number, y: number) {
+  closeContextMenu();
+  const menu = document.createElement("div");
+  menu.id = "sftp-ctx-menu";
+  menu.className = "sftp-ctx-menu";
+  menu.innerHTML = `
+    <button class="sftp-ctx-item" data-ctx="open">${entry.isDir ? SFTP_ICONS.folder : SFTP_ICONS.file}<span>${esc(t("term.ctx_open"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="download">${SFTP_ICONS.download}<span>${esc(t("term.ctx_download"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item danger" data-ctx="delete">${SFTP_ICONS.trash}<span>${esc(t("term.ctx_delete"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="rename">${SFTP_ICONS.rename}<span>${esc(t("term.ctx_rename"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-ctx="copy-path">${SFTP_ICONS.copy}<span>${esc(t("term.ctx_copy_path"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="copy-term">${SFTP_ICONS.terminal}<span>${esc(t("term.ctx_copy_to_term"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-ctx="props">${SFTP_ICONS.info}<span>${esc(t("term.ctx_properties"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="perms">${SFTP_ICONS.sliders}<span>${esc(t("term.ctx_permissions"))}</span></button>
+  `;
+  placeContextMenu(menu, x, y);
 
   menu.querySelectorAll<HTMLElement>("[data-ctx]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -554,12 +670,12 @@ function renderSftp() {
           .map(
             (e, idx) => `
           <div class="sftp-row ${s.selectedPath === e.path ? "selected" : ""}" data-sftp-idx="${idx}" title="${esc(e.path)}">
-            <span class="sftp-icon">${e.isDir ? "📁" : e.isSymlink ? "🔗" : "📄"}</span>
+            <span class="sftp-icon ${e.isDir ? "is-dir" : e.isSymlink ? "is-link" : ""}">${e.isDir ? SFTP_ICONS.folder : e.isSymlink ? SFTP_ICONS.link : SFTP_ICONS.file}</span>
             <span class="sftp-name">${esc(e.name)}</span>
             <span class="sftp-size mono">${e.isDir ? "" : esc(formatSize(e.size))}</span>
             <span class="sftp-row-actions">
-              <button class="sftp-mini-btn" data-sftp-dl="${idx}" title="${esc(t("term.ctx_download"))}">↓</button>
-              <button class="sftp-mini-btn danger" data-sftp-del="${idx}" title="${esc(t("term.ctx_delete"))}">×</button>
+              <button class="sftp-mini-btn" data-sftp-dl="${idx}" title="${esc(t("term.ctx_download"))}">${SFTP_ICONS.download}</button>
+              <button class="sftp-mini-btn danger" data-sftp-del="${idx}" title="${esc(t("term.ctx_delete"))}">${SFTP_ICONS.trash}</button>
             </span>
           </div>`
           )
@@ -567,13 +683,13 @@ function renderSftp() {
 
   sftpWrap.innerHTML = `
     <div class="sftp-toolbar">
-      <button class="sftp-tool-btn" id="sftp-up" title="${esc(t("term.sftp_up"))}">↑</button>
-      <button class="sftp-tool-btn" id="sftp-home" title="${esc(t("term.sftp_home"))}">~</button>
-      <button class="sftp-tool-btn" id="sftp-refresh" title="${esc(t("term.sftp_refresh"))}">⟳</button>
-      <button class="sftp-tool-btn" id="sftp-mkdir" title="${esc(t("term.sftp_mkdir"))}">+</button>
-      <button class="sftp-tool-btn" id="sftp-upload" title="${esc(t("term.sftp_upload"))}">⇪</button>
-      <button class="sftp-tool-btn" id="sftp-download" title="${esc(t("term.sftp_download"))}">↓</button>
-      <button class="sftp-tool-btn ${s.showHidden ? "active" : ""}" id="sftp-hidden" title="${esc(t("term.sftp_hidden"))}">.*</button>
+      <button class="sftp-tool-btn" id="sftp-up" title="${esc(t("term.sftp_up"))}">${SFTP_ICONS.up}</button>
+      <button class="sftp-tool-btn" id="sftp-home" title="${esc(t("term.sftp_home"))}">${SFTP_ICONS.home}</button>
+      <button class="sftp-tool-btn" id="sftp-refresh" title="${esc(t("term.sftp_refresh"))}">${SFTP_ICONS.refresh}</button>
+      <button class="sftp-tool-btn" id="sftp-mkdir" title="${esc(t("term.sftp_mkdir"))}">${SFTP_ICONS.mkdir}</button>
+      <button class="sftp-tool-btn" id="sftp-upload" title="${esc(t("term.sftp_upload"))}">${SFTP_ICONS.upload}</button>
+      <button class="sftp-tool-btn" id="sftp-download" title="${esc(t("term.sftp_download"))}">${SFTP_ICONS.download}</button>
+      <button class="sftp-tool-btn ${s.showHidden ? "active" : ""}" id="sftp-hidden" title="${esc(t("term.sftp_hidden"))}">${s.showHidden ? SFTP_ICONS.eye : SFTP_ICONS.eyeOff}</button>
       <input type="file" id="sftp-file-input" multiple class="hidden" />
     </div>
     <input class="sftp-path mono" id="sftp-path-input" value="${esc(s.cwd)}" />
@@ -630,6 +746,23 @@ function renderSftp() {
 
   const dropZone = sftpWrap.querySelector<HTMLElement>("#sftp-drop-zone");
   dropZone?.addEventListener("scroll", closeContextMenu);
+  dropZone?.addEventListener("mousedown", (e) => {
+    if (e.button === 1 && !(e.target as HTMLElement).closest(".sftp-row")) {
+      e.preventDefault();
+    }
+  });
+  dropZone?.addEventListener("auxclick", (e) => {
+    if (e.button === 1 && !(e.target as HTMLElement).closest(".sftp-row")) {
+      e.preventDefault();
+      sendPathToTerminal(s, s.cwd);
+    }
+  });
+  dropZone?.addEventListener("contextmenu", (e) => {
+    if ((e.target as HTMLElement).closest(".sftp-row")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSftpBlankContextMenu(s, e.clientX, e.clientY);
+  });
   dropZone?.addEventListener("dragover", (e) => {
     e.preventDefault();
     dropZone.classList.add("drag-over");
@@ -946,6 +1079,50 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
     if (!session.closed) {
       void invoke("ssh_write", { sessionId: session.id, data });
     }
+  });
+
+  // Smart cross-platform copy/paste shortcuts matching native terminal behavior.
+  term.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== "keydown") return true;
+    const key = ev.key.toLowerCase();
+    const mod = isMac ? ev.metaKey : ev.ctrlKey;
+
+    if (mod && key === "c") {
+      if (ev.shiftKey || isMac) {
+        if (term.hasSelection()) {
+          void navigator.clipboard.writeText(term.getSelection());
+          term.clearSelection();
+          callbacks?.showToast(t("msg.copied_text"));
+        }
+        return false;
+      }
+      // Smart Ctrl+C on Win/Linux: copy when text selected, send SIGINT otherwise.
+      if (term.hasSelection()) {
+        void navigator.clipboard.writeText(term.getSelection());
+        term.clearSelection();
+        callbacks?.showToast(t("msg.copied_text"));
+        return false;
+      }
+      return true;
+    }
+
+    if (mod && key === "v") {
+      ev.preventDefault();
+      if (!session.closed) {
+        void navigator.clipboard.readText().then((txt) => {
+          if (txt) void invoke("ssh_write", { sessionId: session.id, data: txt });
+        });
+      }
+      return false;
+    }
+
+    return true;
+  });
+
+  paneEl.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openTerminalContextMenu(session, ev.clientX, ev.clientY);
   });
 
   sessions.set(session.id, session);
