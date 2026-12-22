@@ -450,6 +450,8 @@ pub struct SshConnectRequest {
     pub rows: u32,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub startup_shell: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -698,6 +700,8 @@ pub struct SavedSession {
     pub is_custom_host: bool,
     #[serde(default)]
     pub linked_host: Option<String>,
+    #[serde(default)]
+    pub startup_shell: Option<String>,
     #[serde(default)]
     pub updated_at: i64,
 }

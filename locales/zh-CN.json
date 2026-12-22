@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-alpha.7",
+    "version": "0.6.0-alpha.8",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -484,5 +484,20 @@
   "term.rdp_connect_title": "新建 RDP 连接",
   "term.rdp_cred_shared_hint": "已保存的账号密码与 SSH 通用互通（RDP 不支持 SSH 私钥）。",
   "term.rdp_user_optional_hint": "留空则在系统远程桌面窗口中输入",
-  "term.rdp_btn_launch": "启动 RDP"
+  "term.rdp_btn_launch": "启动 RDP",
+  "term.startup_shell": "启动 Shell",
+  "term.shell_default": "跟随服务端默认",
+  "term.auth_tab_auto": "自动",
+  "term.auth_tab_key": "密钥登录",
+  "term.auth_tab_password": "密码登录",
+  "term.quick_cred": "快捷凭据 / 配置预设",
+  "term.key_source": "密钥 / SSH 配置",
+  "term.optgroup_saved_creds": "已保存账号（密码）",
+  "term.optgroup_bound_keys": "已绑定设备私钥",
+  "term.optgroup_ssh_config": "~/.ssh/config 预设",
+  "term.optgroup_local_keys": "本机 ~/.ssh 私钥",
+  "term.local_ssh_section": "在系统终端中打开历史 SSH",
+  "term.local_ssh_launched": "已在系统终端中打开 {target}。",
+  "term.home_group_rdp": "已保存 RDP 会话",
+  "term.home_group_ssh": "已保存 SSH 会话"
 }

@@ -453,6 +453,7 @@ pub fn run() {
             commands::local_shell_write,
             commands::local_shell_resize,
             commands::local_shell_close,
+            commands::open_external_ssh_terminal,
             commands::sftp_download_entry,
             commands::vault_get_snapshot,
             commands::vault_unlock,

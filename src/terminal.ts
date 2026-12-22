@@ -31,8 +31,10 @@ import type {
 interface WorkbenchCallbacks {
   showToast: (text: string, isError?: boolean) => void;
   onSessionCountChange: (count: number) => void;
+  onOpenTerminalTab: () => void;
+  getModalRoot: () => HTMLElement | null;
   getSavedSshPrefs: (hostname: string) => { user?: string; port?: number };
-  saveSshPrefs: (hostname: string, user: string, port: number) => void;
+  saveSshPrefs: (hostname: string, user: string, port: number, hostIp?: string) => void;
   getPeers: () => PeerInfo[];
   getVault: () => VaultSnapshot;
   setVault: (snap: VaultSnapshot) => void;
@@ -108,6 +110,7 @@ let pendingPrefill: {
   port: number;
   username: string;
   label: string;
+  startupShell: string;
   authType: "auto" | "key" | "password";
   keyPath: string;
   detectedKeys: string[];
@@ -122,6 +125,7 @@ let pendingPrefill: {
   port: 22,
   username: "",
   label: "",
+  startupShell: "default",
   authType: "auto",
   keyPath: "",
   detectedKeys: [],
@@ -298,12 +302,55 @@ function formatMtime(mtime: number | null): string {
   return new Date(mtime * 1000).toLocaleString();
 }
 
+function isWindowsSftpPath(p: string): boolean {
+  return /^\/[A-Za-z]:(\/|$)/.test(p) || /^[A-Za-z]:[\\/]/.test(p);
+}
+
+function formatDisplayRemotePath(p: string): string {
+  const raw = p.trim();
+  if (!raw) return "/";
+  const winMatch = raw.match(/^\/?([A-Za-z]):(?:\/(.*))?$/);
+  if (winMatch) {
+    const drive = winMatch[1].toUpperCase();
+    const rest = (winMatch[2] ?? "").replace(/\/+/g, "\\").replace(/\\+$/, "");
+    return rest ? `${drive}:\\${rest}` : `${drive}:\\`;
+  }
+  if (/^[A-Za-z]:\\/.test(raw)) {
+    const drive = raw[0].toUpperCase();
+    const rest = raw.slice(2).replace(/\\+/g, "\\").replace(/\\+$/, "");
+    return rest ? `${drive}:${rest}` : `${drive}:\\`;
+  }
+  return raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+}
+
+function toSftpRequestPath(input: string): string {
+  const raw = input.trim();
+  if (!raw) return "/";
+  const winMatch = raw.match(/^([A-Za-z]):(?:[\\/](.*))?$/);
+  if (winMatch) {
+    const drive = winMatch[1].toUpperCase();
+    const rest = (winMatch[2] ?? "").replace(/\\+/g, "/").replace(/^\/+|\/+$/g, "");
+    return rest ? `/${drive}:/${rest}` : `/${drive}:/`;
+  }
+  return raw;
+}
+
 function joinRemotePath(dir: string, name: string): string {
   const clean = dir.replace(/\/+$/, "");
+  if (/^\/[A-Za-z]:$/.test(clean)) {
+    return `${clean}/${name}`;
+  }
   return clean ? `${clean}/${name}` : `/${name}`;
 }
 
 function shellQuotePath(path: string): string {
+  if (isWindowsSftpPath(path)) {
+    const winPath = formatDisplayRemotePath(path);
+    if (/[\s&|<>^%()]/.test(winPath)) {
+      return `"${winPath.replace(/"/g, '\\"')}"`;
+    }
+    return winPath;
+  }
   if (/^[A-Za-z0-9._/@:+-]+$/.test(path)) {
     return path;
   }
@@ -318,15 +365,20 @@ function splitNameExt(filename: string): { stem: string; ext: string } {
 
 function parentDir(path: string): string {
   const cleaned = path.replace(/\/+$/, "");
+  if (/^\/[A-Za-z]:$/.test(cleaned)) return `${cleaned}/`;
   if (!cleaned || cleaned === "/") return "/";
   const idx = cleaned.lastIndexOf("/");
   if (idx <= 0) return "/";
-  return cleaned.slice(0, idx);
+  const parent = cleaned.slice(0, idx);
+  return /^\/[A-Za-z]:$/.test(parent) ? `${parent}/` : parent;
 }
 
 function normalizeRemotePath(raw: string, homeDir: string): string | null {
   let p = raw.trim().replace(/[)\],;]+$/, "");
   if (!p || p.length > 300 || /[\x00-\x1f"'`<>]/.test(p)) return null;
+  if (/^[A-Za-z]:[\\/]/.test(p) || /^[A-Za-z]:$/.test(p)) {
+    return toSftpRequestPath(p);
+  }
   if (p === "~") {
     p = homeDir || "/";
   } else if (p.startsWith("~/")) {
@@ -334,6 +386,7 @@ function normalizeRemotePath(raw: string, homeDir: string): string | null {
     p = `${base}${p.slice(1)}`;
   }
   if (!p.startsWith("/")) return null;
+  if (/^\/[A-Za-z]:\/?$/.test(p)) return `${p.slice(0, 3)}/`;
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
 }
 
@@ -362,7 +415,7 @@ function extractTerminalCwd(combined: string, homeDir: string): string | null {
     }
   }
 
-  // Tier 3: Standard POSIX shell prompt (e.g. "(base) user@host:~/projects$ ")
+  // Tier 3: Standard POSIX or Windows CMD/PowerShell prompt
   const stripped = combined
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
@@ -370,6 +423,10 @@ function extractTerminalCwd(combined: string, homeDir: string): string | null {
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 3); i--) {
     const line = lines[i].trimEnd();
     if (!line) continue;
+    const winPm = line.match(/(?:^|\s)(?:PS\s+)?([A-Za-z]:\\[^>*?"<>|\r\n]*)>\s*$/);
+    if (winPm) {
+      return normalizeRemotePath(winPm[1], homeDir);
+    }
     const pm = line.match(/(?:^|\s)[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:(~(?:\/[^$#\r\n]*)?|\/[^$#\r\n]*)\s*[$#]\s*$/);
     if (pm) {
       return normalizeRemotePath(pm[1], homeDir);
@@ -416,8 +473,13 @@ function fitActiveSession() {
   });
 }
 
+function getModalContainer(): HTMLElement | null {
+  return callbacks?.getModalRoot() ?? mountEl;
+}
+
 function closeContextMenu() {
   mountEl?.querySelector("#sftp-ctx-menu")?.remove();
+  document.querySelector("#sftp-ctx-menu")?.remove();
 }
 
 function closeSubModal(force = false) {
@@ -425,7 +487,7 @@ function closeSubModal(force = false) {
     return;
   }
   activeEditorBeforeClose = null;
-  const host = mountEl?.querySelector<HTMLElement>("#term-sub-modal");
+  const host = getModalContainer()?.querySelector<HTMLElement>("#term-sub-modal");
   if (host) {
     host.classList.add("hidden");
     host.innerHTML = "";
@@ -434,7 +496,7 @@ function closeSubModal(force = false) {
 
 function showSubModal(html: string): HTMLElement | null {
   activeEditorBeforeClose = null;
-  const host = mountEl?.querySelector<HTMLElement>("#term-sub-modal");
+  const host = getModalContainer()?.querySelector<HTMLElement>("#term-sub-modal");
   if (!host) return null;
   host.innerHTML = `<div class="modal-backdrop" id="term-sub-backdrop">${html}</div>`;
   host.classList.remove("hidden");
@@ -549,7 +611,7 @@ function openSftpBlankContextMenu(s: TermSession, x: number, y: number) {
       } else if (act === "upload") {
         mountEl?.querySelector<HTMLInputElement>("#sftp-file-input")?.click();
       } else if (act === "copy-cwd") {
-        await navigator.clipboard.writeText(s.cwd);
+        await navigator.clipboard.writeText(formatDisplayRemotePath(s.cwd));
         callbacks?.showToast(t("term.sftp_path_copied"));
       } else if (act === "copy-cwd-term") {
         sendPathToTerminal(s, s.cwd);
@@ -630,7 +692,7 @@ function openContextMenu(s: TermSession, entry: SftpEntry, x: number, y: number)
           callbacks?.showToast(String(err), true);
         }
       } else if (act === "copy-path") {
-        await navigator.clipboard.writeText(entry.path);
+        await navigator.clipboard.writeText(formatDisplayRemotePath(entry.path));
         callbacks?.showToast(t("term.sftp_path_copied"));
       } else if (act === "copy-term") {
         sendPathToTerminal(s, entry.path);
@@ -673,15 +735,16 @@ async function openSftpEntry(s: TermSession, entry: SftpEntry) {
         </div>
       </div>
     `);
-    mountEl?.querySelector("#preview-ext")?.addEventListener("click", () => {
+    const previewHost = getModalContainer();
+    previewHost?.querySelector("#preview-ext")?.addEventListener("click", () => {
       closeSubModal(true);
       void openExternalEditor(s, entry.path);
     });
-    mountEl?.querySelector("#preview-edit")?.addEventListener("click", () => {
+    previewHost?.querySelector("#preview-edit")?.addEventListener("click", () => {
       closeSubModal(true);
       void openBuiltinEditor(s, entry.path, entry.name, content);
     });
-    mountEl?.querySelector("#preview-dl")?.addEventListener("click", () => {
+    previewHost?.querySelector("#preview-dl")?.addEventListener("click", () => {
       closeSubModal(true);
       void downloadRemoteEntry(s, entry);
     });
@@ -1234,7 +1297,7 @@ function renderSftp() {
       <button class="sftp-tool-btn ${s.showHidden ? "active" : ""}" id="sftp-hidden" title="${esc(t("term.sftp_hidden"))}">${s.showHidden ? SFTP_ICONS.eye : SFTP_ICONS.eyeOff}</button>
       <input type="file" id="sftp-file-input" multiple class="hidden" />
     </div>
-    <input class="sftp-path mono" id="sftp-path-input" value="${esc(s.cwd)}" />
+    <input class="sftp-path mono" id="sftp-path-input" value="${esc(formatDisplayRemotePath(s.cwd))}" />
     <div class="sftp-list" id="sftp-drop-zone">${listHtml}</div>
     <label class="sftp-follow">
       <input type="checkbox" id="sftp-follow-cwd" ${s.followCwd ? "checked" : ""} />
@@ -1254,7 +1317,7 @@ function renderSftp() {
   });
   const pathInput = sftpWrap.querySelector<HTMLInputElement>("#sftp-path-input");
   pathInput?.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") void loadSftpDir(s.id, pathInput.value.trim() || "/");
+    if (ev.key === "Enter") void loadSftpDir(s.id, toSftpRequestPath(pathInput.value));
   });
   sftpWrap.querySelector("#sftp-new-file")?.addEventListener("click", () => void promptCreateNewFile(s, s.cwd));
   sftpWrap.querySelector("#sftp-mkdir")?.addEventListener("click", async () => {
@@ -1517,7 +1580,50 @@ function renderHomePane() {
             (!s.isCustomHost && (s.host === p.tailscaleIp || s.hostname === p.hostname))) &&
           (homeProtoFilter === "all" || s.protocol === homeProtoFilter)
       );
-      const savedRows = peerSaved.map(renderSavedEntryRow).join("");
+      const sortSessions = (arr: SavedSession[]) =>
+        [...arr].sort((a, b) => {
+          const aTs = isTailscaleIp(a.host) ? 0 : 1;
+          const bTs = isTailscaleIp(b.host) ? 0 : 1;
+          if (aTs !== bTs) return aTs - bTs;
+          if (a.port !== b.port) return a.port - b.port;
+          return (a.username || a.label).localeCompare(b.username || b.label);
+        });
+      const rdpSaved = sortSessions(peerSaved.filter((s) => s.protocol === "rdp"));
+      const sshSaved = sortSessions(peerSaved.filter((s) => s.protocol !== "rdp"));
+      const showSubHeaders = rdpSaved.length > 0 && sshSaved.length > 0;
+      const savedRows = [
+        rdpSaved.length > 0
+          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_rdp"))}</div>` : ""}${rdpSaved.map(renderSavedEntryRow).join("")}`
+          : "",
+        sshSaved.length > 0
+          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_ssh"))}</div>` : ""}${sshSaved.map(renderSavedEntryRow).join("")}`
+          : "",
+      ].join("");
+
+      // Aggregate linked NET (public / LAN / FRP) endpoints on the host header.
+      const netSessions = sessionsList.filter(
+        (s) =>
+          !isTailscaleIp(s.host) &&
+          (s.linkedHost === p.hostname || (!s.isCustomHost && s.hostname === p.hostname))
+      );
+      const netMap = new Map<string, { ssh: Set<number>; rdp: Set<number> }>();
+      for (const ns of netSessions) {
+        const entry = netMap.get(ns.host) ?? { ssh: new Set<number>(), rdp: new Set<number>() };
+        if (ns.protocol === "rdp") entry.rdp.add(ns.port);
+        else entry.ssh.add(ns.port);
+        netMap.set(ns.host, entry);
+      }
+      const netBadgesHtml = Array.from(netMap.entries())
+        .map(([ip, ps]) => {
+          const sshPorts = Array.from(ps.ssh).sort((a, b) => a - b);
+          const rdpPorts = Array.from(ps.rdp).sort((a, b) => a - b);
+          const parts: string[] = [];
+          if (sshPorts.length > 0) parts.push(`SSH:${sshPorts.join(",")}`);
+          if (rdpPorts.length > 0) parts.push(`RDP:${rdpPorts.join(",")}`);
+          const detail = parts.length > 0 ? ` (${parts.join(" / ")})` : "";
+          return `<span class="home-net-badge mono">NET ${esc(ip)}${esc(detail)}</span>`;
+        })
+        .join("");
       const rdpStatus = probe?.rdpOpen
         ? `<span class="badge badge-ok" style="font-size:10.5px">RDP</span>`
         : "";
@@ -1571,6 +1677,7 @@ function renderHomePane() {
               <span>${esc(p.hostname)}</span>
               ${headless ? `<span class="headless-chip">${esc(t("dashboard.headless_badge"))}</span>` : ""}
               <span class="home-device-ip mono">${esc(p.tailscaleIp)}</span>
+              ${netBadgesHtml}
             </div>
             <div class="toolbar" style="gap:6px">
               ${rdpStatus}${sshStatus}
@@ -2108,10 +2215,12 @@ async function launchSavedSshSession(sess: SavedSession) {
       cols: 100,
       rows: 30,
       label: sess.hostname || sess.label || sess.host,
+      startupShell: sess.startupShell ?? null,
     };
     callbacks?.showToast(t("term.connecting"));
     const res = await invoke<SshConnectResponse>("ssh_connect", { req });
     createSessionPane(res, sess.hostname || sess.label || sess.host);
+    callbacks?.onOpenTerminalTab();
   } catch (err) {
     callbacks?.showToast(String(err), true);
     void openTerminalConnectModal({
@@ -2393,7 +2502,7 @@ async function openTunnelsModal() {
 }
 
 function renderConnectModal() {
-  const modal = mountEl?.querySelector<HTMLElement>("#term-connect-modal");
+  const modal = getModalContainer()?.querySelector<HTMLElement>("#term-connect-modal");
   if (!modal) return;
   modal.classList.toggle("hidden", !showConnectModal);
   if (!showConnectModal) {
@@ -2404,52 +2513,160 @@ function renderConnectModal() {
   const keyOptions = pendingPrefill.detectedKeys
     .map((k) => `<option value="${esc(k)}">`)
     .join("");
+  const userDatalistOpts = pendingPrefill.knownUsers
+    .map((u) => `<option value="${esc(u)}">`)
+    .join("");
 
   const vault = callbacks?.getVault();
   const vaultUnlocked = vault?.status.unlocked !== false;
   const credsList = vault?.credentials ?? [];
   const dkeysList = vault?.deviceKeys ?? [];
-  const credOpts = [
+  const mode = pendingPrefill.authType;
+
+  const credOptionsHtml = [
     `<option value="">${esc(!vaultUnlocked ? t("vault.status_locked") : credsList.length > 0 ? t("vault.none_manual") : t("vault.creds_empty"))}</option>`,
     ...credsList.map(
       (c) =>
         `<option value="${esc(c.id)}" ${pendingPrefill.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
     ),
   ].join("");
-  const dkeyOpts = [
-    `<option value="">${esc(!vaultUnlocked ? t("vault.status_locked") : dkeysList.length > 0 ? t("vault.none_manual") : t("vault.keys_empty"))}</option>`,
-    ...dkeysList.map(
-      (k) =>
-        `<option value="${esc(k.id)}" ${pendingPrefill.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
-    ),
+
+  const keySourceOptionsHtml = [
+    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    vaultUnlocked && dkeysList.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_bound_keys"))}">${dkeysList
+          .map(
+            (k) =>
+              `<option value="vkey:${esc(k.id)}" ${pendingPrefill.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
+          )
+          .join("")}</optgroup>`
+      : "",
+    pendingPrefill.configCandidates.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_ssh_config"))}">${pendingPrefill.configCandidates
+          .map((c, idx) => {
+            const kb = c.identityFile ? c.identityFile.split(/[\\/]/).pop() : "";
+            const meta = [c.user || "—", kb].filter(Boolean).join(" · ");
+            return `<option value="cand:${idx}">${esc(c.alias)} — ${esc(meta)}</option>`;
+          })
+          .join("")}</optgroup>`
+      : "",
+    pendingPrefill.detectedKeys.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_local_keys"))}">${pendingPrefill.detectedKeys
+          .map((p) => {
+            const base = p.split(/[\\/]/).pop() || p;
+            return `<option value="file:${esc(p)}" ${!pendingPrefill.deviceKeyId && pendingPrefill.keyPath === p ? "selected" : ""}>${esc(base)}</option>`;
+          })
+          .join("")}</optgroup>`
+      : "",
   ].join("");
 
-  const userDatalistOpts = pendingPrefill.knownUsers
-    .map((u) => `<option value="${esc(u)}">`)
-    .join("");
-  const showPresetSelect =
-    pendingPrefill.configCandidates.length > 1 || pendingPrefill.knownUsers.length > 1;
-  const presetCandidateOpts = pendingPrefill.configCandidates.map((c, idx) => {
-    const keyBase = c.identityFile ? c.identityFile.split(/[\\/]/).pop() : "";
-    const meta = [c.user || "—", keyBase].filter(Boolean).join(" · ");
-    return `<option value="cand:${idx}">${esc(c.alias)} — ${esc(meta)}</option>`;
-  });
-  const candUsers = new Set(
-    pendingPrefill.configCandidates.map((c) => c.user?.trim() || "").filter(Boolean)
-  );
-  const extraUserOpts = pendingPrefill.knownUsers
-    .filter((u) => !candUsers.has(u))
-    .map((u) => `<option value="user:${esc(u)}">${esc(u)}</option>`);
-  const presetRowHtml = showPresetSelect
-    ? `<div class="field">
-        <label for="ssh-config-preset">${esc(t("term.ssh_config_preset"))}</label>
-        <select id="ssh-config-preset">
-          <option value="">${esc(t("term.ssh_config_preset_none"))}</option>
-          ${presetCandidateOpts.join("")}
-          ${extraUserOpts.join("")}
-        </select>
-      </div>`
-    : "";
+  const quickCredOptionsHtml = [
+    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    vaultUnlocked && credsList.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_saved_creds"))}">${credsList
+          .map(
+            (c) =>
+              `<option value="cred:${esc(c.id)}" ${pendingPrefill.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
+          )
+          .join("")}</optgroup>`
+      : "",
+    vaultUnlocked && dkeysList.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_bound_keys"))}">${dkeysList
+          .map(
+            (k) =>
+              `<option value="vkey:${esc(k.id)}" ${pendingPrefill.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
+          )
+          .join("")}</optgroup>`
+      : "",
+    pendingPrefill.configCandidates.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_ssh_config"))}">${pendingPrefill.configCandidates
+          .map((c, idx) => {
+            const kb = c.identityFile ? c.identityFile.split(/[\\/]/).pop() : "";
+            const meta = [c.user || "—", kb].filter(Boolean).join(" · ");
+            return `<option value="cand:${idx}">${esc(c.alias)} — ${esc(meta)}</option>`;
+          })
+          .join("")}</optgroup>`
+      : "",
+  ].join("");
+
+  const hasBoundKey = !!pendingPrefill.deviceKeyId;
+  const hasSavedCred = !!pendingPrefill.credentialId;
+  const shellVal = pendingPrefill.startupShell || "default";
+
+  const authBodyHtml =
+    mode === "key"
+      ? `
+        <div class="field">
+          <div class="label-action-row">
+            <label for="ssh-key-source">${esc(t("term.key_source"))}</label>
+            ${!vaultUnlocked ? `<button type="button" class="btn-link" id="ssh-open-vault-top">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+          </div>
+          <select id="ssh-key-source">${keySourceOptionsHtml}</select>
+        </div>
+        <div class="field ${hasBoundKey ? "hidden" : ""}" id="ssh-key-wrap">
+          <label for="ssh-key-path">${esc(t("term.key_path"))}</label>
+          <div class="eye-input-wrap">
+            <input id="ssh-key-path" type="text" list="ssh-key-list" value="${esc(pendingPrefill.keyPath)}" placeholder="~/.ssh/id_ed25519" />
+            <button type="button" class="icon-btn icon-btn-bordered" id="ssh-key-clear" title="${esc(t("term.key_clear"))}">×</button>
+          </div>
+          <datalist id="ssh-key-list">${keyOptions}</datalist>
+        </div>
+        <div class="field">
+          <label for="ssh-user">${esc(t("term.username"))}</label>
+          <input id="ssh-user" type="text" list="ssh-user-list" required value="${esc(pendingPrefill.username)}" placeholder="user" />
+          <datalist id="ssh-user-list">${userDatalistOpts}</datalist>
+        </div>
+        <div class="field ${hasBoundKey ? "hidden" : ""}" id="ssh-passphrase-wrap">
+          <label for="ssh-passphrase">${esc(t("term.passphrase"))}</label>
+          <div class="eye-input-wrap">
+            <input id="ssh-passphrase" type="password" autocomplete="off" placeholder="${esc(t("term.passphrase_hint"))}" />
+            <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-passphrase" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+          </div>
+        </div>
+      `
+      : mode === "password"
+      ? `
+        <div class="field">
+          <div class="label-action-row">
+            <label for="ssh-vault-cred">${esc(t("vault.saved_cred"))}</label>
+            ${!vaultUnlocked ? `<button type="button" class="btn-link" id="ssh-open-vault-top">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+          </div>
+          <select id="ssh-vault-cred" ${vaultUnlocked ? "" : "disabled"}>${credOptionsHtml}</select>
+        </div>
+        <div class="field">
+          <label for="ssh-user">${esc(t("term.username"))}</label>
+          <input id="ssh-user" type="text" list="ssh-user-list" required value="${esc(pendingPrefill.username)}" placeholder="user" />
+          <datalist id="ssh-user-list">${userDatalistOpts}</datalist>
+        </div>
+        <div class="field ${hasSavedCred ? "hidden" : ""}" id="ssh-password-wrap">
+          <label for="ssh-password">${esc(t("term.password"))}</label>
+          <div class="eye-input-wrap">
+            <input id="ssh-password" type="password" autocomplete="current-password" />
+            <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-password" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+          </div>
+        </div>
+      `
+      : `
+        <div class="field">
+          <div class="label-action-row">
+            <label for="ssh-quick-cred">${esc(t("term.quick_cred"))}</label>
+            ${!vaultUnlocked ? `<button type="button" class="btn-link" id="ssh-open-vault-top">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+          </div>
+          <select id="ssh-quick-cred">${quickCredOptionsHtml}</select>
+        </div>
+        <div class="field">
+          <label for="ssh-user">${esc(t("term.username"))}</label>
+          <input id="ssh-user" type="text" list="ssh-user-list" required value="${esc(pendingPrefill.username)}" placeholder="user" />
+          <datalist id="ssh-user-list">${userDatalistOpts}</datalist>
+        </div>
+        <div class="field ${hasSavedCred || hasBoundKey ? "hidden" : ""}" id="ssh-password-wrap">
+          <label for="ssh-password">${esc(t("term.password"))}</label>
+          <div class="eye-input-wrap">
+            <input id="ssh-password" type="password" autocomplete="current-password" placeholder="${esc(t("term.auth_auto"))}" />
+            <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-password" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+          </div>
+        </div>
+      `;
 
   modal.innerHTML = `
     <div class="modal-backdrop" id="term-modal-backdrop">
@@ -2461,66 +2678,37 @@ function renderConnectModal() {
           <button class="icon-btn" id="term-modal-close" aria-label="Close">×</button>
         </div>
         <form class="modal-body" id="term-connect-form">
-          <div class="form-grid" style="grid-template-columns:1fr 110px">
+          <div class="form-grid" style="grid-template-columns:1fr 100px">
             <div class="field">
               <label for="ssh-host">${esc(t("term.host"))}</label>
-              <input id="ssh-host" type="text" required value="${esc(pendingPrefill.host)}" placeholder="100.x.x.x" />
+              <input id="ssh-host" type="text" required value="${esc(pendingPrefill.host)}" placeholder="100.64.0.10" />
             </div>
             <div class="field">
               <label for="ssh-port">${esc(t("term.port"))}</label>
               <input id="ssh-port" type="number" min="1" max="65535" required value="${pendingPrefill.port}" />
             </div>
           </div>
-          ${presetRowHtml}
-          <div class="field">
-            <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
-            <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 22))}" />
-          </div>
           <div class="form-grid">
             <div class="field">
-              <label for="ssh-user">${esc(t("term.username"))}</label>
-              <input id="ssh-user" type="text" list="ssh-user-list" required value="${esc(pendingPrefill.username)}" placeholder="root" />
-              <datalist id="ssh-user-list">${userDatalistOpts}</datalist>
+              <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
+              <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 22))}" />
             </div>
             <div class="field">
-              <label for="ssh-auth">${esc(t("term.auth_mode"))}</label>
-              <select id="ssh-auth">
-                <option value="auto" ${pendingPrefill.authType === "auto" ? "selected" : ""}>${esc(t("term.auth_auto"))}</option>
-                <option value="key" ${pendingPrefill.authType === "key" ? "selected" : ""}>${esc(t("term.auth_key"))}</option>
-                <option value="password" ${pendingPrefill.authType === "password" ? "selected" : ""}>${esc(t("term.auth_password"))}</option>
+              <label for="ssh-shell">${esc(t("term.startup_shell"))}</label>
+              <select id="ssh-shell">
+                <option value="default" ${shellVal === "default" ? "selected" : ""}>${esc(t("term.shell_default"))}</option>
+                <option value="powershell" ${shellVal === "powershell" ? "selected" : ""}>PowerShell</option>
+                <option value="pwsh" ${shellVal === "pwsh" ? "selected" : ""}>PowerShell 7</option>
+                <option value="cmd" ${shellVal === "cmd" ? "selected" : ""}>CMD</option>
               </select>
             </div>
           </div>
-          <div class="field" id="ssh-vault-cred-wrap">
-            <label for="ssh-vault-cred">${esc(t("vault.saved_cred"))}</label>
-            <select id="ssh-vault-cred" ${vaultUnlocked ? "" : "disabled"}>${credOpts}</select>
+          <div class="auth-seg-tabs" role="tablist">
+            <button type="button" class="auth-seg-btn ${mode === "auto" ? "active" : ""}" data-auth-tab="auto">${esc(t("term.auth_tab_auto"))}</button>
+            <button type="button" class="auth-seg-btn ${mode === "key" ? "active" : ""}" data-auth-tab="key">${esc(t("term.auth_tab_key"))}</button>
+            <button type="button" class="auth-seg-btn ${mode === "password" ? "active" : ""}" data-auth-tab="password">${esc(t("term.auth_tab_password"))}</button>
           </div>
-          <div class="field" id="ssh-vault-key-wrap">
-            <label for="ssh-vault-key">${esc(t("vault.saved_key"))}</label>
-            <select id="ssh-vault-key" ${vaultUnlocked ? "" : "disabled"}>${dkeyOpts}</select>
-          </div>
-          <div class="field" id="ssh-key-wrap">
-            <label for="ssh-key-path">${esc(t("term.key_path"))}</label>
-            <div class="eye-input-wrap">
-              <input id="ssh-key-path" type="text" list="ssh-key-list" value="${esc(pendingPrefill.keyPath)}" placeholder="~/.ssh/id_ed25519" />
-              <button type="button" class="icon-btn icon-btn-bordered" id="ssh-key-clear" title="${esc(t("term.key_clear"))}">×</button>
-            </div>
-            <datalist id="ssh-key-list">${keyOptions}</datalist>
-          </div>
-          <div class="field" id="ssh-passphrase-wrap">
-            <label for="ssh-passphrase">${esc(t("term.passphrase"))}</label>
-            <div class="eye-input-wrap">
-              <input id="ssh-passphrase" type="password" autocomplete="off" placeholder="${esc(t("term.passphrase_hint"))}" />
-              <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-passphrase" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
-            </div>
-          </div>
-          <div class="field" id="ssh-password-wrap">
-            <label for="ssh-password">${esc(t("term.password"))}</label>
-            <div class="eye-input-wrap">
-              <input id="ssh-password" type="password" autocomplete="current-password" />
-              <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-password" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
-            </div>
-          </div>
+          ${authBodyHtml}
           <label class="check-row" style="font-size:12.5px">
             <input type="checkbox" id="ssh-save-session" checked />
             <span>${esc(t("term.save_to_home"))}</span>
@@ -2553,6 +2741,39 @@ function renderConnectModal() {
     if ((e.target as HTMLElement).id === "term-modal-backdrop") closeModal();
   });
 
+  const hostInp = modal.querySelector<HTMLInputElement>("#ssh-host");
+  const portInp = modal.querySelector<HTMLInputElement>("#ssh-port");
+  const labelInp = modal.querySelector<HTMLInputElement>("#ssh-label");
+  const shellSel = modal.querySelector<HTMLSelectElement>("#ssh-shell");
+  const userInp = modal.querySelector<HTMLInputElement>("#ssh-user");
+  const keyPathInp = modal.querySelector<HTMLInputElement>("#ssh-key-path");
+  const credSel = modal.querySelector<HTMLSelectElement>("#ssh-vault-cred");
+  const keySourceSel = modal.querySelector<HTMLSelectElement>("#ssh-key-source");
+  const quickCredSel = modal.querySelector<HTMLSelectElement>("#ssh-quick-cred");
+
+  const captureDraft = () => {
+    if (hostInp) pendingPrefill.host = hostInp.value.trim();
+    if (portInp) pendingPrefill.port = Number(portInp.value || "22");
+    if (labelInp) pendingPrefill.label = labelInp.value;
+    if (shellSel) pendingPrefill.startupShell = shellSel.value || "default";
+    if (userInp) pendingPrefill.username = userInp.value.trim();
+    if (keyPathInp) pendingPrefill.keyPath = keyPathInp.value.trim();
+  };
+
+  modal.querySelectorAll<HTMLElement>("[data-auth-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      captureDraft();
+      const next = btn.dataset.authTab as "auto" | "key" | "password";
+      pendingPrefill.authType = next;
+      if (next === "key") pendingPrefill.credentialId = "";
+      if (next === "password") {
+        pendingPrefill.deviceKeyId = "";
+        pendingPrefill.keyPath = "";
+      }
+      renderConnectModal();
+    });
+  });
+
   modal.querySelectorAll<HTMLElement>("[data-eye-target]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const inp = modal.querySelector<HTMLInputElement>(`#${btn.dataset.eyeTarget}`);
@@ -2563,29 +2784,13 @@ function renderConnectModal() {
     });
   });
 
-  const authSel = modal.querySelector<HTMLSelectElement>("#ssh-auth");
-  const credSel = modal.querySelector<HTMLSelectElement>("#ssh-vault-cred");
-  const dkeySel = modal.querySelector<HTMLSelectElement>("#ssh-vault-key");
-  const userInp = modal.querySelector<HTMLInputElement>("#ssh-user");
-  const syncAuthFields = () => {
-    const mode = authSel?.value ?? "auto";
-    const hasVaultCred = !!(credSel && credSel.value);
-    const hasVaultKey = !!(dkeySel && dkeySel.value);
-    modal.querySelector("#ssh-vault-cred-wrap")?.classList.toggle("hidden", mode === "key");
-    modal.querySelector("#ssh-vault-key-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultCred);
-    modal.querySelector("#ssh-key-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey || hasVaultCred);
-    modal.querySelector("#ssh-passphrase-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey || hasVaultCred);
-    modal.querySelector("#ssh-password-wrap")?.classList.toggle("hidden", mode === "key" || hasVaultCred);
-  };
-  modal.querySelector("#ssh-open-vault")?.addEventListener("click", () => {
+  const jumpVault = () => {
     closeModal();
     callbacks?.openVaultSettings();
-  });
-  const presetSel = modal.querySelector<HTMLSelectElement>("#ssh-config-preset");
-  const keyPathInp = modal.querySelector<HTMLInputElement>("#ssh-key-path");
-  const portInp = modal.querySelector<HTMLInputElement>("#ssh-port");
-  const hostInp = modal.querySelector<HTMLInputElement>("#ssh-host");
-  const labelInp = modal.querySelector<HTMLInputElement>("#ssh-label");
+  };
+  modal.querySelector("#ssh-open-vault")?.addEventListener("click", jumpVault);
+  modal.querySelector("#ssh-open-vault-top")?.addEventListener("click", jumpVault);
+
   const refreshLabelPlaceholder = () => {
     if (!labelInp) return;
     labelInp.placeholder = formatAutoLabel(
@@ -2596,49 +2801,116 @@ function renderConnectModal() {
       22
     );
   };
-  modal.querySelector("#ssh-key-clear")?.addEventListener("click", () => {
-    if (keyPathInp) keyPathInp.value = "";
-    pendingPrefill.keyPath = "";
-  });
   userInp?.addEventListener("input", refreshLabelPlaceholder);
   hostInp?.addEventListener("input", refreshLabelPlaceholder);
   portInp?.addEventListener("input", refreshLabelPlaceholder);
+
+  modal.querySelector("#ssh-key-clear")?.addEventListener("click", () => {
+    pendingPrefill.keyPath = "";
+    pendingPrefill.deviceKeyId = "";
+    if (keyPathInp) keyPathInp.value = "";
+    if (keySourceSel) keySourceSel.value = "";
+  });
+
   userInp?.addEventListener("change", () => {
-    if (!keyPathInp) return;
     const newUser = userInp.value.trim().toLowerCase();
-    const curKey = keyPathInp.value.trim().toLowerCase();
-    if (curKey) {
-      const ownerMatch = pendingPrefill.configCandidates.some(
-        (c) => c.identityFile && c.identityFile.trim().toLowerCase() === curKey && c.user && c.user.trim().toLowerCase() !== newUser
+    const curKey = (keyPathInp?.value || pendingPrefill.keyPath).trim().toLowerCase();
+    if (curKey && keyPathInp) {
+      const wrongOwner = pendingPrefill.configCandidates.some(
+        (c) =>
+          c.identityFile &&
+          c.identityFile.trim().toLowerCase() === curKey &&
+          c.user &&
+          c.user.trim().toLowerCase() !== newUser
       );
-      if (ownerMatch) {
-        keyPathInp.value = matchConfigKeyForUser(pendingPrefill.configCandidates, userInp.value);
+      if (wrongOwner) {
+        const matched = matchConfigKeyForUser(pendingPrefill.configCandidates, userInp.value);
+        keyPathInp.value = matched;
+        pendingPrefill.keyPath = matched;
       }
     }
     refreshLabelPlaceholder();
   });
-  presetSel?.addEventListener("change", () => {
-    const val = presetSel.value;
-    if (val.startsWith("cand:")) {
-      const idx = Number(val.slice(5));
-      const cand = pendingPrefill.configCandidates[idx];
-      if (cand) {
-        if (cand.user && userInp) userInp.value = cand.user;
-        if (cand.port && portInp) portInp.value = String(cand.port);
-        if (keyPathInp) keyPathInp.value = cand.identityFile ?? "";
-        if (credSel && cand.identityFile) credSel.value = "";
+
+  keySourceSel?.addEventListener("change", () => {
+    captureDraft();
+    const val = keySourceSel.value;
+    pendingPrefill.credentialId = "";
+    if (val.startsWith("vkey:")) {
+      const id = val.slice(5);
+      const k = dkeysList.find((x) => x.id === id);
+      pendingPrefill.deviceKeyId = id;
+      pendingPrefill.keyPath = "";
+      if (k) pendingPrefill.username = k.username;
+    } else if (val.startsWith("cand:")) {
+      const c = pendingPrefill.configCandidates[Number(val.slice(5))];
+      pendingPrefill.deviceKeyId = "";
+      if (c) {
+        if (c.user) pendingPrefill.username = c.user;
+        if (c.port) pendingPrefill.port = c.port;
+        pendingPrefill.keyPath = c.identityFile ?? "";
       }
-    } else if (val.startsWith("user:") && userInp) {
-      userInp.value = val.slice(5);
-      if (keyPathInp) {
-        keyPathInp.value = matchConfigKeyForUser(pendingPrefill.configCandidates, userInp.value);
-      }
+    } else if (val.startsWith("file:")) {
+      pendingPrefill.deviceKeyId = "";
+      pendingPrefill.keyPath = val.slice(5);
+      const matches = pendingPrefill.configCandidates.filter(
+        (c) => c.identityFile && c.identityFile.toLowerCase() === pendingPrefill.keyPath.toLowerCase() && c.user
+      );
+      const uniqueUsers = Array.from(new Set(matches.map((c) => c.user!.trim())));
+      if (uniqueUsers.length === 1) pendingPrefill.username = uniqueUsers[0];
+    } else {
+      pendingPrefill.deviceKeyId = "";
     }
-    refreshLabelPlaceholder();
-    syncAuthFields();
+    renderConnectModal();
   });
+
+  credSel?.addEventListener("change", () => {
+    captureDraft();
+    const id = credSel.value;
+    pendingPrefill.credentialId = id;
+    pendingPrefill.deviceKeyId = "";
+    pendingPrefill.keyPath = "";
+    const picked = credsList.find((c) => c.id === id);
+    if (picked) pendingPrefill.username = picked.username;
+    renderConnectModal();
+  });
+
+  quickCredSel?.addEventListener("change", () => {
+    captureDraft();
+    const val = quickCredSel.value;
+    if (val.startsWith("cred:")) {
+      const id = val.slice(5);
+      const c = credsList.find((x) => x.id === id);
+      pendingPrefill.credentialId = id;
+      pendingPrefill.deviceKeyId = "";
+      pendingPrefill.keyPath = "";
+      if (c) pendingPrefill.username = c.username;
+    } else if (val.startsWith("vkey:")) {
+      const id = val.slice(5);
+      const k = dkeysList.find((x) => x.id === id);
+      pendingPrefill.deviceKeyId = id;
+      pendingPrefill.credentialId = "";
+      pendingPrefill.keyPath = "";
+      if (k) pendingPrefill.username = k.username;
+    } else if (val.startsWith("cand:")) {
+      const c = pendingPrefill.configCandidates[Number(val.slice(5))];
+      pendingPrefill.credentialId = "";
+      pendingPrefill.deviceKeyId = "";
+      if (c) {
+        if (c.user) pendingPrefill.username = c.user;
+        if (c.port) pendingPrefill.port = c.port;
+        pendingPrefill.keyPath = c.identityFile ?? "";
+      }
+    } else {
+      pendingPrefill.credentialId = "";
+      pendingPrefill.deviceKeyId = "";
+    }
+    renderConnectModal();
+  });
+
   keyPathInp?.addEventListener("change", () => {
     const kp = keyPathInp.value.trim().toLowerCase();
+    pendingPrefill.keyPath = keyPathInp.value.trim();
     if (!kp || !userInp) return;
     const matches = pendingPrefill.configCandidates.filter(
       (c) => c.identityFile && c.identityFile.trim().toLowerCase() === kp && c.user
@@ -2649,39 +2921,21 @@ function renderConnectModal() {
       refreshLabelPlaceholder();
     }
   });
-  credSel?.addEventListener("change", () => {
-    const picked = vault?.credentials.find((c) => c.id === credSel.value);
-    if (picked) {
-      if (userInp) userInp.value = picked.username;
-      if (keyPathInp) keyPathInp.value = "";
-      if (dkeySel) dkeySel.value = "";
-      if (authSel && authSel.value === "key") authSel.value = "password";
-    }
-    refreshLabelPlaceholder();
-    syncAuthFields();
-  });
-  dkeySel?.addEventListener("change", () => {
-    const picked = vault?.deviceKeys.find((k) => k.id === dkeySel.value);
-    if (picked && userInp) userInp.value = picked.username;
-    refreshLabelPlaceholder();
-    syncAuthFields();
-  });
-  authSel?.addEventListener("change", syncAuthFields);
-  syncAuthFields();
 
   modal.querySelector<HTMLFormElement>("#term-connect-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (connecting) return;
-    const host = (modal.querySelector<HTMLInputElement>("#ssh-host")?.value ?? "").trim();
-    const port = Number(modal.querySelector<HTMLInputElement>("#ssh-port")?.value ?? "22");
-    const username = (modal.querySelector<HTMLInputElement>("#ssh-user")?.value ?? "").trim();
-    const customLabel = (modal.querySelector<HTMLInputElement>("#ssh-label")?.value ?? "").trim();
-    const rawAuthType = (authSel?.value ?? "auto") as "auto" | "key" | "password";
-    const rawKeyPath = (modal.querySelector<HTMLInputElement>("#ssh-key-path")?.value ?? "").trim();
+    const host = (hostInp?.value ?? "").trim();
+    const port = Number(portInp?.value ?? "22");
+    const username = (userInp?.value ?? "").trim();
+    const customLabel = (labelInp?.value ?? "").trim();
+    const startupShell = shellSel?.value || "default";
+    const rawAuthType = pendingPrefill.authType;
+    const rawKeyPath = (keyPathInp?.value ?? pendingPrefill.keyPath ?? "").trim();
     const rawKeyPassphrase = modal.querySelector<HTMLInputElement>("#ssh-passphrase")?.value ?? "";
     const password = modal.querySelector<HTMLInputElement>("#ssh-password")?.value ?? "";
-    let credentialId = credSel?.value || null;
-    let deviceKeyId = credentialId ? null : dkeySel?.value || null;
+    let credentialId = pendingPrefill.credentialId || null;
+    let deviceKeyId = credentialId ? null : pendingPrefill.deviceKeyId || null;
     const authType: "auto" | "key" | "password" = credentialId ? "password" : rawAuthType;
     const keyPath = credentialId ? "" : rawKeyPath;
     const keyPassphrase = credentialId ? "" : rawKeyPassphrase;
@@ -2696,15 +2950,12 @@ function renderConnectModal() {
       customLabel
     );
 
-    // Preserve inputs if connection fails and modal re-renders.
     pendingPrefill.host = host;
     pendingPrefill.port = port;
     pendingPrefill.username = username;
     pendingPrefill.label = customLabel;
-    pendingPrefill.authType = authType;
+    pendingPrefill.startupShell = startupShell;
     pendingPrefill.keyPath = keyPath;
-    pendingPrefill.credentialId = credentialId ?? "";
-    pendingPrefill.deviceKeyId = deviceKeyId ?? "";
 
     connecting = true;
     connectError = "";
@@ -2723,11 +2974,11 @@ function renderConnectModal() {
         cols: 100,
         rows: 30,
         label: resolvedLabel,
+        startupShell: startupShell === "default" ? null : startupShell,
       };
       const res = await invoke<SshConnectResponse>("ssh_connect", { req });
-      callbacks?.saveSshPrefs(pendingPrefill.hostname || host, username, port);
+      callbacks?.saveSshPrefs(pendingPrefill.hostname || host, username, port, host);
 
-      // Auto-save newly entered secret / key into Vault when requested.
       if (saveSecret) {
         try {
           if (!credentialId && password) {
@@ -2782,6 +3033,7 @@ function renderConnectModal() {
               deviceKeyId,
               isCustomHost: pendingPrefill.isCustomHost || !isKnownPeer,
               linkedHost: null,
+              startupShell: startupShell === "default" ? null : startupShell,
               updatedAt: 0,
             },
           });
@@ -2793,6 +3045,7 @@ function renderConnectModal() {
       showConnectModal = false;
       connectError = "";
       createSessionPane(res, pendingPrefill.hostname || host);
+      callbacks?.onOpenTerminalTab();
     } catch (err) {
       connectError = String(err);
     } finally {
@@ -2816,29 +3069,74 @@ async function ensureLocalProfiles(): Promise<LocalShellProfile[]> {
 async function openLocalShellMenu(x: number, y: number) {
   closeContextMenu();
   const profiles = await ensureLocalProfiles();
-  if (profiles.length === 0) {
+  const vault = callbacks?.getVault();
+  const savedSsh = (vault?.sessions ?? [])
+    .filter((s) => s.protocol !== "rdp")
+    .slice()
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, 10);
+
+  if (profiles.length === 0 && savedSsh.length === 0) {
     callbacks?.showToast(t("term.local_shell_none"), true);
-    return;
-  }
-  if (profiles.length === 1) {
-    await startLocalShell(profiles[0].id);
     return;
   }
   const menu = document.createElement("div");
   menu.id = "sftp-ctx-menu";
   menu.className = "sftp-ctx-menu local-shell-menu";
-  menu.innerHTML = profiles
+  const localHtml = profiles
     .map(
       (p) =>
         `<button class="sftp-ctx-item" data-local-profile="${esc(p.id)}">${p.kind === "wsl" ? SFTP_ICONS.osLinux : p.kind === "powershell" || p.kind === "pwsh" ? SFTP_ICONS.osWin : SFTP_ICONS.terminal}<span>${esc(p.label)}</span></button>`
     )
     .join("");
-  placeContextMenu(menu, x, y);
+  const sshSectionHtml =
+    savedSsh.length > 0
+      ? `<div class="sftp-ctx-sep"></div>
+         <div class="sftp-ctx-head">${esc(t("term.local_ssh_section"))}</div>
+         ${savedSsh
+           .map(
+             (s) =>
+               `<button class="sftp-ctx-item" data-ext-ssh="${esc(s.id)}">${SFTP_ICONS.externalLink}<span>${esc(s.label || `${s.username}@${s.host}`)}</span></button>`
+           )
+           .join("")}`
+      : "";
+  menu.innerHTML = localHtml + sshSectionHtml;
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+
   menu.querySelectorAll<HTMLElement>("[data-local-profile]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const pid = btn.dataset.localProfile;
       closeContextMenu();
       if (pid) void startLocalShell(pid);
+    });
+  });
+  menu.querySelectorAll<HTMLElement>("[data-ext-ssh]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.extSsh;
+      closeContextMenu();
+      const sess = savedSsh.find((x) => x.id === id);
+      if (!sess) return;
+      const boundKey = sess.deviceKeyId
+        ? vault?.deviceKeys.find((k) => k.id === sess.deviceKeyId)
+        : undefined;
+      try {
+        await invoke("open_external_ssh_terminal", {
+          host: sess.host,
+          port: sess.port,
+          username: sess.username,
+          keyPath: boundKey?.keyPath ?? null,
+        });
+        callbacks?.showToast(
+          t("term.local_ssh_launched", {
+            target: `${sess.username ? `${sess.username}@` : ""}${sess.host}:${sess.port}`,
+          })
+        );
+      } catch (err) {
+        callbacks?.showToast(String(err), true);
+      }
     });
   });
 }
@@ -3168,10 +3466,16 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
         </div>
       </div>
       <footer class="term-monitor hidden" id="term-monitor-bar"></footer>
-      <div id="term-connect-modal" class="hidden"></div>
-      <div id="term-sub-modal" class="hidden"></div>
     </div>
   `;
+
+  const modalRoot = getModalContainer();
+  if (modalRoot && !modalRoot.querySelector("#term-connect-modal")) {
+    modalRoot.innerHTML = `
+      <div id="term-connect-modal" class="hidden"></div>
+      <div id="term-sub-modal" class="hidden"></div>
+    `;
+  }
 
   document.addEventListener("click", (e) => {
     if (!(e.target as HTMLElement)?.closest("#sftp-ctx-menu")) {
@@ -3406,6 +3710,7 @@ export async function openTerminalConnectModal(prefill?: {
     port: prefill?.port ?? saved?.port ?? hint.matchedPort ?? 22,
     username: effectiveUser,
     label: "",
+    startupShell: "default",
     authType: "auto",
     // Only prefill a ~/.ssh/config key whose User matches effectiveUser (or is unpinned).
     keyPath: matchedKeyForUser,
@@ -3421,8 +3726,8 @@ export async function openTerminalConnectModal(prefill?: {
   renderConnectModal();
   setTimeout(() => {
     const target = pendingPrefill.username
-      ? mountEl?.querySelector<HTMLInputElement>("#ssh-password")
-      : mountEl?.querySelector<HTMLInputElement>("#ssh-user");
+      ? getModalContainer()?.querySelector<HTMLInputElement>("#ssh-password")
+      : getModalContainer()?.querySelector<HTMLInputElement>("#ssh-user");
     target?.focus();
   }, 30);
 }

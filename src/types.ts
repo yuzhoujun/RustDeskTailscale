@@ -259,6 +259,7 @@ export interface SshConnectRequest {
   cols: number;
   rows: number;
   label?: string | null;
+  startupShell?: string | null;
 }
 
 export interface SshConnectResponse {
@@ -416,6 +417,7 @@ export interface SavedSession {
   deviceKeyId?: string | null;
   isCustomHost: boolean;
   linkedHost?: string | null;
+  startupShell?: string | null;
   updatedAt: number;
 }
 

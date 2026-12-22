@@ -1181,6 +1181,7 @@ mod tests {
             device_key_id: None,
             is_custom_host: false,
             linked_host: None,
+            startup_shell: None,
             updated_at: 0,
         })
         .unwrap();
@@ -1232,6 +1233,7 @@ mod tests {
                 device_key_id: None,
                 is_custom_host: true,
                 linked_host: None,
+                startup_shell: None,
                 updated_at: 0,
             })
             .unwrap();

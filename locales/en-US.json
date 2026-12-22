@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-alpha.7",
+    "version": "0.6.0-alpha.8",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -484,5 +484,20 @@
   "term.rdp_connect_title": "New RDP Connection",
   "term.rdp_cred_shared_hint": "Saved password accounts are shared with SSH (SSH private keys do not apply to RDP).",
   "term.rdp_user_optional_hint": "Leave blank to enter in system RDP prompt",
-  "term.rdp_btn_launch": "Launch RDP"
+  "term.rdp_btn_launch": "Launch RDP",
+  "term.startup_shell": "Startup Shell",
+  "term.shell_default": "Server Default",
+  "term.auth_tab_auto": "Auto",
+  "term.auth_tab_key": "Key",
+  "term.auth_tab_password": "Password",
+  "term.quick_cred": "Quick Credential / Preset",
+  "term.key_source": "Key / SSH Config",
+  "term.optgroup_saved_creds": "Saved Accounts (Password)",
+  "term.optgroup_bound_keys": "Bound Device Keys",
+  "term.optgroup_ssh_config": "~/.ssh/config Presets",
+  "term.optgroup_local_keys": "Local ~/.ssh Keys",
+  "term.local_ssh_section": "Open Saved SSH in System Terminal",
+  "term.local_ssh_launched": "Opened {target} in system terminal.",
+  "term.home_group_rdp": "Saved RDP Sessions",
+  "term.home_group_ssh": "Saved SSH Sessions"
 }

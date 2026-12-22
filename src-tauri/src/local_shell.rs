@@ -344,6 +344,162 @@ impl LocalShellManager {
     }
 }
 
+fn build_ssh_cli_args(host: &str, port: u16, username: &str, key_path: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if port != 22 {
+        args.push("-p".to_string());
+        args.push(port.to_string());
+    }
+    if let Some(kp) = key_path.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-i".to_string());
+        args.push(kp.to_string());
+    }
+    let target = if !username.trim().is_empty() {
+        format!("{}@{}", username.trim(), host.trim())
+    } else {
+        host.trim().to_string()
+    };
+    args.push(target);
+    args
+}
+
+#[cfg(target_os = "windows")]
+fn ps_quote_arg(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | ':' | '/' | '\\'))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn posix_quote_arg(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | ':' | '/' | '+'))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+pub fn open_external_ssh_terminal(
+    host: &str,
+    port: u16,
+    username: &str,
+    key_path: Option<&str>,
+) -> Result<(), String> {
+    let h = host.trim();
+    if h.is_empty() || port == 0 {
+        return Err("Valid SSH host and port are required.".to_string());
+    }
+    let args = build_ssh_cli_args(h, port, username, key_path);
+
+    #[cfg(target_os = "windows")]
+    {
+        let ssh_line = std::iter::once("ssh".to_string())
+            .chain(args.iter().map(|a| ps_quote_arg(a)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args([
+            "/C",
+            "start",
+            "",
+            "powershell.exe",
+            "-NoLogo",
+            "-NoExit",
+            "-Command",
+            &ssh_line,
+        ]);
+        crate::tailscale::configure_hidden_command(&mut cmd);
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open Windows PowerShell SSH session: {}", e))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let ssh_line = std::iter::once("ssh".to_string())
+            .chain(args.iter().map(|a| posix_quote_arg(a)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let escaped = ssh_line.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "tell application \"Terminal\"\nactivate\ndo script \"{}\"\nend tell",
+            escaped
+        );
+        std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open Terminal.app: {}", e))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let ssh_line = std::iter::once("ssh".to_string())
+            .chain(args.iter().map(|a| posix_quote_arg(a)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let candidates: Vec<(&str, Vec<String>)> = vec![
+            (
+                "x-terminal-emulator",
+                vec![
+                    "-e".to_string(),
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    format!("{}; exec sh", ssh_line),
+                ],
+            ),
+            (
+                "gnome-terminal",
+                vec![
+                    "--".to_string(),
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    format!("{}; exec sh", ssh_line),
+                ],
+            ),
+            (
+                "konsole",
+                vec![
+                    "-e".to_string(),
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    format!("{}; exec sh", ssh_line),
+                ],
+            ),
+            (
+                "xfce4-terminal",
+                vec![
+                    "-x".to_string(),
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    format!("{}; exec sh", ssh_line),
+                ],
+            ),
+            (
+                "xterm",
+                vec![
+                    "-e".to_string(),
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    format!("{}; exec sh", ssh_line),
+                ],
+            ),
+        ];
+        for (prog, p_args) in candidates {
+            if std::process::Command::new(prog).args(&p_args).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("No supported Linux terminal emulator found.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +516,17 @@ mod tests {
     fn decodes_utf8_wsl_distro_list_fallback() {
         let distros = decode_wsl_list_output(b"Ubuntu\r\nAlpine\n");
         assert_eq!(distros, vec!["Ubuntu", "Alpine"]);
+    }
+
+    #[test]
+    fn formats_ssh_cli_args_correctly() {
+        assert_eq!(
+            build_ssh_cli_args("100.64.0.10", 22, "alice", None),
+            vec!["alice@100.64.0.10"]
+        );
+        assert_eq!(
+            build_ssh_cli_args("100.64.0.10", 6288, "bob", Some("~/.ssh/id_ed25519")),
+            vec!["-p", "6288", "-i", "~/.ssh/id_ed25519", "bob@100.64.0.10"]
+        );
     }
 }

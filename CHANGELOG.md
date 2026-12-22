@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.8] - 2026-12-22
+
+### Added
+- **Open Saved SSH in Native System Terminal**: The **Local Shell** dropdown now lists saved SSH sessions below local shells, launching the OS native terminal (Windows PowerShell, macOS `Terminal.app`, or Linux terminal emulator) with the corresponding `ssh [-p port] [-i key] user@host` command.
+- **Selectable Startup Shell for Windows OpenSSH**: Added **Startup Shell** (`Server Default` / `PowerShell` / `PowerShell 7` / `CMD`) to the SSH Connect modal and saved sessions, executing the selected shell directly after PTY allocation.
+- **Multi-Network Host Card Header & Protocol Grouping in Terminal Home**: Tailscale host headers now display linked `NET` endpoints inline (e.g., `NET 10.0.0.1 (SSH:6288 / RDP:7033)`), and expanded saved sessions are neatly grouped into **RDP** and **SSH** sections sorted by `TS` → `NET` → port → user.
+
+### Changed
+- **Streamlined 3-Block SSH Connect Modal**: Reorganized overlapping credential/key/config dropdowns into 3 clean segmented tabs (**Auto** | **Key** | **Password**), merging bound device keys, `~/.ssh/config` presets, and local `~/.ssh` files into one grouped selector under **Key** and separating password accounts cleanly under **Password**.
+- **Modals Stay on Dashboard**: Mounted SSH/RDP/SFTP modals into a root portal (`#term-modal-root`) so clicking **Terminal** or **Virtual Screen** from the Dashboard opens the dialog in place; canceling or failing never kicks you out of the Dashboard. Only a successful SSH connect switches into the Terminal tab.
+
+### Fixed
+- **Windows OpenSSH SFTP Path Normalization & Follow-CWD**: Converted Windows SFTP drive paths (`/C:/Users/.../`) into native `C:\Users\...` for the address bar, clipboard copy, and middle-click terminal injection (with Windows `"..."` quoting). Added Windows `cmd` / `PowerShell` prompt parsing to **Follow terminal folder** (`macOS` uses POSIX paths and is unaffected).
+- **Tailscale Peer SSH Port Self-Healing**: Prevented public/FRP (`NET`) sessions from overwriting a Tailscale peer's saved SSH port/user (`peerSshPorts` / `peerSshUsers`), and automatically falls back to re-probing port `22` when a polluted non-22 port fails, healing amber Terminal badges back to blue.
+
 ## [0.6.0-alpha.7] - 2026-12-22
 
 ### Added

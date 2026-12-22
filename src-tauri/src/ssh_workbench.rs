@@ -857,10 +857,39 @@ impl SshManager {
             .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
             .await
             .map_err(|e| format!("PTY request failed: {}", e))?;
-        pty_channel
-            .request_shell(true)
-            .await
-            .map_err(|e| format!("Shell request failed: {}", e))?;
+        match req
+            .startup_shell
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "powershell" => {
+                pty_channel
+                    .exec(true, "powershell.exe -NoLogo")
+                    .await
+                    .map_err(|e| format!("Failed to start PowerShell: {}", e))?;
+            }
+            "pwsh" => {
+                pty_channel
+                    .exec(true, "pwsh.exe -NoLogo")
+                    .await
+                    .map_err(|e| format!("Failed to start PowerShell 7: {}", e))?;
+            }
+            "cmd" => {
+                pty_channel
+                    .exec(true, "cmd.exe")
+                    .await
+                    .map_err(|e| format!("Failed to start CMD: {}", e))?;
+            }
+            _ => {
+                pty_channel
+                    .request_shell(true)
+                    .await
+                    .map_err(|e| format!("Shell request failed: {}", e))?;
+            }
+        }
 
         let handle = Arc::new(handle);
 

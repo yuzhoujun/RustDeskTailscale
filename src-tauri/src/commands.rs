@@ -713,6 +713,16 @@ pub fn local_shell_close(
 }
 
 #[tauri::command]
+pub fn open_external_ssh_terminal(
+    host: String,
+    port: u16,
+    username: String,
+    key_path: Option<String>,
+) -> Result<(), String> {
+    local_shell::open_external_ssh_terminal(&host, port, &username, key_path.as_deref())
+}
+
+#[tauri::command]
 pub async fn sftp_download_entry(
     state: State<'_, AppState>,
     session_id: String,

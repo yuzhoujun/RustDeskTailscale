@@ -411,14 +411,29 @@ async function probeOnlinePeers(peers: PeerInfo[]) {
     online.map(async (p) => {
       const rdPort = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
       const rdpPort = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
-      const sshPort = state.config.peerSshPorts?.[p.hostname] ?? 22;
+      let sshPort = state.config.peerSshPorts?.[p.hostname] ?? 22;
       try {
-        const res = await invoke<PeerProbeResult>("probe_peer_channels", {
+        let res = await invoke<PeerProbeResult>("probe_peer_channels", {
           ip: p.tailscaleIp,
           rustdeskPort: rdPort,
           rdpPort,
           sshPort,
         });
+        // Self-heal if a custom port was previously polluted by a public/FRP session.
+        if (sshPort !== 22 && !res.sshOpen) {
+          const fallback = await invoke<PeerProbeResult>("probe_peer_channels", {
+            ip: p.tailscaleIp,
+            rustdeskPort: rdPort,
+            rdpPort,
+            sshPort: 22,
+          });
+          if (fallback.sshOpen) {
+            res = { ...res, sshOpen: true };
+            sshPort = 22;
+            const nextPorts = { ...(state.config.peerSshPorts ?? {}), [p.hostname]: 22 };
+            void saveConfig({ ...state.config, peerSshPorts: nextPorts }, true);
+          }
+        }
         state.probeMap[p.tailscaleIp] = res;
       } catch {
         // Ignore single peer probe error
@@ -1964,7 +1979,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.7")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.8")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -2226,8 +2241,10 @@ function ensureLayoutShell() {
       <section class="terminal-layer hidden" id="terminal-mount"></section>
     </div>
     <div id="modal-mount"></div>
+    <div id="term-modal-root"></div>
   `;
   const termMount = document.getElementById("terminal-mount");
+  const termModalRoot = document.getElementById("term-modal-root") ?? undefined;
   if (termMount) {
     initTerminalWorkbench(termMount, {
       showToast,
@@ -2236,11 +2253,23 @@ function ensureLayoutShell() {
         const dot = document.getElementById("nav-ssh-dot");
         if (dot) dot.classList.toggle("hidden", count === 0);
       },
+      onOpenTerminalTab: () => {
+        if (state.tab !== "terminal") {
+          state.tab = "terminal";
+          render(true);
+        }
+      },
+      getModalRoot: () => termModalRoot ?? null,
       getSavedSshPrefs: (hostname) => ({
         user: state.config.peerSshUsers?.[hostname],
         port: state.config.peerSshPorts?.[hostname],
       }),
-      saveSshPrefs: (hostname, user, port) => {
+      saveSshPrefs: (hostname, user, port, hostIp) => {
+        const peer = state.overview?.tailscale.peers.find((p) => p.hostname === hostname);
+        if (peer && hostIp && hostIp !== peer.tailscaleIp) {
+          // Never let a public/FRP session overwrite a Tailscale peer's SSH port/user.
+          return;
+        }
         const nextUsers = { ...(state.config.peerSshUsers ?? {}), [hostname]: user };
         const nextPorts = { ...(state.config.peerSshPorts ?? {}), [hostname]: port };
         void saveConfig({ ...state.config, peerSshUsers: nextUsers, peerSshPorts: nextPorts });
@@ -2432,7 +2461,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.7")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.8")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2568,8 +2597,6 @@ function bindEvents() {
       if (savedRdp?.credentialId) {
         await launchRdp(peer.tailscaleIp, port, savedRdp.credentialId);
       } else {
-        state.tab = "terminal";
-        render();
         void openRdpConnectModal({ hostname: peer.hostname, ip: peer.tailscaleIp, port });
       }
     });
@@ -2581,8 +2608,6 @@ function bindEvents() {
       const idx = Number(el.dataset.sshIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (!peer || !peer.online) return;
-      state.tab = "terminal";
-      render(true);
       void openTerminalConnectModal({
         hostname: peer.hostname,
         ip: peer.tailscaleIp,
@@ -2828,8 +2853,6 @@ function bindEvents() {
         if (savedRdp?.credentialId) {
           await launchRdp(peer.tailscaleIp, port, savedRdp.credentialId);
         } else {
-          state.tab = "terminal";
-          render();
           void openRdpConnectModal({ hostname: peer.hostname, ip: peer.tailscaleIp, port });
         }
       }
