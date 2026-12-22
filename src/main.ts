@@ -23,6 +23,7 @@ import type {
   PeerInfo,
   PeerProbeResult,
   PingResult,
+  RdpServerStatus,
   RuntimeInfo,
   RustDeskDeployOptions,
   ServerConfigAction,
@@ -30,11 +31,20 @@ import type {
   SystemHealthResult,
   TailscaleStatus,
   UpdateCheckResult,
+  VaultLockPolicy,
   VaultSnapshot,
 } from "./types";
 
 type TabId = "dashboard" | "terminal" | "wizard" | "diagnostics" | "settings";
 type SettingsSection = "general" | "appearance" | "environment" | "vault" | "advanced" | "about";
+
+const DEFAULT_LOCK_POLICY: VaultLockPolicy = {
+  mode: "timeout",
+  timeoutMinutes: 60,
+  lockOnHide: true,
+  lockOnBlur: false,
+  lockOnClose: false,
+};
 
 const EMPTY_VAULT: VaultSnapshot = {
   status: {
@@ -44,6 +54,7 @@ const EMPTY_VAULT: VaultSnapshot = {
     credentialCount: 0,
     deviceKeyCount: 0,
     sessionCount: 0,
+    lockPolicy: DEFAULT_LOCK_POLICY,
   },
   credentials: [],
   deviceKeys: [],
@@ -93,6 +104,11 @@ interface UiState {
   openssh: OpenSshStatus | null;
   opensshInstalling: boolean;
   opensshTailscaleOnlyFw: boolean;
+  rdpServer: RdpServerStatus | null;
+  rdpInstalling: boolean;
+  rdpTailscaleOnlyFw: boolean;
+  localSshKeys: string[];
+  headlessConfirmPeer: PeerInfo | null;
   vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
   vaultEditId: string | null;
   vaultError: string;
@@ -161,6 +177,11 @@ const state: UiState = {
   openssh: null,
   opensshInstalling: false,
   opensshTailscaleOnlyFw: true,
+  rdpServer: null,
+  rdpInstalling: false,
+  rdpTailscaleOnlyFw: true,
+  localSshKeys: [],
+  headlessConfirmPeer: null,
   vaultModal: null,
   vaultEditId: null,
   vaultError: "",
@@ -649,17 +670,26 @@ async function saveConfig(next: AppConfig, notify = false) {
   if (notify) showToast(t("msg.saved"));
 }
 
-async function connectPeer(peer: PeerInfo) {
-  if (!peer.online) {
-    showToast(t("msg.peer_offline", { device: peer.hostname }), true);
-    return;
-  }
+async function launchDirectRustDesk(peer: PeerInfo) {
   const port = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
   const res = await invoke<ActionResult>("connect_peer", { ip: peer.tailscaleIp, port });
   showToast(
     res.success ? t("msg.connecting", { target: `${peer.tailscaleIp}:${port}` }) : res.message,
     !res.success
   );
+}
+
+async function connectPeer(peer: PeerInfo) {
+  if (!peer.online) {
+    showToast(t("msg.peer_offline", { device: peer.hostname }), true);
+    return;
+  }
+  if (state.config.headlessPeers?.[peer.hostname]) {
+    state.headlessConfirmPeer = peer;
+    render();
+    return;
+  }
+  await launchDirectRustDesk(peer);
 }
 
 async function runPingPeer(peer: PeerInfo) {
@@ -1505,6 +1535,101 @@ function renderOpenSshCard(): string {
   `;
 }
 
+function renderRdpServerCard(): string {
+  const rdp = state.rdpServer;
+  const port = rdp?.port ?? 3389;
+  const badge = !rdp
+    ? `<span class="badge badge-muted">...</span>`
+    : !rdp.supported
+    ? `<span class="badge badge-muted">${escapeHtml(t("status.fw_os_managed"))}</span>`
+    : rdp.running
+    ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
+    : rdp.installed
+    ? `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`
+    : `<span class="badge badge-muted">${escapeHtml(t("status.not_installed"))}</span>`;
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("settings.rdp.title", { port }))}</h2>
+        ${badge}
+      </div>
+      <p class="panel-desc">${escapeHtml(rdp?.details ?? t("settings.rdp.desc"))}</p>
+      <label class="check-row">
+        <input type="checkbox" id="set-rdp-tsfw" ${state.rdpTailscaleOnlyFw ? "checked" : ""} ${rdp && !rdp.supported ? "disabled" : ""} />
+        <span>${escapeHtml(t("settings.rdp.ts_fw", { port }))}</span>
+      </label>
+      <div class="toolbar">
+        <button class="btn ${rdp?.running ? "" : "btn-primary"}" data-action="install-rdp" ${state.rdpInstalling || (rdp && !rdp.supported) ? "disabled" : ""}>${btnContent(state.rdpInstalling, rdp?.running ? t("settings.openssh.btn_reapply") : t("settings.rdp.btn_install"))}</button>
+        <button class="btn" data-action="refresh-rdp">${escapeHtml(t("wizard.step4.btn_recheck"))}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderLockPolicyCard(): string {
+  const p = state.vault.status.lockPolicy ?? DEFAULT_LOCK_POLICY;
+  const isTimeout = p.mode !== "trigger";
+  const presets = [
+    { min: 15, label: t("vault.preset_15m") },
+    { min: 60, label: t("vault.preset_1h") },
+    { min: 480, label: t("vault.preset_8h") },
+    { min: 1440, label: t("vault.preset_1d") },
+    { min: 10080, label: t("vault.preset_7d") },
+    { min: 43200, label: t("vault.preset_30d") },
+  ];
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("vault.lock_policy_title"))}</h2>
+      </div>
+      <p class="panel-desc">${escapeHtml(t("vault.lock_policy_desc"))}</p>
+      <form id="vault-policy-form" style="display:flex;flex-direction:column;gap:10px">
+        <div class="radio-group">
+          <label class="check-row">
+            <input type="radio" name="vp-mode" value="timeout" ${isTimeout ? "checked" : ""} />
+            <span>${escapeHtml(t("vault.lock_mode_timeout"))}</span>
+          </label>
+          <div id="vp-timeout-box" class="${isTimeout ? "" : "hidden"}" style="padding-left:24px;display:flex;flex-direction:column;gap:8px">
+            <div class="preset-row">
+              ${presets
+                .map(
+                  (pr) =>
+                    `<button type="button" class="preset-chip ${p.timeoutMinutes === pr.min ? "active" : ""}" data-vp-preset="${pr.min}">${escapeHtml(pr.label)}</button>`
+                )
+                .join("")}
+            </div>
+            <div class="field" style="max-width:200px">
+              <label>${escapeHtml(t("vault.lock_timeout_minutes"))}</label>
+              <input id="vp-minutes" type="number" min="1" max="43200" value="${p.timeoutMinutes || 60}" />
+            </div>
+          </div>
+          <label class="check-row">
+            <input type="radio" name="vp-mode" value="trigger" ${!isTimeout ? "checked" : ""} />
+            <span>${escapeHtml(t("vault.lock_mode_trigger"))}</span>
+          </label>
+          <div id="vp-trigger-box" class="${!isTimeout ? "" : "hidden"}" style="padding-left:24px;display:flex;flex-direction:column;gap:6px">
+            <label class="check-row">
+              <input type="checkbox" id="vp-on-hide" ${p.lockOnHide ? "checked" : ""} />
+              <span>${escapeHtml(t("vault.trigger_hide"))}</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="vp-on-blur" ${p.lockOnBlur ? "checked" : ""} />
+              <span>${escapeHtml(t("vault.trigger_blur"))}</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="vp-on-close" ${p.lockOnClose ? "checked" : ""} />
+              <span>${escapeHtml(t("vault.trigger_close"))}</span>
+            </label>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button type="submit" class="btn btn-sm btn-primary">${escapeHtml(t("term.btn_save"))}</button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
 function renderVaultSection(): string {
   const v = state.vault;
   const locked = v.status.masterProtected && !v.status.unlocked;
@@ -1588,6 +1713,7 @@ function renderVaultSection(): string {
 
   return `
     ${banner}
+    ${v.status.masterProtected ? renderLockPolicyCard() : ""}
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("vault.creds_title"))}</h2>
@@ -1708,7 +1834,10 @@ function renderSettings(): string {
           <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
         </div>
       </div>
-      ${renderOpenSshCard()}
+      <div class="service-cards-grid">
+        ${renderOpenSshCard()}
+        ${renderRdpServerCard()}
+      </div>
       ${renderUpdatesCard()}
     `;
   } else if (sec === "vault") {
@@ -1793,11 +1922,11 @@ function renderVaultModal(): string {
           <form class="modal-body" id="vault-cred-form">
             <div class="field">
               <label>${escapeHtml(t("vault.nickname"))}</label>
-              <input id="vc-nick" type="text" required value="${escapeHtml(existing?.nickname ?? "")}" placeholder="Lab Account" />
+              <input id="vc-nick" type="text" required value="${escapeHtml(existing?.nickname ?? "")}" placeholder="Server Account" />
             </div>
             <div class="field">
               <label>${escapeHtml(t("term.username"))}</label>
-              <input id="vc-user" type="text" required value="${escapeHtml(existing?.username ?? "")}" placeholder="alice" />
+              <input id="vc-user" type="text" required value="${escapeHtml(existing?.username ?? "")}" placeholder="user" />
             </div>
             <div class="field">
               <label>${escapeHtml(existing ? t("vault.new_pwd_optional") : t("term.password"))}</label>
@@ -1821,6 +1950,12 @@ function renderVaultModal(): string {
     const existing = state.vaultEditId
       ? state.vault.deviceKeys.find((k) => k.id === state.vaultEditId)
       : undefined;
+    const localKeyOpts = [
+      `<option value="">${escapeHtml(state.localSshKeys.length > 0 ? t("vault.pick_local_key") : t("vault.no_local_keys"))}</option>`,
+      ...state.localSshKeys.map(
+        (k) => `<option value="${escapeHtml(k)}" ${existing?.keyPath === k ? "selected" : ""}>${escapeHtml(k)}</option>`
+      ),
+    ].join("");
     return `
       <div class="modal-backdrop" id="vault-modal-backdrop">
         <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
@@ -1831,17 +1966,21 @@ function renderVaultModal(): string {
           <form class="modal-body" id="vault-key-form">
             <div class="field">
               <label>${escapeHtml(t("vault.nickname"))}</label>
-              <input id="vk-nick" type="text" value="${escapeHtml(existing?.nickname ?? "")}" placeholder="Server Key" />
+              <input id="vk-nick" type="text" value="${escapeHtml(existing?.nickname ?? "")}" placeholder="My Server Key" />
             </div>
             <div class="form-grid">
               <div class="field">
                 <label>${escapeHtml(t("term.host"))}</label>
-                <input id="vk-host" type="text" required value="${escapeHtml(existing?.host ?? "")}" placeholder="100.64.0.10" />
+                <input id="vk-host" type="text" required value="${escapeHtml(existing?.host ?? "")}" placeholder="100.64.x.x" />
               </div>
               <div class="field">
                 <label>${escapeHtml(t("term.username"))}</label>
-                <input id="vk-user" type="text" required value="${escapeHtml(existing?.username ?? "")}" placeholder="alice" />
+                <input id="vk-user" type="text" required value="${escapeHtml(existing?.username ?? "")}" placeholder="user" />
               </div>
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("vault.local_key_picker_label"))}</label>
+              <select id="vk-key-picker">${localKeyOpts}</select>
             </div>
             <div class="field">
               <label>${escapeHtml(t("term.key_path"))}</label>
@@ -1850,7 +1989,7 @@ function renderVaultModal(): string {
             <div class="field">
               <label>${escapeHtml(t("term.passphrase"))}</label>
               <div class="eye-input-wrap">
-                <input id="vk-pass" type="password" autocomplete="new-password" placeholder="${escapeHtml(existing?.hasPassphrase ? t("vault.pwd_saved_masked") : "")}" />
+                <input id="vk-pass" type="password" autocomplete="new-password" placeholder="${escapeHtml(existing?.hasPassphrase ? t("vault.pwd_saved_masked") : t("term.passphrase_hint"))}" />
                 <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vk-pass" title="${escapeHtml(t("vault.toggle_eye"))}">${ICONS.eye}</button>
               </div>
             </div>
@@ -2060,6 +2199,40 @@ async function launchRdp(ip: string, port: number, credentialId?: string | null)
   );
 }
 
+function renderHeadlessConfirmModal(): string {
+  const peer = state.headlessConfirmPeer;
+  if (!peer) return "";
+  const probe = state.probeMap[peer.tailscaleIp];
+  const rdpReady = !!probe?.rdpOpen;
+  return `
+    <div class="modal-backdrop" id="headless-modal-backdrop">
+      <div class="modal-dialog" style="width:min(450px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <div>
+            <h3 class="modal-title">${escapeHtml(t("dashboard.headless_modal_title"))}</h3>
+            <p class="modal-sub">${escapeHtml(peer.hostname)} (${escapeHtml(peer.tailscaleIp)})</p>
+          </div>
+          <button class="icon-btn" data-headless-act="cancel">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="vault-banner warn" style="margin:0">
+            <span>${escapeHtml(t("dashboard.headless_modal_body"))}</span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-headless-act="cancel">${escapeHtml(t("term.btn_cancel"))}</button>
+          <button class="btn" data-headless-act="force-direct">${escapeHtml(t("dashboard.headless_modal_force"))}</button>
+          ${
+            rdpReady
+              ? `<button class="btn btn-primary" data-headless-act="use-rdp">${escapeHtml(t("dashboard.headless_modal_rdp"))}</button>`
+              : ""
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function render(resetScroll = false) {
   ensureLayoutShell();
   const layoutEl = document.getElementById("layout-shell");
@@ -2167,7 +2340,7 @@ function render(resetScroll = false) {
     mainEl.innerHTML = bodyHtml;
     mainEl.scrollTop = savedScroll;
   }
-  modalEl.innerHTML = renderOnboardingModal() + renderVaultModal();
+  modalEl.innerHTML = renderOnboardingModal() + renderVaultModal() + renderHeadlessConfirmModal();
 
   updateTerminalLocale();
   refreshTerminalHome();
@@ -2433,11 +2606,19 @@ function bindEvents() {
       state.settingsSection = sec;
       state.vaultError = "";
       render();
-      if (sec === "environment" && !state.openssh) {
-        void invoke<OpenSshStatus>("get_openssh_status").then((st) => {
-          state.openssh = st;
-          if (state.tab === "settings" && state.settingsSection === "environment") render();
-        });
+      if (sec === "environment") {
+        if (!state.openssh) {
+          void invoke<OpenSshStatus>("get_openssh_status").then((st) => {
+            state.openssh = st;
+            if (state.tab === "settings" && state.settingsSection === "environment") render();
+          });
+        }
+        if (!state.rdpServer) {
+          void invoke<RdpServerStatus>("get_rdp_server_status").then((st) => {
+            state.rdpServer = st;
+            if (state.tab === "settings" && state.settingsSection === "environment") render();
+          });
+        }
       }
       if (sec === "vault") {
         void invoke<VaultSnapshot>("vault_get_snapshot").then((snap) => {
@@ -2467,6 +2648,96 @@ function bindEvents() {
     state.opensshTailscaleOnlyFw = setOpenSshTsFw.checked;
   });
 
+  const setRdpTsFw = document.getElementById("set-rdp-tsfw") as HTMLInputElement | null;
+  setRdpTsFw?.addEventListener("change", () => {
+    state.rdpTailscaleOnlyFw = setRdpTsFw.checked;
+  });
+
+  const vkKeyPicker = document.getElementById("vk-key-picker") as HTMLSelectElement | null;
+  vkKeyPicker?.addEventListener("change", () => {
+    const picked = vkKeyPicker.value;
+    if (!picked) return;
+    const pathInp = document.getElementById("vk-path") as HTMLInputElement | null;
+    if (pathInp) pathInp.value = picked;
+    const nickInp = document.getElementById("vk-nick") as HTMLInputElement | null;
+    if (nickInp && !nickInp.value.trim()) {
+      const base = picked.split(/[\\/]/).pop() ?? "";
+      if (base) nickInp.value = base;
+    }
+  });
+
+  // Headless click-guard modal actions
+  document.getElementById("headless-modal-backdrop")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "headless-modal-backdrop") {
+      state.headlessConfirmPeer = null;
+      render();
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-headless-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.headlessAct;
+      const peer = state.headlessConfirmPeer;
+      state.headlessConfirmPeer = null;
+      render();
+      if (!peer) return;
+      if (act === "force-direct") {
+        await launchDirectRustDesk(peer);
+      } else if (act === "use-rdp") {
+        const port = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
+        const savedRdp = state.vault.sessions.find(
+          (s) => s.protocol === "rdp" && (s.host === peer.tailscaleIp || s.hostname === peer.hostname) && s.credentialId
+        );
+        await launchRdp(peer.tailscaleIp, port, savedRdp?.credentialId ?? null);
+      }
+    });
+  });
+
+  // Vault auto-lock policy form
+  document.querySelectorAll<HTMLInputElement>("input[name='vp-mode']").forEach((radio) => {
+    radio.addEventListener("change", () => {
+      const isTimeout = radio.value === "timeout";
+      document.getElementById("vp-timeout-box")?.classList.toggle("hidden", !isTimeout);
+      document.getElementById("vp-trigger-box")?.classList.toggle("hidden", isTimeout);
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-vp-preset]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const mins = Number(chip.dataset.vpPreset || "60");
+      const inp = document.getElementById("vp-minutes") as HTMLInputElement | null;
+      if (inp) inp.value = String(mins);
+      document.querySelectorAll("[data-vp-preset]").forEach((el) => el.classList.remove("active"));
+      chip.classList.add("active");
+    });
+  });
+  document.getElementById("vault-policy-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mode =
+      (document.querySelector<HTMLInputElement>("input[name='vp-mode']:checked")?.value ?? "timeout") as
+        | "timeout"
+        | "trigger";
+    const timeoutMinutes = Number((document.getElementById("vp-minutes") as HTMLInputElement | null)?.value ?? "60");
+    const lockOnHide = (document.getElementById("vp-on-hide") as HTMLInputElement | null)?.checked ?? false;
+    const lockOnBlur = (document.getElementById("vp-on-blur") as HTMLInputElement | null)?.checked ?? false;
+    const lockOnClose = (document.getElementById("vp-on-close") as HTMLInputElement | null)?.checked ?? false;
+    if (mode === "timeout" && (!Number.isInteger(timeoutMinutes) || timeoutMinutes < 1 || timeoutMinutes > 43200)) {
+      showToast(t("vault.err_timeout_range"), true);
+      return;
+    }
+    if (mode === "trigger" && !(lockOnHide || lockOnBlur || lockOnClose)) {
+      showToast(t("vault.err_trigger_empty"), true);
+      return;
+    }
+    try {
+      state.vault = await invoke<VaultSnapshot>("vault_set_lock_policy", {
+        policy: { mode, timeoutMinutes: Math.max(1, Math.min(43200, timeoutMinutes || 60)), lockOnHide, lockOnBlur, lockOnClose },
+      });
+      showToast(t("msg.saved"));
+      render();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  });
+
   // One-time eye toggle in Vault / Settings modals
   document.querySelectorAll<HTMLElement>("[data-main-eye]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2493,6 +2764,11 @@ function bindEvents() {
         render();
       } else if (act === "open-add-key") {
         state.vaultEditId = null;
+        try {
+          state.localSshKeys = await invoke<string[]>("list_local_ssh_keys");
+        } catch {
+          state.localSshKeys = [];
+        }
         state.vaultModal = "key";
         render();
       } else if (act === "open-enable-master") {
@@ -2548,8 +2824,13 @@ function bindEvents() {
   });
 
   document.querySelectorAll<HTMLElement>("[data-vault-edit-key]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       state.vaultEditId = btn.dataset.vaultEditKey ?? null;
+      try {
+        state.localSshKeys = await invoke<string[]>("list_local_ssh_keys");
+      } catch {
+        state.localSshKeys = [];
+      }
       state.vaultModal = "key";
       state.vaultError = "";
       render();
@@ -2799,6 +3080,32 @@ function bindEvents() {
         }
         return;
       }
+      if (action === "refresh-rdp") {
+        try {
+          state.rdpServer = await invoke<RdpServerStatus>("get_rdp_server_status");
+          render();
+        } catch (err) {
+          showToast(String(err), true);
+        }
+        return;
+      }
+      if (action === "install-rdp") {
+        state.rdpInstalling = true;
+        render();
+        try {
+          const res = await invoke<ActionResult>("install_rdp_server", {
+            tailscaleOnlyFw: state.rdpTailscaleOnlyFw,
+          });
+          await handleActionResult(res, false);
+          state.rdpServer = await invoke<RdpServerStatus>("get_rdp_server_status");
+        } catch (err) {
+          showToast(String(err), true);
+        } finally {
+          state.rdpInstalling = false;
+          render();
+        }
+        return;
+      }
       if (action === "open-locales") {
         await invoke("open_locales_dir");
         return;
@@ -3030,6 +3337,48 @@ async function bootstrap() {
       render();
     }
   });
+
+  void listen("vault-locked", async () => {
+    try {
+      state.vault = await invoke<VaultSnapshot>("vault_get_snapshot");
+      refreshTerminalHome();
+      if (state.tab === "settings" && state.settingsSection === "vault") render();
+    } catch {
+      // Ignore
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    const pol = state.vault.status.lockPolicy;
+    if (
+      state.vault.status.masterProtected &&
+      state.vault.status.unlocked &&
+      pol?.mode === "trigger" &&
+      pol.lockOnBlur
+    ) {
+      void invoke<VaultSnapshot>("vault_lock")
+        .then((snap) => {
+          state.vault = snap;
+          refreshTerminalHome();
+          if (state.tab === "settings" && state.settingsSection === "vault") render();
+        })
+        .catch(() => {});
+    }
+  });
+
+  window.setInterval(() => {
+    if (state.vault.status.masterProtected && state.vault.status.unlocked) {
+      void invoke<VaultSnapshot>("vault_get_snapshot")
+        .then((snap) => {
+          if (!snap.status.unlocked) {
+            state.vault = snap;
+            refreshTerminalHome();
+            if (state.tab === "settings" && state.settingsSection === "vault") render();
+          }
+        })
+        .catch(() => {});
+    }
+  }, 30_000);
 
   window.addEventListener("focus", () => {
     if (!document.hidden && !state.busy && Date.now() - lastRefreshAt > 20_000) {

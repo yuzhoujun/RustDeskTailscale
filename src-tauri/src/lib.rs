@@ -384,10 +384,17 @@ pub fn run() {
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
                 if !state.exiting.load(Ordering::SeqCst) {
+                    let policy = state.vault.current_lock_policy();
                     let cfg = config::load_config();
                     if cfg.close_to_tray && platform::is_system_tray_available() {
+                        if policy.mode == "trigger" && policy.lock_on_hide {
+                            let _ = state.vault.lock();
+                            let _ = app.emit("vault-locked", ());
+                        }
                         api.prevent_close();
                         let _ = window.hide();
+                    } else if policy.mode == "trigger" && policy.lock_on_close {
+                        let _ = state.vault.lock();
                     }
                 }
             }
@@ -419,6 +426,7 @@ pub fn run() {
             commands::connect_rustdesk_id,
             commands::probe_peer_channels,
             commands::get_ssh_config_hint,
+            commands::list_local_ssh_keys,
             commands::ssh_connect,
             commands::ssh_write,
             commands::ssh_resize,
@@ -446,11 +454,14 @@ pub fn run() {
             commands::vault_delete_device_key,
             commands::vault_save_session,
             commands::vault_delete_session,
+            commands::vault_set_lock_policy,
             commands::ssh_add_tunnel,
             commands::ssh_list_tunnels,
             commands::ssh_remove_tunnel,
             commands::get_openssh_status,
             commands::install_openssh_server,
+            commands::get_rdp_server_status,
+            commands::install_rdp_server,
             commands::open_rustdesk_app,
             commands::open_power_settings,
             commands::open_external_url,

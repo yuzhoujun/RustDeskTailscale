@@ -103,6 +103,8 @@ pub struct AppConfig {
     pub headless_peers: HashMap<String, bool>,
     #[serde(default = "default_terminal_font_size")]
     pub terminal_font_size: u16,
+    #[serde(default)]
+    pub vault_lock_policy: VaultLockPolicy,
 }
 
 impl Default for AppConfig {
@@ -127,6 +129,7 @@ impl Default for AppConfig {
             sidebar_collapsed: false,
             headless_peers: HashMap::new(),
             terminal_font_size: default_terminal_font_size(),
+            vault_lock_policy: VaultLockPolicy::default(),
         }
     }
 }
@@ -513,6 +516,51 @@ pub struct OpenSshStatus {
     pub details: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RdpServerStatus {
+    pub supported: bool,
+    pub installed: bool,
+    pub running: bool,
+    pub port: u16,
+    pub details: String,
+}
+
+fn default_lock_mode() -> String {
+    "timeout".to_string()
+}
+
+fn default_lock_timeout_minutes() -> u32 {
+    60
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultLockPolicy {
+    #[serde(default = "default_lock_mode")]
+    pub mode: String,
+    #[serde(default = "default_lock_timeout_minutes")]
+    pub timeout_minutes: u32,
+    #[serde(default = "default_true")]
+    pub lock_on_hide: bool,
+    #[serde(default)]
+    pub lock_on_blur: bool,
+    #[serde(default)]
+    pub lock_on_close: bool,
+}
+
+impl Default for VaultLockPolicy {
+    fn default() -> Self {
+        Self {
+            mode: default_lock_mode(),
+            timeout_minutes: default_lock_timeout_minutes(),
+            lock_on_hide: true,
+            lock_on_blur: false,
+            lock_on_close: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshDisplayStateEvent {
@@ -542,6 +590,8 @@ pub struct VaultStatus {
     pub credential_count: usize,
     pub device_key_count: usize,
     pub session_count: usize,
+    #[serde(default)]
+    pub lock_policy: VaultLockPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -588,6 +638,8 @@ pub struct SavedSession {
     pub device_key_id: Option<String>,
     #[serde(default)]
     pub is_custom_host: bool,
+    #[serde(default)]
+    pub linked_host: Option<String>,
     #[serde(default)]
     pub updated_at: i64,
 }

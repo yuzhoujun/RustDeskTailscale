@@ -304,8 +304,35 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
     Ok(())
 }
 
+fn strip_platform_tag_suffix(ver: &str) -> &str {
+    const SUFFIXES: &[&str] = &[
+        "-win-linux",
+        "-linux-win",
+        "-win-mac",
+        "-mac-win",
+        "-linux-mac",
+        "-mac-linux",
+        "-windows",
+        "-macos",
+        "-win",
+        "-linux",
+        "-mac",
+    ];
+    for suf in SUFFIXES {
+        if ver.len() > suf.len() && ver[ver.len() - suf.len()..].eq_ignore_ascii_case(suf) {
+            let prefix = &ver[..ver.len() - suf.len()];
+            // Only strip when prefix is still a prerelease version (e.g. 0.6.0-alpha.4).
+            if prefix.contains('-') {
+                return prefix;
+            }
+        }
+    }
+    ver
+}
+
 fn parse_semver(tag: &str) -> Option<Version> {
-    Version::parse(tag.trim().trim_start_matches('v')).ok()
+    let stripped = strip_platform_tag_suffix(tag.trim().trim_start_matches('v'));
+    Version::parse(stripped).ok()
 }
 
 fn expected_app_asset_name(ver_clean: &str) -> String {
@@ -413,7 +440,7 @@ fn parse_github_api_releases(
 
         return Some(UpdateCheckResult {
             current_version: current_str.to_string(),
-            latest_version: ver_clean,
+            latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
             has_update: latest_ver > *current_ver,
             is_prerelease: pre,
             source: "github-api".to_string(),
@@ -600,7 +627,7 @@ fn check_github_atom_update(
                             );
                             return Some(UpdateCheckResult {
                                 current_version: current_str.to_string(),
-                                latest_version: ver_clean,
+                                latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
                                 has_update: latest_ver > *current_ver,
                                 is_prerelease: atom.tag.contains('-'),
                                 source: src_label,
@@ -1370,5 +1397,34 @@ mod tests {
             .unwrap();
         assert_eq!(res.latest_version, "0.5.5");
         assert!(!res.is_prerelease);
+    }
+
+    #[test]
+    fn platform_suffixed_prerelease_matches_current_version() {
+        let cur = parse_semver("0.6.0-alpha.4").unwrap();
+        let json: Value = serde_json::from_str(
+            r#"[
+              {
+                "tag_name": "v0.6.0-alpha.4-win-linux",
+                "prerelease": true,
+                "body": "Alpha 4",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.6.0-alpha.4-win-linux-win-x64-setup.exe", "browser_download_url": "https://github.com/a.exe" }
+                ]
+              }
+            ]"#,
+        )
+        .unwrap();
+        let arr = json.as_array().unwrap();
+        let res = parse_github_api_releases(arr, "0.6.0-alpha.4", &cur, true, |v| {
+            format!("RustDeskTailscale-{}-win-x64-setup.exe", v)
+        })
+        .unwrap();
+        assert_eq!(res.latest_version, "0.6.0-alpha.4");
+        assert!(!res.has_update);
+        assert_eq!(
+            res.asset_name.as_deref(),
+            Some("RustDeskTailscale-0.6.0-alpha.4-win-linux-win-x64-setup.exe")
+        );
     }
 }

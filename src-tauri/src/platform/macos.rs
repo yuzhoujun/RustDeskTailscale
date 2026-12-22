@@ -1,5 +1,5 @@
 use crate::models::{
-    ActionResult, AppConfig, FirewallStatus, OpenSshStatus, PowerHealthStatus,
+    ActionResult, AppConfig, FirewallStatus, OpenSshStatus, PowerHealthStatus, RdpServerStatus,
     RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
@@ -278,6 +278,23 @@ pub fn get_openssh_status() -> OpenSshStatus {
 pub fn install_openssh_server(_tailscale_only_fw: bool) -> ActionResult {
     ActionResult::err(
         "Enable Remote Login manually in macOS System Settings -> General -> Sharing.",
+        None,
+    )
+}
+
+pub fn get_rdp_server_status() -> RdpServerStatus {
+    RdpServerStatus {
+        supported: false,
+        installed: false,
+        running: false,
+        port: 3389,
+        details: "macOS uses Screen Sharing / VNC instead of hosting native RDP.".to_string(),
+    }
+}
+
+pub fn install_rdp_server(_tailscale_only_fw: bool) -> ActionResult {
+    ActionResult::err(
+        "Native RDP server is not supported on macOS; use Screen Sharing / VNC.",
         None,
     )
 }

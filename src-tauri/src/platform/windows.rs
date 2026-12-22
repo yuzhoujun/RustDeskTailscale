@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
     ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, OpenSshStatus,
-    PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+    PowerHealthStatus, RdpServerStatus, RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use crate::tailscale::configure_hidden_command;
@@ -1210,6 +1210,91 @@ if ({ts_fw}) {{
     New-NetFirewallRule -DisplayName 'RustDeskTailscale - OpenSSH (Tailscale Only)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
 }}
 Write-Result $true 'OpenSSH Server is enabled and running.' $null
+"#,
+        ts_fw = if tailscale_only_fw { "$true" } else { "$false" }
+    );
+    run_elevated_powershell(&script)
+}
+
+pub fn get_rdp_server_status() -> RdpServerStatus {
+    let ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$ts = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+$rdp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+$svc = Get-Service -Name TermService
+$ed = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
+$port = if ($rdp -and $rdp.PortNumber) { [int]$rdp.PortNumber } else { 3389 }
+$denied = if ($ts -and $null -ne $ts.fDenyTSConnections) { [int]$ts.fDenyTSConnections } else { 1 }
+$isHome = ($ed -match '^Core')
+[pscustomobject]@{
+    supported = (-not $isHome)
+    installed = ($null -ne $svc)
+    running = ($svc -and $svc.Status -eq 'Running' -and $denied -eq 0)
+    port = $port
+    edition = "$ed"
+    denied = $denied
+} | ConvertTo-Json -Compress
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+    configure_hidden_command(&mut cmd);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let supported = v.get("supported").and_then(|x| x.as_bool()).unwrap_or(true);
+                let installed = v.get("installed").and_then(|x| x.as_bool()).unwrap_or(false);
+                let running = v.get("running").and_then(|x| x.as_bool()).unwrap_or(false);
+                let port = v.get("port").and_then(|x| x.as_u64()).unwrap_or(3389) as u16;
+                let ed = v.get("edition").and_then(|x| x.as_str()).unwrap_or("");
+                let details = if !supported {
+                    format!("Windows {} does not support hosting native RDP.", ed)
+                } else if running {
+                    format!("Remote Desktop (TermService) is enabled on port {}.", port)
+                } else {
+                    format!("Remote Desktop is disabled (port {}).", port)
+                };
+                return RdpServerStatus {
+                    supported,
+                    installed,
+                    running,
+                    port,
+                    details,
+                };
+            }
+        }
+    }
+    RdpServerStatus {
+        supported: true,
+        installed: false,
+        running: false,
+        port: 3389,
+        details: "Could not inspect Windows Remote Desktop status.".to_string(),
+    }
+}
+
+pub fn install_rdp_server(tailscale_only_fw: bool) -> ActionResult {
+    let script = format!(
+        r#"
+$ed = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).EditionID
+if ($ed -match '^Core') {{
+    Write-Result $false "Windows Home ($ed) does not support hosting native RDP." $null
+    exit 1
+}}
+$rdp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -ErrorAction SilentlyContinue
+$port = if ($rdp -and $rdp.PortNumber) {{ [int]$rdp.PortNumber }} else {{ 3389 }}
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+Set-Service -Name TermService -StartupType Automatic
+Start-Service TermService
+if ({ts_fw}) {{
+    $tailscaleCidrs = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
+    Get-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
+    Get-NetFirewallRule -DisplayName 'RemoteDesktop-UserMode-In-TCP', 'RemoteDesktop-UserMode-In-UDP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
+    Get-NetFirewallRule -DisplayName 'RustDeskTailscale - RDP (Tailscale Only)', 'RustDeskTailscale - RDP UDP (Tailscale Only)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    New-NetFirewallRule -DisplayName 'RustDeskTailscale - RDP (Tailscale Only)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
+    New-NetFirewallRule -DisplayName 'RustDeskTailscale - RDP UDP (Tailscale Only)' -Direction Inbound -Action Allow -Protocol UDP -LocalPort $port -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
+}}
+Write-Result $true "Remote Desktop enabled on port $port." $null
 "#,
         ts_fw = if tailscale_only_fw { "$true" } else { "$false" }
     );

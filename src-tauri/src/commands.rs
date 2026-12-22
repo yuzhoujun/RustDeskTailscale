@@ -3,9 +3,10 @@ use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
     LocaleSummary, OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus,
-    RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
-    SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest, SshConnectResponse,
-    SshTunnelInfo, SystemHealthResult, TailscaleStatus, UpdateCheckResult, VaultSnapshot,
+    RdpServerStatus, RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput,
+    SavedSession, SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest,
+    SshConnectResponse, SshTunnelInfo, SystemHealthResult, TailscaleStatus, UpdateCheckResult,
+    VaultLockPolicy, VaultSnapshot,
 };
 use crate::network;
 use crate::platform;
@@ -464,6 +465,11 @@ pub fn get_ssh_config_hint(host_ip: String, hostname: String) -> SshConfigHint {
 }
 
 #[tauri::command]
+pub fn list_local_ssh_keys() -> Vec<String> {
+    ssh_workbench::list_local_ssh_keys()
+}
+
+#[tauri::command]
 pub async fn ssh_connect(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -718,6 +724,14 @@ pub fn vault_delete_session(
 }
 
 #[tauri::command]
+pub fn vault_set_lock_policy(
+    state: State<'_, AppState>,
+    policy: VaultLockPolicy,
+) -> Result<VaultSnapshot, String> {
+    state.vault.set_lock_policy(policy)
+}
+
+#[tauri::command]
 pub async fn ssh_add_tunnel(
     state: State<'_, AppState>,
     session_id: String,
@@ -758,6 +772,20 @@ pub async fn get_openssh_status() -> Result<OpenSshStatus, String> {
 #[tauri::command]
 pub async fn install_openssh_server(tailscale_only_fw: bool) -> Result<ActionResult, String> {
     tauri::async_runtime::spawn_blocking(move || platform::install_openssh_server(tailscale_only_fw))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_rdp_server_status() -> Result<RdpServerStatus, String> {
+    tauri::async_runtime::spawn_blocking(platform::get_rdp_server_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_rdp_server(tailscale_only_fw: bool) -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || platform::install_rdp_server(tailscale_only_fw))
         .await
         .map_err(|e| e.to_string())
 }

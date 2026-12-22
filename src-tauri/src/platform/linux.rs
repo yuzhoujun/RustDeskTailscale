@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
     ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, OpenSshStatus,
-    PowerHealthStatus, RustDeskDeployOptions, RustDeskStatus,
+    PowerHealthStatus, RdpServerStatus, RustDeskDeployOptions, RustDeskStatus,
 };
 use crate::rustdesk_toml;
 use crate::updater;
@@ -779,6 +779,49 @@ pub fn install_openssh_server(tailscale_only_fw: bool) -> ActionResult {
     let res = run_elevated_shell(&parts.join("\n"));
     if res.success {
         ActionResult::ok("OpenSSH Server enabled.", None)
+    } else {
+        res
+    }
+}
+
+pub fn get_rdp_server_status() -> RdpServerStatus {
+    let installed = find_in_path("xrdp").is_some() || Path::new("/usr/sbin/xrdp").exists();
+    let running = Command::new("systemctl")
+        .args(["is-active", "--quiet", "xrdp"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let details = if running {
+        "xrdp is running on port 3389.".to_string()
+    } else if installed {
+        "xrdp is installed but stopped.".to_string()
+    } else {
+        "xrdp is not installed.".to_string()
+    };
+    RdpServerStatus {
+        supported: true,
+        installed,
+        running,
+        port: 3389,
+        details,
+    }
+}
+
+pub fn install_rdp_server(tailscale_only_fw: bool) -> ActionResult {
+    let mut parts = vec![
+        "apt-get update && apt-get install -y xrdp".to_string(),
+        "adduser xrdp ssl-cert >/dev/null 2>&1 || true".to_string(),
+        "systemctl enable --now xrdp".to_string(),
+    ];
+    if tailscale_only_fw {
+        parts.push(
+            "if command -v ufw >/dev/null 2>&1; then ufw allow in on tailscale0 to any port 3389 >/dev/null; fi"
+                .to_string(),
+        );
+    }
+    let res = run_elevated_shell(&parts.join("\n"));
+    if res.success {
+        ActionResult::ok("xrdp enabled on port 3389.", None)
     } else {
         res
     }

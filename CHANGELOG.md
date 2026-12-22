@@ -14,11 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Partitioned Settings (AGY-style)**: Left navigation + right content panels covering **General**, **Appearance** (theme, default sidebar collapse, terminal font size), **Environment** (default port, connection mode, custom RustDesk path, OpenSSH setup, updates & mirrors), **Credentials & Keys**, **Advanced**, and **About**.
 - **Terminal `Home` Grouped Session Tree**: Fixed **Home** tab on the left of the Terminal tab bar with live search, **Tailscale Devices** (auto-synced with Dashboard) and **Custom Hosts** (user-added LAN/public hosts), expanding into Direct / RDP / SSH entries. Bidirectional sync with Dashboard Virtual Screen & Terminal buttons.
 - **SSH Local Port Forwarding (Tunnels)**: Added **Tunnels** panel inside active SSH sessions to bind `127.0.0.1:<local>` → `<remoteHost>:<remotePort>`, automatically stopped on disconnect.
-- **Optional One-Click OpenSSH Server Setup**: Added status card and Tailscale-only firewall setup in **Settings → Environment** (Windows `Add-WindowsCapability` + `sshd` / Ubuntu `openssh-server` + `ufw`).
-- **RDP Credential Integration**: Launches `mstsc.exe` (via `cmdkey` on Windows), `xfreerdp` (`/u:` `/p:` on Linux), and `rdp://` (macOS) using saved vault accounts without exposing passwords to JS.
+- **Optional One-Click OpenSSH & RDP Server Setup**: Added side-by-side status cards and Tailscale-only firewall setup in **Settings → Environment** for **OpenSSH Server (22)** and **Remote Desktop / RDP (3389)** (Windows `TermService` + Home-edition detection / Linux `xrdp` + `ufw`).
+- **Vault Auto-Lock Policy & Local `~/.ssh` Key Picker**: Added exclusive **timeout** (1 min – 30 days with quick presets) or **trigger** (hide/tray, blur, close — at least one required) auto-lock policies under Master Password settings, plus automatic scanning of existing `~/.ssh/*` private keys when binding a device key.
+- **Unified Terminal `Home` Tree with Filters, Channel Badges & Session Editing**: Replaced separate groups with unified host cards, source/protocol filter pills (`All / Tailscale / Custom`, `All / SSH / RDP / Direct`), sort selector (`Online / Recent / Name`), `TS`/`NET` channel tags, optional `linkedHost` grouping under Tailscale peers, `[Edit]` session modal, live vault refresh + auto-save on SSH connect.
 
 ### Fixed
-- **Headless `No Displays` Direct Button Misleading State**: SSH sessions automatically inspect Linux `/sys/class/drm/*/status` and persist `headlessPeers` (also toggleable manually from Home tree). Headless devices show a `Headless` badge, switch **Direct** to muted amber with dummy-plug guidance tooltip, and promote **Virtual Screen (RDP)** as the primary action.
+- **Prerelease Update False Positive**: Normalized platform build suffixes (`-win-linux`, `-linux`, `-win`, `-mac`) during SemVer comparison so `v0.6.0-alpha.4-win-linux` correctly matches installed `0.6.0-alpha.4` as up to date.
+- **Headless `No Displays` Direct Button Misleading State**: SSH sessions automatically inspect Linux `/sys/class/drm/*/status` and persist `headlessPeers` (also toggleable manually from Home tree). Clicking **Direct** on a headless peer now shows a confirmation modal warning about `No Displays` and offering **Use Virtual Screen (RDP)** instead of blindly launching RustDesk.
+- **Scrubbed Personal Test Data**: Removed hardcoded personal usernames/hostnames/IPs from test fixtures and UI placeholders and rewrote the affected `v0.6.0-alpha.*` commits.
 
 ## [0.6.0-alpha.3] - 2026-12-22
 

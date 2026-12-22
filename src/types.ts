@@ -32,6 +32,7 @@ export interface AppConfig {
   sidebarCollapsed: boolean;
   headlessPeers: Record<string, boolean>;
   terminalFontSize: number;
+  vaultLockPolicy?: VaultLockPolicy;
 }
 
 export interface PeerInfo {
@@ -320,6 +321,22 @@ export interface OpenSshStatus {
   details: string;
 }
 
+export interface RdpServerStatus {
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  port: number;
+  details: string;
+}
+
+export interface VaultLockPolicy {
+  mode: "timeout" | "trigger" | string;
+  timeoutMinutes: number;
+  lockOnHide: boolean;
+  lockOnBlur: boolean;
+  lockOnClose: boolean;
+}
+
 export interface SshDisplayStateEvent {
   sessionId: string;
   host: string;
@@ -343,6 +360,7 @@ export interface VaultStatus {
   credentialCount: number;
   deviceKeyCount: number;
   sessionCount: number;
+  lockPolicy: VaultLockPolicy;
 }
 
 export interface VaultCredentialSummary {
@@ -376,6 +394,7 @@ export interface SavedSession {
   credentialId?: string | null;
   deviceKeyId?: string | null;
   isCustomHost: boolean;
+  linkedHost?: string | null;
   updatedAt: number;
 }
 

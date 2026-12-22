@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
     SaveCredentialInput, SaveDeviceKeyInput, SavedSession, VaultCredentialSummary,
-    VaultDeviceKeySummary, VaultSnapshot, VaultStatus,
+    VaultDeviceKeySummary, VaultLockPolicy, VaultSnapshot, VaultStatus,
 };
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -14,8 +14,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const VAULT_VERSION: u32 = 1;
+const MAX_LOCK_TIMEOUT_MINUTES: u32 = 43_200; // 30 days
 const VAULT_FILE: &str = "vault.enc";
 const MACHINE_KEY_FILE: &str = ".vault-machine-key";
 
@@ -26,6 +28,8 @@ struct VaultEnvelope {
     salt_b64: String,
     nonce_b64: String,
     ciphertext_b64: String,
+    #[serde(default)]
+    lock_policy: VaultLockPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,7 +72,41 @@ struct UnlockedState {
     master_protected: bool,
     salt: [u8; 16],
     derived_key: [u8; 32],
+    lock_policy: VaultLockPolicy,
+    last_activity: Instant,
     payload: VaultPayload,
+}
+
+pub fn validate_lock_policy(policy: &VaultLockPolicy) -> Result<VaultLockPolicy, String> {
+    let mode = policy.mode.trim().to_ascii_lowercase();
+    if mode == "timeout" {
+        if policy.timeout_minutes == 0 || policy.timeout_minutes > MAX_LOCK_TIMEOUT_MINUTES {
+            return Err(format!(
+                "Auto-lock timeout must be between 1 and {} minutes (max 30 days).",
+                MAX_LOCK_TIMEOUT_MINUTES
+            ));
+        }
+        Ok(VaultLockPolicy {
+            mode: "timeout".to_string(),
+            timeout_minutes: policy.timeout_minutes,
+            lock_on_hide: policy.lock_on_hide,
+            lock_on_blur: policy.lock_on_blur,
+            lock_on_close: policy.lock_on_close,
+        })
+    } else if mode == "trigger" {
+        if !(policy.lock_on_hide || policy.lock_on_blur || policy.lock_on_close) {
+            return Err("Select at least one auto-lock trigger condition.".to_string());
+        }
+        Ok(VaultLockPolicy {
+            mode: "trigger".to_string(),
+            timeout_minutes: policy.timeout_minutes.clamp(1, MAX_LOCK_TIMEOUT_MINUTES),
+            lock_on_hide: policy.lock_on_hide,
+            lock_on_blur: policy.lock_on_blur,
+            lock_on_close: policy.lock_on_close,
+        })
+    } else {
+        Err("Invalid auto-lock mode. Use 'timeout' or 'trigger'.".to_string())
+    }
 }
 
 pub struct VaultManager {
@@ -105,6 +143,7 @@ fn encrypt_payload(
     key: &[u8; 32],
     salt: &[u8; 16],
     master_protected: bool,
+    lock_policy: &VaultLockPolicy,
     payload: &VaultPayload,
 ) -> Result<VaultEnvelope, String> {
     let json = serde_json::to_vec(payload)
@@ -121,6 +160,7 @@ fn encrypt_payload(
         salt_b64: BASE64.encode(salt),
         nonce_b64: BASE64.encode(nonce_bytes),
         ciphertext_b64: BASE64.encode(ciphertext),
+        lock_policy: lock_policy.clone(),
     })
 }
 
@@ -222,8 +262,27 @@ impl VaultManager {
         Ok(key)
     }
 
+    fn check_timeout_locked(guard: &mut Option<UnlockedState>) {
+        let should_lock = if let Some(ref st) = *guard {
+            st.master_protected
+                && st.lock_policy.mode == "timeout"
+                && st.lock_policy.timeout_minutes > 0
+                && st.last_activity.elapsed()
+                    >= Duration::from_secs(st.lock_policy.timeout_minutes as u64 * 60)
+        } else {
+            false
+        };
+        if should_lock {
+            *guard = None;
+        }
+    }
+
     fn ensure_unlocked_state(&self, guard: &mut Option<UnlockedState>) -> Result<(), String> {
+        Self::check_timeout_locked(guard);
         if guard.is_some() {
+            if let Some(ref mut st) = *guard {
+                st.last_activity = Instant::now();
+            }
             return Ok(());
         }
         match self.read_envelope()? {
@@ -235,6 +294,8 @@ impl VaultManager {
                     master_protected: false,
                     salt,
                     derived_key: derived,
+                    lock_policy: VaultLockPolicy::default(),
+                    last_activity: Instant::now(),
                     payload: VaultPayload::default(),
                 });
                 Ok(())
@@ -258,6 +319,8 @@ impl VaultManager {
                     master_protected: false,
                     salt,
                     derived_key: derived,
+                    lock_policy: env.lock_policy,
+                    last_activity: Instant::now(),
                     payload,
                 });
                 Ok(())
@@ -266,8 +329,38 @@ impl VaultManager {
     }
 
     fn persist_locked(&self, st: &UnlockedState) -> Result<(), String> {
-        let env = encrypt_payload(&st.derived_key, &st.salt, st.master_protected, &st.payload)?;
+        let env = encrypt_payload(
+            &st.derived_key,
+            &st.salt,
+            st.master_protected,
+            &st.lock_policy,
+            &st.payload,
+        )?;
         self.write_envelope(&env)
+    }
+
+    pub fn current_lock_policy(&self) -> VaultLockPolicy {
+        if let Ok(guard) = self.state.lock() {
+            if let Some(ref st) = *guard {
+                return st.lock_policy.clone();
+            }
+        }
+        self.read_envelope()
+            .ok()
+            .flatten()
+            .map(|e| e.lock_policy)
+            .unwrap_or_default()
+    }
+
+    pub fn set_lock_policy(&self, policy: VaultLockPolicy) -> Result<VaultSnapshot, String> {
+        let valid = validate_lock_policy(&policy)?;
+        let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
+        self.ensure_unlocked_state(&mut guard)?;
+        let st = guard.as_mut().unwrap();
+        st.lock_policy = valid;
+        st.last_activity = Instant::now();
+        self.persist_locked(st)?;
+        Ok(Self::build_snapshot(st))
     }
 
     fn build_snapshot(unlocked: &UnlockedState) -> VaultSnapshot {
@@ -321,6 +414,7 @@ impl VaultManager {
             credential_count: credentials.len(),
             device_key_count: device_keys.len(),
             session_count: sessions.len(),
+            lock_policy: unlocked.lock_policy.clone(),
         };
 
         VaultSnapshot {
@@ -333,6 +427,7 @@ impl VaultManager {
 
     pub fn snapshot(&self) -> Result<VaultSnapshot, String> {
         let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
+        Self::check_timeout_locked(&mut guard);
         if let Some(ref st) = *guard {
             return Ok(Self::build_snapshot(st));
         }
@@ -345,6 +440,7 @@ impl VaultManager {
                     credential_count: 0,
                     device_key_count: 0,
                     session_count: 0,
+                    lock_policy: env.lock_policy,
                 },
                 credentials: Vec::new(),
                 device_keys: Vec::new(),
@@ -383,6 +479,8 @@ impl VaultManager {
             master_protected: true,
             salt,
             derived_key: derived,
+            lock_policy: env.lock_policy,
+            last_activity: Instant::now(),
             payload,
         };
         let snap = Self::build_snapshot(&st);
@@ -392,11 +490,17 @@ impl VaultManager {
 
     pub fn lock(&self) -> Result<VaultSnapshot, String> {
         let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
+        let env_opt = self.read_envelope().ok().flatten();
         let is_master = guard
             .as_ref()
             .map(|s| s.master_protected)
-            .or_else(|| self.read_envelope().ok().flatten().map(|e| e.master_protected))
+            .or_else(|| env_opt.as_ref().map(|e| e.master_protected))
             .unwrap_or(false);
+        let policy = guard
+            .as_ref()
+            .map(|s| s.lock_policy.clone())
+            .or_else(|| env_opt.map(|e| e.lock_policy))
+            .unwrap_or_default();
         if !is_master {
             return Err("Enable Master Password before locking the vault.".to_string());
         }
@@ -409,6 +513,7 @@ impl VaultManager {
                 credential_count: 0,
                 device_key_count: 0,
                 session_count: 0,
+                lock_policy: policy,
             },
             credentials: Vec::new(),
             device_keys: Vec::new(),
@@ -428,12 +533,13 @@ impl VaultManager {
         }
         let new_salt = random_bytes::<16>()?;
         let new_key = derive_key(new_password.as_bytes(), &new_salt)?;
-        let env = encrypt_payload(&new_key, &new_salt, true, &st.payload)?;
+        let env = encrypt_payload(&new_key, &new_salt, true, &st.lock_policy, &st.payload)?;
         self.write_envelope(&env)?;
         let _ = fs::remove_file(self.machine_key_path());
         st.master_protected = true;
         st.salt = new_salt;
         st.derived_key = new_key;
+        st.last_activity = Instant::now();
         Ok(Self::build_snapshot(st))
     }
 
@@ -465,12 +571,14 @@ impl VaultManager {
 
         let new_salt = random_bytes::<16>()?;
         let new_key = derive_key(new_password.as_bytes(), &new_salt)?;
-        let new_env = encrypt_payload(&new_key, &new_salt, true, &payload)?;
+        let new_env = encrypt_payload(&new_key, &new_salt, true, &env.lock_policy, &payload)?;
         self.write_envelope(&new_env)?;
         let st = UnlockedState {
             master_protected: true,
             salt: new_salt,
             derived_key: new_key,
+            lock_policy: env.lock_policy,
+            last_activity: Instant::now(),
             payload,
         };
         let snap = Self::build_snapshot(&st);
@@ -501,12 +609,14 @@ impl VaultManager {
         let new_salt = random_bytes::<16>()?;
         let machine_key = self.load_or_create_machine_key()?;
         let new_key = derive_key(&machine_key, &new_salt)?;
-        let new_env = encrypt_payload(&new_key, &new_salt, false, &payload)?;
+        let new_env = encrypt_payload(&new_key, &new_salt, false, &env.lock_policy, &payload)?;
         self.write_envelope(&new_env)?;
         let st = UnlockedState {
             master_protected: false,
             salt: new_salt,
             derived_key: new_key,
+            lock_policy: env.lock_policy,
+            last_activity: Instant::now(),
             payload,
         };
         let snap = Self::build_snapshot(&st);
@@ -815,6 +925,58 @@ mod tests {
         assert!(!disabled.status.master_protected);
         let (_, pwd) = mgr.resolve_credential(&cid).unwrap();
         assert_eq!(pwd, "RootPass!99");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lock_policy_validation_and_timeout() {
+        assert!(validate_lock_policy(&VaultLockPolicy {
+            mode: "timeout".to_string(),
+            timeout_minutes: 0,
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_lock_policy(&VaultLockPolicy {
+            mode: "timeout".to_string(),
+            timeout_minutes: 43_201,
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_lock_policy(&VaultLockPolicy {
+            mode: "timeout".to_string(),
+            timeout_minutes: 43_200,
+            ..Default::default()
+        })
+        .is_ok());
+        assert!(validate_lock_policy(&VaultLockPolicy {
+            mode: "trigger".to_string(),
+            timeout_minutes: 60,
+            lock_on_hide: false,
+            lock_on_blur: false,
+            lock_on_close: false,
+        })
+        .is_err());
+
+        let dir = temp_vault_dir("policy");
+        let mgr = VaultManager::with_dir(dir.clone());
+        let saved = mgr
+            .set_lock_policy(VaultLockPolicy {
+                mode: "trigger".to_string(),
+                timeout_minutes: 120,
+                lock_on_hide: true,
+                lock_on_blur: true,
+                lock_on_close: false,
+            })
+            .unwrap();
+        assert_eq!(saved.status.lock_policy.mode, "trigger");
+        assert!(saved.status.lock_policy.lock_on_blur);
+
+        let mgr2 = VaultManager::with_dir(dir.clone());
+        let loaded = mgr2.current_lock_policy();
+        assert_eq!(loaded.mode, "trigger");
+        assert!(loaded.lock_on_hide);
+        assert!(loaded.lock_on_blur);
 
         let _ = fs::remove_dir_all(dir);
     }

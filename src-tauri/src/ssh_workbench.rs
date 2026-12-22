@@ -217,6 +217,89 @@ pub fn get_ssh_config_hint(host_ip: &str, hostname: &str) -> SshConfigHint {
     hint
 }
 
+/// Scans `~/.ssh/` and `~/.ssh/config` `IdentityFile` entries for candidate local private keys.
+pub fn list_local_ssh_keys() -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(home) = dirs::home_dir() else {
+        return found;
+    };
+    let ssh_dir = home.join(".ssh");
+
+    // 1. Prioritize standard key names if present
+    for name in ["id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"] {
+        let p = ssh_dir.join(name);
+        if p.is_file() {
+            let s = p.to_string_lossy().to_string();
+            if !found.contains(&s) {
+                found.push(s);
+            }
+        }
+    }
+
+    // 2. Scan all files in ~/.ssh/ excluding known non-key files
+    if let Ok(read_dir) = fs::read_dir(&ssh_dir) {
+        let mut extras = Vec::new();
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if low.ends_with(".pub")
+                || low.ends_with(".bak")
+                || low.ends_with(".old")
+                || low == "config"
+                || low == "environment"
+                || low.starts_with("known_hosts")
+                || low.starts_with("authorized_keys")
+                || low.starts_with("agent")
+            {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if meta.len() == 0 || meta.len() > 64 * 1024 {
+                    continue;
+                }
+            }
+            let s = path.to_string_lossy().to_string();
+            if !found.contains(&s) && !extras.contains(&s) {
+                extras.push(s);
+            }
+        }
+        extras.sort();
+        found.extend(extras);
+    }
+
+    // 3. Parse any IdentityFile entries referenced in ~/.ssh/config
+    let cfg_path = ssh_dir.join("config");
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        for line in raw.lines() {
+            let stripped = line.split('#').next().unwrap_or("").trim();
+            let mut parts = stripped.splitn(2, |c: char| c.is_whitespace() || c == '=');
+            let Some(key) = parts.next() else {
+                continue;
+            };
+            let Some(val) = parts.next() else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("identityfile") {
+                let p = expand_tilde(val.trim());
+                if p.is_file() {
+                    let s = p.to_string_lossy().to_string();
+                    if !found.contains(&s) {
+                        found.push(s);
+                    }
+                }
+            }
+        }
+    }
+
+    found
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PrevMonitorSample {
     pub cpu_total: Option<u64>,
