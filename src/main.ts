@@ -117,6 +117,7 @@ interface UiState {
   vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
   vaultEditId: string | null;
   vaultError: string;
+  sidebarCollapsed: boolean;
 }
 
 const state: UiState = {
@@ -191,6 +192,7 @@ const state: UiState = {
   vaultModal: null,
   vaultEditId: null,
   vaultError: "",
+  sidebarCollapsed: false,
 };
 
 // Crisp 15px SVG icons
@@ -1979,7 +1981,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.8")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.9")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -2302,6 +2304,19 @@ function ensureLayoutShell() {
       onConnectDirect: (peer) => {
         void connectPeer(peer);
       },
+      onConnectDirectTarget: (targetIp, port) => {
+        void (async () => {
+          const res = await invoke<ActionResult>("connect_peer", { ip: targetIp, port });
+          showToast(
+            res.success
+              ? t("msg.rd_launching", { target: `${targetIp}:${port}` })
+              : res.details
+              ? `${res.message} (${res.details})`
+              : res.message,
+            !res.success
+          );
+        })();
+      },
       onConnectRdp: (ip, port, credentialId, username, password) => {
         void launchRdp(ip, port, credentialId, username, password);
       },
@@ -2438,7 +2453,7 @@ function render(resetScroll = false) {
     )
     .join("");
 
-  const collapsed = !!state.config.sidebarCollapsed;
+  const collapsed = state.sidebarCollapsed;
   layoutEl.classList.toggle("collapsed", collapsed);
 
   const footerHtml = collapsed
@@ -2461,7 +2476,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.8")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.9")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2802,6 +2817,7 @@ function bindEvents() {
 
   const setSidebarDef = document.getElementById("set-sidebar-collapsed") as HTMLInputElement | null;
   setSidebarDef?.addEventListener("change", async () => {
+    state.sidebarCollapsed = setSidebarDef.checked;
     await saveConfig({ ...state.config, sidebarCollapsed: setSidebarDef.checked }, true);
     render();
   });
@@ -3203,7 +3219,8 @@ function bindEvents() {
         return;
       }
       if (action === "toggle-sidebar") {
-        await saveConfig({ ...state.config, sidebarCollapsed: !state.config.sidebarCollapsed });
+        // Runtime toggle only — preserves the user's "Collapse sidebar by default" setting.
+        state.sidebarCollapsed = !state.sidebarCollapsed;
         render();
         return;
       }
@@ -3586,6 +3603,7 @@ async function bootstrap() {
     headlessPeers: cfg.headlessPeers ?? {},
     terminalFontSize: cfg.terminalFontSize || 13,
   };
+  state.sidebarCollapsed = !!cfg.sidebarCollapsed;
   state.locales = locales;
   state.runtime = runtime;
   state.autostart = autostart;

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.9] - 2026-12-22
+
+### Changed
+- **Unified Terminal Home Quick-Entry Slots, Address Pills & Secondary Filtering**:
+  - Account-less custom `NET` endpoints (e.g. public/FRP RDP, SSH, and RustDesk Direct) now appear cleanly right below their matching `TS` slot (`DIRECT`, `RDP`, `SSH`) with uniform **Connect** buttons.
+  - Renamed `"Quick SSH"` to **"Terminal"**.
+  - Styled all row addresses and host header endpoints as rounded pills without parentheses (e.g., `TS 100.64.0.10 RD:21118 / SSH:22 / RDP:3389`, `NET 10.0.0.1 SSH:6288 / RDP:7033`), showing only available/configured protocols. Clicking a host header pill toggles a single-select secondary filter for that host; clicking again clears it.
+  - Hosts with linked `NET` endpoints now show both `TS` and `NET` badges and appear under the top **Custom** filter (showing their `NET` channels only).
+- **OS-Aware Startup Shell Selector**: Automatically matches the **Startup Shell** dropdown in SSH Connect to the target OS — Windows (`PowerShell`, `PowerShell 7`, `CMD`), Linux/macOS (`Bash`, `Zsh`, `Fish`, `Sh`), or grouped options for unknown custom hosts. Added POSIX shell execution support (`bash -l`, `zsh -l`, `fish -l`, `sh`) in `ssh_workbench.rs`.
+
+### Added
+- **`Direct (RustDesk)` Protocol in Add/Edit Custom Host**: Users can now save self-hosted public RustDesk node endpoints alongside SSH and RDP and launch them directly from Terminal Home.
+
+### Fixed
+- **Sidebar "Collapse by Default" Setting**: Separated runtime `state.sidebarCollapsed` from persistent `config.sidebarCollapsed` so temporarily expanding/collapsing the sidebar no longer overwrites the user's default startup setting.
+
 ## [0.6.0-alpha.8] - 2026-12-22
 
 ### Added

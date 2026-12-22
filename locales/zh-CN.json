@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-alpha.8",
+    "version": "0.6.0-alpha.9",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -387,7 +387,7 @@
   "term.home_group_custom": "自定义主机",
   "term.home_custom_empty": "暂无自定义主机，可添加局域网或公网 SSH/RDP 服务器。",
   "term.home_delete_confirm": "确认删除该条记录？",
-  "term.quick_ssh": "快速新建 SSH 连接",
+  "term.quick_ssh": "终端",
   "term.headless_toggle_tip": "标记此设备无物理显示器（弱化直连按钮，突出虚拟屏 RDP）",
   "term.headless_on": "无显示器：开",
   "term.headless_off": "标记无显示器",
@@ -499,5 +499,7 @@
   "term.local_ssh_section": "在系统终端中打开历史 SSH",
   "term.local_ssh_launched": "已在系统终端中打开 {target}。",
   "term.home_group_rdp": "已保存 RDP 会话",
-  "term.home_group_ssh": "已保存 SSH 会话"
+  "term.home_group_ssh": "已保存 SSH 会话",
+  "term.proto_direct_label": "直连 (RustDesk)",
+  "term.filter_channel_tip": "点击仅看此通道（再次点击取消筛选）"
 }

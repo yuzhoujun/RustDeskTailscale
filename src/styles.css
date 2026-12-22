@@ -2261,3 +2261,35 @@ tbody tr:last-child td {
   color: var(--text-muted);
   padding: 4px 10px 2px;
 }
+
+/* v0.6.0-alpha.9 unified address pills & clickable host channel filters */
+.home-addr-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.home-filter-pill {
+  appearance: none;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.home-filter-pill:hover {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  color: var(--text);
+}
+
+.home-filter-pill.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  font-weight: 600;
+}

@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk-tailscale"
-version = "0.6.0-alpha.8"
+version = "0.6.0-alpha.9"
 description = "Cross-platform Tailscale + RustDesk direct IP orchestrator and tray launcher"
 authors = ["yuzhoujun"]
 license = "MIT"

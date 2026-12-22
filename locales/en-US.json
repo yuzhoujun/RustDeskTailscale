@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-alpha.8",
+    "version": "0.6.0-alpha.9",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -387,7 +387,7 @@
   "term.home_group_custom": "Custom Hosts",
   "term.home_custom_empty": "No custom hosts yet. Add LAN or public SSH/RDP hosts.",
   "term.home_delete_confirm": "Delete this saved entry?",
-  "term.quick_ssh": "New SSH connection",
+  "term.quick_ssh": "Terminal",
   "term.headless_toggle_tip": "Mark this device as having no physical display (mutes Direct, promotes RDP)",
   "term.headless_on": "Headless: On",
   "term.headless_off": "Mark Headless",
@@ -499,5 +499,7 @@
   "term.local_ssh_section": "Open Saved SSH in System Terminal",
   "term.local_ssh_launched": "Opened {target} in system terminal.",
   "term.home_group_rdp": "Saved RDP Sessions",
-  "term.home_group_ssh": "Saved SSH Sessions"
+  "term.home_group_ssh": "Saved SSH Sessions",
+  "term.proto_direct_label": "Direct (RustDesk)",
+  "term.filter_channel_tip": "Click to filter this host by network (click again to clear)"
 }

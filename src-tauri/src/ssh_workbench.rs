@@ -883,6 +883,30 @@ impl SshManager {
                     .await
                     .map_err(|e| format!("Failed to start CMD: {}", e))?;
             }
+            "bash" => {
+                pty_channel
+                    .exec(true, "bash -l")
+                    .await
+                    .map_err(|e| format!("Failed to start bash: {}", e))?;
+            }
+            "zsh" => {
+                pty_channel
+                    .exec(true, "zsh -l")
+                    .await
+                    .map_err(|e| format!("Failed to start zsh: {}", e))?;
+            }
+            "fish" => {
+                pty_channel
+                    .exec(true, "fish -l")
+                    .await
+                    .map_err(|e| format!("Failed to start fish: {}", e))?;
+            }
+            "sh" => {
+                pty_channel
+                    .exec(true, "sh")
+                    .await
+                    .map_err(|e| format!("Failed to start sh: {}", e))?;
+            }
             _ => {
                 pty_channel
                     .request_shell(true)
