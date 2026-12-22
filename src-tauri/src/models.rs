@@ -82,6 +82,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub peer_ssh_users: HashMap<String, String>,
     #[serde(default)]
+    pub peer_aliases: HashMap<String, String>,
+    #[serde(default)]
     pub connection_mode: ConnectionMode,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
@@ -126,6 +128,7 @@ impl Default for AppConfig {
             peer_rdp_ports: HashMap::new(),
             peer_ssh_ports: HashMap::new(),
             peer_ssh_users: HashMap::new(),
+            peer_aliases: HashMap::new(),
             connection_mode: ConnectionMode::TailscaleDirect,
             close_to_tray: default_close_to_tray(),
             theme: default_theme(),
@@ -772,6 +775,13 @@ pub struct LocalShellProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TcpEndpointTarget {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LocalShellStartRequest {
     #[serde(default)]
     pub profile_id: Option<String>,
@@ -781,6 +791,8 @@ pub struct LocalShellStartRequest {
     pub args: Option<Vec<String>>,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub tab_label: Option<String>,
     pub cols: u16,
     pub rows: u16,
 }

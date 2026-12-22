@@ -19,6 +19,7 @@ export interface AppConfig {
   peerRdpPorts: Record<string, number>;
   peerSshPorts: Record<string, number>;
   peerSshUsers: Record<string, string>;
+  peerAliases?: Record<string, string>;
   connectionMode: ConnectionMode;
   closeToTray: boolean;
   theme: string;
@@ -474,6 +475,7 @@ export interface LocalShellStartRequest {
   program?: string | null;
   args?: string[] | null;
   cwd?: string | null;
+  tabLabel?: string | null;
   cols: number;
   rows: number;
 }

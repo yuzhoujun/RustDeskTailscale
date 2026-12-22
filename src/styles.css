@@ -2293,3 +2293,67 @@ tbody tr:last-child td {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
   font-weight: 600;
 }
+
+/* v0.6.0-alpha.10 host alias button, original hostname tag & local shell submenu */
+.host-alias-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  opacity: 0.45;
+  vertical-align: middle;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.host-alias-btn:hover {
+  opacity: 1;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.peer-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.peer-orig-tag,
+.home-orig-name {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+.sftp-ctx-item.has-submenu {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sftp-ctx-item .ctx-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sftp-ctx-item.active {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+
+.local-shell-submenu {
+  min-width: 190px;
+  z-index: 1002;
+}

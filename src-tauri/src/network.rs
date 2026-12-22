@@ -349,7 +349,7 @@ rustdesk.exe
     }
 }
 
-async fn tcp_port_open(ip: &str, port: u16) -> bool {
+pub async fn tcp_port_open(ip: &str, port: u16) -> bool {
     if port == 0 || ip.trim().is_empty() {
         return false;
     }
@@ -386,6 +386,35 @@ pub async fn probe_peer_channels(
     }
 }
 
+pub async fn probe_tcp_endpoints(
+    endpoints: Vec<crate::models::TcpEndpointTarget>,
+) -> std::collections::HashMap<String, bool> {
+    use std::collections::{HashMap, HashSet};
+    let mut seen = HashSet::<(String, u16)>::new();
+    let mut join_set = tokio::task::JoinSet::new();
+    for ep in endpoints {
+        let host = ep.host.trim().to_string();
+        if host.is_empty() || ep.port == 0 {
+            continue;
+        }
+        if !seen.insert((host.clone(), ep.port)) {
+            continue;
+        }
+        let port = ep.port;
+        join_set.spawn(async move {
+            let open = tcp_port_open(&host, port).await;
+            (format!("{}:{}", host, port), open)
+        });
+    }
+    let mut out = HashMap::new();
+    while let Some(res) = join_set.join_next().await {
+        if let Ok((key, open)) = res {
+            out.insert(key, open);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +436,25 @@ mod tests {
             .contains("function applyTailscaleBypass(config)"));
         assert!(snippets.v2rayn_snippet.contains("tailscaled.exe"));
         assert!(snippets.singbox_snippet.contains("route_exclude_address"));
+    }
+
+    #[test]
+    fn app_config_peer_aliases_defaults_and_deserializes() {
+        let def = crate::models::AppConfig::default();
+        assert!(def.peer_aliases.is_empty());
+        let parsed: crate::models::AppConfig =
+            serde_json::from_str(r#"{"defaultPort":21118}"#).unwrap();
+        assert!(parsed.peer_aliases.is_empty());
+        let mut with_alias = def;
+        with_alias
+            .peer_aliases
+            .insert("demo-host".to_string(), "Lab Node".to_string());
+        let json = serde_json::to_string(&with_alias).unwrap();
+        let roundtrip: crate::models::AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            roundtrip.peer_aliases.get("demo-host").map(String::as_str),
+            Some("Lab Node")
+        );
     }
 
     #[test]

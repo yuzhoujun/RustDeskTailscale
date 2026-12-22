@@ -77,6 +77,7 @@ interface UiState {
   diagJsMode: "new" | "merge";
   pingMap: Record<string, PingResult>;
   probeMap: Record<string, PeerProbeResult>;
+  endpointProbeMap: Record<string, boolean>;
   activeSshCount: number;
   updateResult: UpdateCheckResult | null;
   checkingUpdate: boolean;
@@ -114,6 +115,7 @@ interface UiState {
   rdpTailscaleOnlyFw: boolean;
   localSshKeys: string[];
   headlessConfirmPeer: PeerInfo | null;
+  aliasModal: { key: string; original: string } | null;
   vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
   vaultEditId: string | null;
   vaultError: string;
@@ -131,6 +133,7 @@ const state: UiState = {
   diagJsMode: "new",
   pingMap: {},
   probeMap: {},
+  endpointProbeMap: {},
   activeSshCount: 0,
   updateResult: null,
   checkingUpdate: false,
@@ -141,6 +144,7 @@ const state: UiState = {
     peerRdpPorts: {},
     peerSshPorts: {},
     peerSshUsers: {},
+    peerAliases: {},
     connectionMode: "tailscaleDirect",
     closeToTray: true,
     theme: "system",
@@ -189,6 +193,7 @@ const state: UiState = {
   rdpTailscaleOnlyFw: true,
   localSshKeys: [],
   headlessConfirmPeer: null,
+  aliasModal: null,
   vaultModal: null,
   vaultEditId: null,
   vaultError: "",
@@ -215,6 +220,7 @@ const ICONS = {
   eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>`,
   eyeOff: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.7 21.7 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
   trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
+  edit: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>`,
 };
 
 let toastTimer: number | undefined;
@@ -406,11 +412,118 @@ function syncWizardDefaults(env: EnvOverview) {
   state.wizardPermanentPassword = "";
 }
 
+function isTailscaleIpAddr(host: string): boolean {
+  const h = host.trim();
+  if (h.toLowerCase().startsWith("fd7a:115c:a1e0:")) return true;
+  const parts = h.split(".");
+  if (parts.length !== 4) return false;
+  const a = Number(parts[0]);
+  const b = Number(parts[1]);
+  return Number.isInteger(a) && Number.isInteger(b) && a === 100 && b >= 64 && b <= 127;
+}
+
+function getHostAlias(key: string): string {
+  return (state.config.peerAliases?.[key] ?? "").trim();
+}
+
+function getHostDisplayName(key: string, fallback: string): string {
+  return getHostAlias(key) || fallback;
+}
+
+async function setHostAlias(key: string, alias: string, original?: string) {
+  const trimmed = alias.trim();
+  const next = { ...(state.config.peerAliases ?? {}) };
+  if (!trimmed || (original && trimmed === original)) {
+    delete next[key];
+  } else {
+    next[key] = trimmed;
+  }
+  await saveConfig({ ...state.config, peerAliases: next }, true);
+  render();
+  refreshTerminalHome();
+}
+
+function openHostAliasModal(key: string, original: string) {
+  state.aliasModal = { key, original };
+  render();
+  setTimeout(() => {
+    const inp = document.getElementById("host-alias-input") as HTMLInputElement | null;
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  }, 20);
+}
+
+function renderHostAliasModal(): string {
+  const m = state.aliasModal;
+  if (!m) return "";
+  const current = getHostAlias(m.key);
+  return `
+    <div class="modal-backdrop" id="alias-modal-backdrop">
+      <div class="modal-dialog" style="width:min(420px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <div>
+            <h3 class="modal-title">${escapeHtml(t("host.alias_modal_title"))}</h3>
+            <p class="modal-sub">${escapeHtml(t("host.alias_original"))}: <span class="mono">${escapeHtml(m.original)}</span></p>
+          </div>
+          <button type="button" class="icon-btn" data-alias-close>×</button>
+        </div>
+        <form class="modal-body" id="host-alias-form">
+          <div class="field">
+            <label for="host-alias-input">${escapeHtml(t("host.alias_input_label"))}</label>
+            <input id="host-alias-input" type="text" value="${escapeHtml(current)}" placeholder="${escapeHtml(t("host.alias_input_placeholder"))}" />
+          </div>
+          <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none;justify-content:space-between">
+            <button type="button" class="btn btn-sm" id="host-alias-reset">${escapeHtml(t("host.alias_btn_reset"))}</button>
+            <div class="toolbar" style="gap:6px">
+              <button type="button" class="btn" data-alias-close>${escapeHtml(t("term.btn_cancel"))}</button>
+              <button type="submit" class="btn btn-primary">${escapeHtml(t("term.btn_save"))}</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+async function probeCustomEndpoints() {
+  const endpoints: Array<{ host: string; port: number }> = [];
+  const seen = new Set<string>();
+  const peers = state.overview?.tailscale.peers ?? [];
+  for (const s of state.vault.sessions) {
+    const h = (s.host || "").trim();
+    if (!h || !s.port || s.port <= 0) continue;
+    const isTs = isTailscaleIpAddr(h);
+    if (isTs) {
+      const peer = peers.find((p) => p.tailscaleIp === h);
+      if (peer) {
+        const rdP = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
+        const rdpP = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
+        const sshP = state.config.peerSshPorts?.[peer.hostname] ?? 22;
+        if (s.port === rdP || s.port === rdpP || s.port === sshP) continue;
+      }
+    }
+    const key = `${h}:${s.port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    endpoints.push({ host: h, port: s.port });
+  }
+  if (endpoints.length === 0) return;
+  try {
+    const res = await invoke<Record<string, boolean>>("probe_tcp_endpoints", { endpoints });
+    state.endpointProbeMap = { ...state.endpointProbeMap, ...res };
+    refreshTerminalHome();
+  } catch {
+    // Ignore transient probe errors
+  }
+}
+
 async function probeOnlinePeers(peers: PeerInfo[]) {
   const online = peers.filter((p) => p.online);
-  if (online.length === 0) return;
-  await Promise.all(
-    online.map(async (p) => {
+  await Promise.all([
+    probeCustomEndpoints(),
+    ...online.map(async (p) => {
       const rdPort = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
       const rdpPort = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
       let sshPort = state.config.peerSshPorts?.[p.hostname] ?? 22;
@@ -440,12 +553,13 @@ async function probeOnlinePeers(peers: PeerInfo[]) {
       } catch {
         // Ignore single peer probe error
       }
-    })
-  );
+    }),
+  ]);
   if (state.tab === "dashboard") {
     render();
   }
-  if (state.config.autoSshDisplayProbe) {
+  refreshTerminalHome();
+  if (state.config.autoSshDisplayProbe && online.length > 0) {
     void autoProbeDisplaysViaSsh(online);
   }
 }
@@ -707,6 +821,8 @@ async function refreshAll(
         if (normalized.pingPeers) {
           void autoPingOnlinePeers(fast.tailscale.peers, true);
         }
+      } else {
+        void probeCustomEndpoints();
       }
       maybeScheduleBootRecovery(fast);
 
@@ -1002,7 +1118,7 @@ function renderDashboard(env: EnvOverview): string {
             const directTip = isHeadless
               ? t("dashboard.headless_direct_tip")
               : `RustDesk ${port}`;
-            const rdpCls = rdpReady ? (isHeadless ? "btn-primary" : "btn-accent") : "";
+            const rdpCls = rdpReady ? "btn-primary" : "";
             const hasSavedSsh = Boolean(
               state.config.peerSshPorts?.[p.hostname] || state.config.peerSshUsers?.[p.hostname]
             );
@@ -1010,10 +1126,12 @@ function renderDashboard(env: EnvOverview): string {
             const sshKnownClosed = p.online && probe !== undefined && !probe.sshOpen;
             const sshDisabled = !p.online || (sshKnownClosed && !hasSavedSsh);
             const sshBtnCls = sshKnownOpen
-              ? "btn-accent"
+              ? "btn-primary"
               : sshKnownClosed && hasSavedSsh
               ? "btn-warn-outline"
               : "";
+            const displayName = getHostDisplayName(p.hostname, p.hostname);
+            const hasAlias = displayName !== p.hostname;
             const sshTip = sshKnownClosed
               ? hasSavedSsh
                 ? t("dashboard.btn.terminal_warn_tip")
@@ -1025,12 +1143,17 @@ function renderDashboard(env: EnvOverview): string {
             return `
               <tr data-peer-idx="${idx}">
                 <td>
-                  <div class="peer-name" title="${escapeHtml(p.hostname)}">${escapeHtml(p.hostname)}${
-              isHeadless
-                ? `<span class="headless-chip" title="${escapeHtml(t("dashboard.headless_direct_tip"))}">${escapeHtml(t("dashboard.headless_badge"))}</span>`
-                : ""
-            }</div>
+                  <div class="peer-name" title="${escapeHtml(displayName)}">
+                    <span>${escapeHtml(displayName)}</span>
+                    <button type="button" class="host-alias-btn" data-edit-alias-key="${escapeHtml(p.hostname)}" data-edit-alias-orig="${escapeHtml(p.hostname)}" title="${escapeHtml(t("host.alias_edit_tip"))}">${ICONS.edit}</button>
+                    ${
+                      isHeadless
+                        ? `<span class="headless-chip" title="${escapeHtml(t("dashboard.headless_direct_tip"))}">${escapeHtml(t("dashboard.headless_badge"))}</span>`
+                        : ""
+                    }
+                  </div>
                   <div class="peer-sub">
+                    ${hasAlias ? `<span class="peer-orig-tag mono" title="${escapeHtml(p.hostname)}">${escapeHtml(p.hostname)}</span>` : ""}
                     <span>${escapeHtml(p.os)}</span>
                     ${p.dnsName ? `<span class="peer-dns mono" title="${escapeHtml(p.dnsName)}">${escapeHtml(p.dnsName)}</span>` : ""}
                   </div>
@@ -2326,6 +2449,18 @@ function ensureLayoutShell() {
         ssh: state.config.peerSshPorts?.[hostname] ?? 22,
       }),
       getPeerProbe: (ip) => state.probeMap[ip],
+      getEndpointProbe: (host, port) => state.endpointProbeMap[`${host}:${port}`],
+      onProbeEndpoints: () => {
+        void probeCustomEndpoints();
+      },
+      getHostAlias: (key) => getHostAlias(key),
+      getHostDisplayName: (key, fallback) => getHostDisplayName(key, fallback),
+      setHostAlias: (key, alias) => {
+        void setHostAlias(key, alias);
+      },
+      openHostAliasModal: (key, original) => {
+        openHostAliasModal(key, original);
+      },
     });
   }
 }
@@ -2388,15 +2523,10 @@ function renderHeadlessConfirmModal(): string {
   `;
 }
 
-function render(resetScroll = false) {
-  ensureLayoutShell();
+function renderSidebar() {
   const layoutEl = document.getElementById("layout-shell");
   const sidebarEl = document.getElementById("sidebar-mount");
-  const mainEl = document.getElementById("main-mount");
-  const modalEl = document.getElementById("modal-mount");
-  if (!layoutEl || !sidebarEl || !mainEl || !modalEl) return;
-
-  const savedScroll = resetScroll ? 0 : mainEl.scrollTop;
+  if (!layoutEl || !sidebarEl) return;
 
   const env = state.overview;
   const tsOk = !!(env && env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running);
@@ -2413,34 +2543,6 @@ function render(resetScroll = false) {
       ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
       : `<span class="badge badge-err">${escapeHtml(t("status.stopped"))}</span>`
     : `<span class="badge badge-muted">...</span>`;
-
-  const isTerminal = state.tab === "terminal";
-  mainEl.classList.toggle("hidden", isTerminal);
-  setTerminalVisible(isTerminal);
-
-  let bodyHtml = "";
-  if (!isTerminal) {
-    if (!env) {
-      bodyHtml = `
-        <div class="page-header">
-          <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
-        </div>
-        <div class="cards-grid">
-          <div class="card"><div class="card-label">${escapeHtml(t("status.tailscale"))}</div><div class="card-value">...</div></div>
-          <div class="card"><div class="card-label">${escapeHtml(t("status.rustdesk"))}</div><div class="card-value">...</div></div>
-          <div class="card"><div class="card-label">${escapeHtml(t("status.firewall"))}</div><div class="card-value">...</div></div>
-        </div>
-      `;
-    } else if (state.tab === "dashboard") {
-      bodyHtml = renderDashboard(env);
-    } else if (state.tab === "wizard") {
-      bodyHtml = renderWizard(env);
-    } else if (state.tab === "diagnostics") {
-      bodyHtml = renderDiagnostics(env);
-    } else {
-      bodyHtml = renderSettings();
-    }
-  }
 
   const activeLocCode = getActiveLocaleCode();
   const activeLocale = state.locales.find((l) => l.code === activeLocCode);
@@ -2476,7 +2578,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.9")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.10")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2491,24 +2593,13 @@ function render(resetScroll = false) {
     <div class="sidebar-footer">${footerHtml}</div>
   `;
 
-  if (!isTerminal) {
-    mainEl.innerHTML = bodyHtml;
-    mainEl.scrollTop = savedScroll;
-  }
-  modalEl.innerHTML = renderOnboardingModal() + renderVaultModal() + renderHeadlessConfirmModal();
-
-  updateTerminalLocale();
-  refreshTerminalHome();
-  bindEvents();
-}
-
-function bindEvents() {
-  document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
+  sidebarEl.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.addEventListener("click", () => {
       const target = el.dataset.nav as TabId;
       if (target) {
         const changed = state.tab !== target;
         state.tab = target;
+        if (state.config.sidebarCollapsed) state.sidebarCollapsed = true;
         render(changed);
         if (target === "diagnostics") {
           void refreshDiagnostics();
@@ -2517,12 +2608,111 @@ function bindEvents() {
     });
   });
 
-  const quickLang = document.getElementById("quick-lang") as HTMLSelectElement | null;
-  quickLang?.addEventListener("change", async () => {
-    const code = quickLang.value;
+  sidebarEl.querySelector<HTMLSelectElement>("#quick-lang")?.addEventListener("change", async (ev) => {
+    const code = (ev.target as HTMLSelectElement).value;
+    if (state.config.sidebarCollapsed) state.sidebarCollapsed = true;
     await loadLocale(code);
     await saveConfig({ ...state.config, language: code });
     render();
+  });
+
+  sidebarEl.querySelector<HTMLElement>('[data-action="toggle-sidebar"]')?.addEventListener("click", () => {
+    // Runtime toggle only — preserves the user's "Collapse sidebar by default" setting.
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    renderSidebar();
+  });
+
+  sidebarEl.querySelector<HTMLElement>('[data-action="cycle-lang"]')?.addEventListener("click", async () => {
+    if (state.locales.length === 0) return;
+    const activeCode = getActiveLocaleCode();
+    const curIdx = state.locales.findIndex((l) => l.code === activeCode);
+    const nextLoc = state.locales[(curIdx + 1) % state.locales.length];
+    await loadLocale(nextLoc.code);
+    await saveConfig({ ...state.config, language: nextLoc.code });
+    render();
+  });
+}
+
+function render(resetScroll = false) {
+  ensureLayoutShell();
+  const layoutEl = document.getElementById("layout-shell");
+  const sidebarEl = document.getElementById("sidebar-mount");
+  const mainEl = document.getElementById("main-mount");
+  const modalEl = document.getElementById("modal-mount");
+  if (!layoutEl || !sidebarEl || !mainEl || !modalEl) return;
+
+  const savedScroll = resetScroll ? 0 : mainEl.scrollTop;
+  const env = state.overview;
+
+  const isTerminal = state.tab === "terminal";
+  mainEl.classList.toggle("hidden", isTerminal);
+  setTerminalVisible(isTerminal);
+
+  let bodyHtml = "";
+  if (!isTerminal) {
+    if (!env) {
+      bodyHtml = `
+        <div class="page-header">
+          <h1 class="page-title">${escapeHtml(t("dashboard.title"))}</h1>
+        </div>
+        <div class="cards-grid">
+          <div class="card"><div class="card-label">${escapeHtml(t("status.tailscale"))}</div><div class="card-value">...</div></div>
+          <div class="card"><div class="card-label">${escapeHtml(t("status.rustdesk"))}</div><div class="card-value">...</div></div>
+          <div class="card"><div class="card-label">${escapeHtml(t("status.firewall"))}</div><div class="card-value">...</div></div>
+        </div>
+      `;
+    } else if (state.tab === "dashboard") {
+      bodyHtml = renderDashboard(env);
+    } else if (state.tab === "wizard") {
+      bodyHtml = renderWizard(env);
+    } else if (state.tab === "diagnostics") {
+      bodyHtml = renderDiagnostics(env);
+    } else {
+      bodyHtml = renderSettings();
+    }
+  }
+
+  renderSidebar();
+
+  if (!isTerminal) {
+    mainEl.innerHTML = bodyHtml;
+    mainEl.scrollTop = savedScroll;
+  }
+  modalEl.innerHTML =
+    renderOnboardingModal() +
+    renderVaultModal() +
+    renderHeadlessConfirmModal() +
+    renderHostAliasModal();
+
+  updateTerminalLocale();
+  refreshTerminalHome();
+  bindEvents();
+}
+
+function bindEvents() {
+  document.querySelectorAll<HTMLElement>("#main-mount [data-nav]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const target = el.dataset.nav as TabId;
+      if (target) {
+        const changed = state.tab !== target;
+        state.tab = target;
+        if (state.config.sidebarCollapsed) state.sidebarCollapsed = true;
+        render(changed);
+        if (target === "diagnostics") {
+          void refreshDiagnostics();
+        }
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-edit-alias-key]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.editAliasKey;
+      const orig = btn.dataset.editAliasOrig || key;
+      if (key && orig) openHostAliasModal(key, orig);
+    });
+    btn.addEventListener("dblclick", (e) => e.stopPropagation());
   });
 
   document.querySelectorAll<HTMLElement>("[data-open-url]").forEach((el) => {
@@ -2843,6 +3033,35 @@ function bindEvents() {
       const base = picked.split(/[\\/]/).pop() ?? "";
       if (base) nickInp.value = base;
     }
+  });
+
+  // Host alias modal actions
+  document.getElementById("alias-modal-backdrop")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "alias-modal-backdrop") {
+      state.aliasModal = null;
+      render();
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-alias-close]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.aliasModal = null;
+      render();
+    });
+  });
+  document.getElementById("host-alias-reset")?.addEventListener("click", async () => {
+    const m = state.aliasModal;
+    state.aliasModal = null;
+    if (m) await setHostAlias(m.key, "", m.original);
+    else render();
+  });
+  document.getElementById("host-alias-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const m = state.aliasModal;
+    const inp = document.getElementById("host-alias-input") as HTMLInputElement | null;
+    const val = inp?.value ?? "";
+    state.aliasModal = null;
+    if (m) await setHostAlias(m.key, val, m.original);
+    else render();
   });
 
   // Headless click-guard modal actions
@@ -3209,7 +3428,7 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll<HTMLElement>("[data-action]").forEach((el) => {
+  document.querySelectorAll<HTMLElement>("#main-mount [data-action], #modal-mount [data-action]").forEach((el) => {
     el.addEventListener("click", async () => {
       const action = el.dataset.action;
       if (!action) return;
@@ -3553,7 +3772,39 @@ async function bootstrap() {
     }
   });
 
+  let pointerDownPos: { x: number; y: number } | null = null;
+  const collapseSidebarIfAuto = () => {
+    if (state.config.sidebarCollapsed && !state.sidebarCollapsed) {
+      state.sidebarCollapsed = true;
+      renderSidebar();
+    }
+  };
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    },
+    true
+  );
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (!state.config.sidebarCollapsed || state.sidebarCollapsed) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-action="toggle-sidebar"]') || target?.closest("#quick-lang")) {
+        return;
+      }
+      if (pointerDownPos && Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 6) {
+        return;
+      }
+      window.setTimeout(() => collapseSidebarIfAuto(), 0);
+    },
+    true
+  );
+  window.addEventListener("resize", () => collapseSidebarIfAuto());
+
   window.addEventListener("blur", () => {
+    collapseSidebarIfAuto();
     const pol = state.vault.status.lockPolicy;
     if (
       state.vault.status.masterProtected &&
@@ -3600,6 +3851,7 @@ async function bootstrap() {
   ]);
   state.config = {
     ...cfg,
+    peerAliases: cfg.peerAliases ?? {},
     headlessPeers: cfg.headlessPeers ?? {},
     terminalFontSize: cfg.terminalFontSize || 13,
   };
@@ -3612,6 +3864,7 @@ async function bootstrap() {
   void invoke<VaultSnapshot>("vault_get_snapshot")
     .then((snap) => {
       state.vault = snap;
+      void probeCustomEndpoints();
       refreshTerminalHome();
     })
     .catch(() => {});

@@ -54,6 +54,12 @@ interface WorkbenchCallbacks {
   ) => void;
   getPeerPorts: (hostname: string) => { rustdesk: number; rdp: number; ssh: number };
   getPeerProbe: (ip: string) => PeerProbeResult | undefined;
+  getEndpointProbe: (host: string, port: number) => boolean | undefined;
+  onProbeEndpoints: () => void;
+  getHostAlias: (key: string) => string;
+  getHostDisplayName: (key: string, fallback: string) => string;
+  setHostAlias: (key: string, alias: string, original?: string) => void;
+  openHostAliasModal: (key: string, original: string) => void;
 }
 
 const HOME_TAB_ID = "__home__";
@@ -103,10 +109,12 @@ let resizeObserver: ResizeObserver | null = null;
 let homeSearch = "";
 let homeSourceFilter: "all" | "tailscale" | "custom" = "all";
 let homeProtoFilter: "all" | "ssh" | "rdp" | "direct" = "all";
+let homeAvailFilter: "all" | "available" | "unavailable" = "all";
 let homeSort: "online" | "recent" | "name" = "online";
 const expandedHosts = new Set<string>();
 const hostChannelFilter = new Map<string, string>();
 let pendingPrefill: {
+  protocol: "ssh" | "rdp";
   hostname: string;
   host: string;
   port: number;
@@ -120,9 +128,11 @@ let pendingPrefill: {
   credentialId: string;
   deviceKeyId: string;
   isCustomHost: boolean;
+  linkedHost: string | null;
   configCandidates: SshConfigCandidate[];
   knownUsers: string[];
 } = {
+  protocol: "ssh",
   hostname: "",
   host: "",
   port: 22,
@@ -136,9 +146,160 @@ let pendingPrefill: {
   credentialId: "",
   deviceKeyId: "",
   isCustomHost: false,
+  linkedHost: null,
   configCandidates: [],
   knownUsers: [],
 };
+
+interface KnownHostChoice {
+  key: string;
+  label: string;
+  host: string;
+  port: number;
+  hostname: string;
+  linkedHost: string | null;
+  targetOs: string;
+  isCustomHost: boolean;
+}
+
+function collectKnownHostChoices(protocol: "ssh" | "rdp"): KnownHostChoice[] {
+  const peers = callbacks?.getPeers() ?? [];
+  const sessionsList = callbacks?.getVault()?.sessions ?? [];
+  const choices: KnownHostChoice[] = [];
+  const seen = new Set<string>();
+
+  for (const p of peers) {
+    const ports = callbacks?.getPeerPorts(p.hostname) ?? { rustdesk: 21118, rdp: 3389, ssh: 22 };
+    const port = protocol === "rdp" ? ports.rdp : ports.ssh;
+    const displayName = callbacks?.getHostDisplayName(p.hostname, p.hostname) || p.hostname;
+    const key = `ts:${p.tailscaleIp}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    choices.push({
+      key,
+      label: `${displayName} (TS ${p.tailscaleIp}:${port})`,
+      host: p.tailscaleIp,
+      port,
+      hostname: p.hostname,
+      linkedHost: p.hostname,
+      targetOs: p.os,
+      isCustomHost: false,
+    });
+  }
+
+  // Prefer registered channel endpoints matching protocol, plus unique custom hosts.
+  const customSessions = sessionsList.filter((s) => s.isCustomHost || !isTailscaleIp(s.host));
+  const sortedCustom = [...customSessions].sort((a, b) => {
+    const aProto = a.protocol === protocol ? 0 : 1;
+    const bProto = b.protocol === protocol ? 0 : 1;
+    if (aProto !== bProto) return aProto - bProto;
+    return Number(isChannelEndpointSession(b)) - Number(isChannelEndpointSession(a));
+  });
+  for (const s of sortedCustom) {
+    const isSameProto = s.protocol === protocol;
+    const port = isSameProto ? s.port : protocol === "rdp" ? 3389 : 22;
+    const key = `net:${s.host}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const linkedPeer = s.linkedHost ? peers.find((p) => p.hostname === s.linkedHost) : undefined;
+    const aliasKey = linkedPeer ? linkedPeer.hostname : s.host;
+    const fallbackName = linkedPeer ? linkedPeer.hostname : s.hostname || s.host;
+    const displayName = callbacks?.getHostDisplayName(aliasKey, fallbackName) || fallbackName;
+    choices.push({
+      key,
+      label: `${displayName} (NET ${s.host}:${port})`,
+      host: s.host,
+      port,
+      hostname: linkedPeer ? linkedPeer.hostname : s.hostname || s.host,
+      linkedHost: linkedPeer ? linkedPeer.hostname : s.linkedHost ?? null,
+      targetOs: linkedPeer?.os ?? "",
+      isCustomHost: true,
+    });
+  }
+
+  return choices;
+}
+
+function resolveHostOwnership(
+  targetIp: string,
+  fallbackHostname: string,
+  explicitLinkedHost: string | null
+): { hostname: string; linkedHost: string | null; isCustomHost: boolean } {
+  const ip = targetIp.trim();
+  const peers = callbacks?.getPeers() ?? [];
+  const sessionsList = callbacks?.getVault()?.sessions ?? [];
+
+  const matchedPeer = peers.find((p) => p.tailscaleIp === ip);
+  if (matchedPeer) {
+    return { hostname: matchedPeer.hostname, linkedHost: matchedPeer.hostname, isCustomHost: false };
+  }
+  const linkedEp = sessionsList.find((s) => s.host === ip && s.linkedHost);
+  if (linkedEp?.linkedHost) {
+    return { hostname: linkedEp.linkedHost, linkedHost: linkedEp.linkedHost, isCustomHost: true };
+  }
+  const standaloneEp = sessionsList.find((s) => s.host === ip && !s.linkedHost);
+  if (standaloneEp) {
+    return {
+      hostname: standaloneEp.hostname || fallbackHostname || ip,
+      linkedHost: null,
+      isCustomHost: !isTailscaleIp(ip),
+    };
+  }
+  return {
+    hostname: explicitLinkedHost || fallbackHostname || ip,
+    linkedHost: explicitLinkedHost,
+    isCustomHost: !isTailscaleIp(ip),
+  };
+}
+
+function isSessionReachable(s: SavedSession): boolean {
+  const peers = callbacks?.getPeers() ?? [];
+  if (isTailscaleIp(s.host)) {
+    const peer = peers.find((p) => p.tailscaleIp === s.host);
+    if (peer) {
+      if (!peer.online) return false;
+      const ports = callbacks?.getPeerPorts(peer.hostname) ?? { rustdesk: 21118, rdp: 3389, ssh: 22 };
+      const probe = callbacks?.getPeerProbe(peer.tailscaleIp);
+      if (probe) {
+        if (s.protocol === "direct" && s.port === ports.rustdesk) return probe.rustdeskOpen;
+        if (s.protocol === "rdp" && s.port === ports.rdp) return probe.rdpOpen;
+        if (s.protocol === "ssh" && s.port === ports.ssh) return probe.sshOpen;
+      }
+      const ep = callbacks?.getEndpointProbe(s.host, s.port);
+      return ep !== false;
+    }
+  }
+  const ep = callbacks?.getEndpointProbe(s.host, s.port);
+  return ep !== false;
+}
+
+function buildLocalSshCommand(
+  profile: LocalShellProfile,
+  sess: SavedSession,
+  keyPath?: string | null
+): string {
+  const parts: string[] = ["ssh"];
+  if (sess.port && sess.port !== 22) {
+    parts.push("-p", String(sess.port));
+  }
+  const kp = (keyPath ?? "").trim();
+  if (kp) {
+    if (profile.kind === "wsl") {
+      const m = kp.match(/^([a-zA-Z]):[\\/](.*)$/);
+      const wslPath = m ? `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}` : kp;
+      parts.push("-i", `'${wslPath.replace(/'/g, "'\\''")}'`);
+    } else if (profile.kind === "cmd") {
+      parts.push("-i", `"${kp.replace(/"/g, '""')}"`);
+    } else if (profile.kind === "powershell" || profile.kind === "pwsh") {
+      parts.push("-i", `'${kp.replace(/'/g, "''")}'`);
+    } else {
+      parts.push("-i", `'${kp.replace(/'/g, "'\\''")}'`);
+    }
+  }
+  const target = `${sess.username ? `${sess.username}@` : ""}${sess.host}`;
+  parts.push(target);
+  return parts.join(" ");
+}
 
 function isChannelEndpointSession(s: SavedSession): boolean {
   return !s.username.trim() && !s.credentialId && !s.deviceKeyId;
@@ -515,7 +676,9 @@ function getModalContainer(): HTMLElement | null {
 
 function closeContextMenu() {
   mountEl?.querySelector("#sftp-ctx-menu")?.remove();
+  mountEl?.querySelector("#sftp-ctx-submenu")?.remove();
   document.querySelector("#sftp-ctx-menu")?.remove();
+  document.querySelector("#sftp-ctx-submenu")?.remove();
 }
 
 function closeSubModal(force = false) {
@@ -1545,9 +1708,14 @@ function renderHomePane() {
     return parts.some((p) => (p ?? "").toLowerCase().includes(q));
   };
 
+  const matchesAvail = (reachable: boolean) =>
+    homeAvailFilter === "all" || (homeAvailFilter === "available" ? reachable : !reachable);
+
   const renderSavedEntryRow = (s: SavedSession) => {
     const chanIsTs = isTailscaleIp(s.host);
     const chanLabel = chanIsTs ? "TS" : "NET";
+    const reachable = isSessionReachable(s);
+    if (!matchesAvail(reachable)) return "";
     const addrText =
       s.protocol === "direct"
         ? `${s.host}:${s.port}`
@@ -1562,7 +1730,7 @@ function renderHomePane() {
           <span class="home-addr-pill mono">${esc(addrText)}</span>
         </div>
         <div class="toolbar" style="gap:5px">
-          <button class="btn btn-sm btn-primary" data-home-launch-sess="${esc(s.id)}">${esc(t("term.btn_connect"))}</button>
+          <button class="btn btn-sm ${reachable ? "btn-primary" : ""}" data-home-launch-sess="${esc(s.id)}" ${reachable ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
           <button class="btn btn-sm" data-home-edit-sess="${esc(s.id)}" title="${esc(t("vault.btn_edit"))}">${SFTP_ICONS.rename}</button>
           <button class="btn btn-sm" data-home-del-sess="${esc(s.id)}" title="${esc(t("term.ctx_delete"))}">${SFTP_ICONS.trash}</button>
         </div>
@@ -1571,6 +1739,8 @@ function renderHomePane() {
 
   const renderChannelEndpointRow = (s: SavedSession, titleText: string) => {
     const chanIsTs = isTailscaleIp(s.host);
+    const reachable = isSessionReachable(s);
+    if (!matchesAvail(reachable)) return "";
     const protoCls = s.protocol === "rdp" ? "rdp" : s.protocol === "direct" ? "direct" : "ssh";
     return `
       <div class="home-entry-row">
@@ -1581,7 +1751,7 @@ function renderHomePane() {
           <span class="home-addr-pill mono">${esc(s.host)}:${s.port}</span>
         </div>
         <div class="toolbar" style="gap:5px">
-          <button class="btn btn-sm" data-home-launch-sess="${esc(s.id)}">${esc(t("term.btn_connect"))}</button>
+          <button class="btn btn-sm ${reachable ? "btn-primary" : ""}" data-home-launch-sess="${esc(s.id)}" ${reachable ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
           <button class="btn btn-sm" data-home-edit-sess="${esc(s.id)}" title="${esc(t("vault.btn_edit"))}">${SFTP_ICONS.rename}</button>
           <button class="btn btn-sm" data-home-del-sess="${esc(s.id)}" title="${esc(t("term.ctx_delete"))}">${SFTP_ICONS.trash}</button>
         </div>
@@ -1599,14 +1769,19 @@ function renderHomePane() {
     const hasNet = peerSessions.some((s) => !isTailscaleIp(s.host));
     if (homeSourceFilter === "custom" && !hasNet) return false;
     if (homeProtoFilter !== "all" && !protoVisible(homeProtoFilter)) return false;
+    const displayName = callbacks?.getHostDisplayName(p.hostname, p.hostname) ?? p.hostname;
     return (
-      matchQuery(p.hostname, p.tailscaleIp, p.os, p.dnsName) ||
+      matchQuery(displayName, p.hostname, p.tailscaleIp, p.os, p.dnsName) ||
       peerSessions.some((s) => matchQuery(s.username, s.label, s.host, s.protocol))
     );
   });
 
   const sortedPeers = [...filteredPeers].sort((a, b) => {
-    if (homeSort === "name") return a.hostname.localeCompare(b.hostname);
+    if (homeSort === "name") {
+      const aName = callbacks?.getHostDisplayName(a.hostname, a.hostname) ?? a.hostname;
+      const bName = callbacks?.getHostDisplayName(b.hostname, b.hostname) ?? b.hostname;
+      return aName.localeCompare(bName);
+    }
     if (homeSort === "recent") {
       const aMax = Math.max(
         0,
@@ -1632,6 +1807,8 @@ function renderHomePane() {
       const ports = callbacks?.getPeerPorts(p.hostname) ?? { rustdesk: 21118, rdp: 3389, ssh: 22 };
       const probe = callbacks?.getPeerProbe(p.tailscaleIp);
       const headless = callbacks?.isPeerHeadless(p.hostname) ?? false;
+      const displayName = callbacks?.getHostDisplayName(p.hostname, p.hostname) ?? p.hostname;
+      const hasAlias = displayName !== p.hostname;
       const allPeerLinked = sessionsList.filter((s) => isLinkedToPeer(s, p));
       const activeChan = hostChannelFilter.get(key) ?? "";
 
@@ -1667,20 +1844,26 @@ function renderHomePane() {
           if (a.port !== b.port) return a.port - b.port;
           return (a.username || a.label).localeCompare(b.username || b.label);
         });
-      const rdpSaved = sortSessions(accountSessions.filter((s) => s.protocol === "rdp"));
-      const sshSaved = sortSessions(accountSessions.filter((s) => s.protocol === "ssh"));
-      const directSaved = sortSessions(accountSessions.filter((s) => s.protocol === "direct"));
+      const rdpSavedHtml = sortSessions(accountSessions.filter((s) => s.protocol === "rdp"))
+        .map(renderSavedEntryRow)
+        .join("");
+      const sshSavedHtml = sortSessions(accountSessions.filter((s) => s.protocol === "ssh"))
+        .map(renderSavedEntryRow)
+        .join("");
+      const directSavedHtml = sortSessions(accountSessions.filter((s) => s.protocol === "direct"))
+        .map(renderSavedEntryRow)
+        .join("");
       const showSubHeaders =
-        [rdpSaved.length > 0, sshSaved.length > 0, directSaved.length > 0].filter(Boolean).length > 1;
+        [rdpSavedHtml.length > 0, sshSavedHtml.length > 0, directSavedHtml.length > 0].filter(Boolean).length > 1;
       const savedRows = [
-        directSaved.length > 0
-          ? `${showSubHeaders ? `<div class="home-sub-divider">Direct</div>` : ""}${directSaved.map(renderSavedEntryRow).join("")}`
+        directSavedHtml
+          ? `${showSubHeaders ? `<div class="home-sub-divider">Direct</div>` : ""}${directSavedHtml}`
           : "",
-        rdpSaved.length > 0
-          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_rdp"))}</div>` : ""}${rdpSaved.map(renderSavedEntryRow).join("")}`
+        rdpSavedHtml
+          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_rdp"))}</div>` : ""}${rdpSavedHtml}`
           : "",
-        sshSaved.length > 0
-          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_ssh"))}</div>` : ""}${sshSaved.map(renderSavedEntryRow).join("")}`
+        sshSavedHtml
+          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_ssh"))}</div>` : ""}${sshSavedHtml}`
           : "",
       ].join("");
 
@@ -1734,9 +1917,14 @@ function renderHomePane() {
       const sshStatus = probe?.sshOpen
         ? `<span class="badge badge-ok" style="font-size:10.5px">SSH</span>`
         : "";
+
+      const rdReady = p.online && (probe ? probe.rustdeskOpen : true);
+      const rdpReady = p.online && !!probe?.rdpOpen;
+      const sshReady = p.online && !!probe?.sshOpen;
+
       const directRow = protoVisible("direct")
         ? `${
-            chanAllowsTs
+            chanAllowsTs && matchesAvail(rdReady)
               ? `<div class="home-entry-row">
                   <div class="home-entry-left">
                     <span class="home-chan-tag ts">TS</span>
@@ -1747,7 +1935,7 @@ function renderHomePane() {
                   </div>
                   <div class="toolbar" style="gap:6px">
                     <button class="btn btn-sm ${headless ? "btn-warn-outline" : ""}" data-home-headless="${esc(p.hostname)}" title="${esc(t("term.headless_toggle_tip"))}">${esc(headless ? t("term.headless_on") : t("term.headless_off"))}</button>
-                    <button class="btn btn-sm ${headless ? "btn-warn-outline" : "btn-primary"}" data-home-direct="${esc(p.tailscaleIp)}" ${p.online ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
+                    <button class="btn btn-sm ${rdReady ? (headless ? "btn-warn-outline" : "btn-primary") : ""}" data-home-direct="${esc(p.tailscaleIp)}" ${rdReady ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
                   </div>
                 </div>`
               : ""
@@ -1755,7 +1943,7 @@ function renderHomePane() {
         : "";
       const rdpRow = protoVisible("rdp")
         ? `${
-            chanAllowsTs
+            chanAllowsTs && matchesAvail(rdpReady)
               ? `<div class="home-entry-row">
                   <div class="home-entry-left">
                     <span class="home-chan-tag ts">TS</span>
@@ -1763,14 +1951,14 @@ function renderHomePane() {
                     <span>${esc(t("dashboard.btn.rdp"))}</span>
                     <span class="home-addr-pill mono">${esc(p.tailscaleIp)}:${ports.rdp}</span>
                   </div>
-                  <button class="btn btn-sm ${headless && probe?.rdpOpen ? "btn-primary" : ""}" data-home-rdp="${esc(p.tailscaleIp)}" data-home-rdp-port="${ports.rdp}" ${p.online ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
+                  <button class="btn btn-sm ${rdpReady ? "btn-primary" : ""}" data-home-rdp="${esc(p.tailscaleIp)}" data-home-rdp-port="${ports.rdp}" ${rdpReady ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
                 </div>`
               : ""
           }${topNetRdp.map((s) => renderChannelEndpointRow(s, t("dashboard.btn.rdp"))).join("")}`
         : "";
       const sshRow = protoVisible("ssh")
         ? `${
-            chanAllowsTs
+            chanAllowsTs && matchesAvail(sshReady)
               ? `<div class="home-entry-row">
                   <div class="home-entry-left">
                     <span class="home-chan-tag ts">TS</span>
@@ -1778,11 +1966,17 @@ function renderHomePane() {
                     <span>${esc(t("term.quick_ssh"))}</span>
                     <span class="home-addr-pill mono">${esc(p.tailscaleIp)}:${ports.ssh}</span>
                   </div>
-                  <button class="btn btn-sm" data-home-ssh-host="${esc(p.tailscaleIp)}" data-home-ssh-name="${esc(p.hostname)}" data-home-ssh-port="${ports.ssh}" ${p.online ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
+                  <button class="btn btn-sm ${sshReady ? "btn-primary" : ""}" data-home-ssh-host="${esc(p.tailscaleIp)}" data-home-ssh-name="${esc(p.hostname)}" data-home-ssh-port="${ports.ssh}" ${sshReady ? "" : "disabled"}>${esc(t("term.btn_connect"))}</button>
                 </div>`
               : ""
           }${topNetSsh.map((s) => renderChannelEndpointRow(s, t("term.quick_ssh"))).join("")}`
         : "";
+
+      const allRowsHtml = directRow + rdpRow + sshRow + savedRows;
+      if (homeAvailFilter !== "all" && !allRowsHtml.trim()) {
+        return "";
+      }
+
       return `
         <div class="home-device-card">
           <div class="home-device-head" data-home-toggle="${esc(key)}">
@@ -1791,7 +1985,9 @@ function renderHomePane() {
               <span class="term-tab-dot ${p.online ? "open" : "closed"}"></span>
               <span class="home-chan-tag ts">TS</span>
               ${hasNetLinks && homeSourceFilter !== "tailscale" ? `<span class="home-chan-tag net">NET</span>` : ""}
-              <span>${esc(p.hostname)}</span>
+              <span>${esc(displayName)}</span>
+              ${hasAlias ? `<span class="home-orig-name mono">${esc(p.hostname)}</span>` : ""}
+              <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(p.hostname)}" data-home-edit-alias-orig="${esc(p.hostname)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
               ${headless ? `<span class="headless-chip">${esc(t("dashboard.headless_badge"))}</span>` : ""}
               ${tsPillHtml}
               ${netBadgesHtml}
@@ -1801,7 +1997,7 @@ function renderHomePane() {
               <span class="badge badge-muted" style="font-size:10.5px">${esc(p.os)}</span>
             </div>
           </div>
-          ${expanded ? `<div class="home-entry-list">${directRow}${rdpRow}${sshRow}${savedRows}</div>` : ""}
+          ${expanded ? `<div class="home-entry-list">${allRowsHtml}</div>` : ""}
         </div>`;
     })
     .join("");
@@ -1813,14 +2009,21 @@ function renderHomePane() {
       if (!s.isCustomHost) continue;
       if (s.linkedHost && peers.some((p) => p.hostname === s.linkedHost)) continue;
       if (homeProtoFilter !== "all" && s.protocol !== homeProtoFilter) continue;
-      if (!matchQuery(s.host, s.hostname, s.label, s.username, s.protocol)) continue;
+      const cAlias = callbacks?.getHostDisplayName(s.host, s.hostname || s.host) ?? (s.hostname || s.host);
+      if (!matchQuery(cAlias, s.host, s.hostname, s.label, s.username, s.protocol)) continue;
       const arr = customMap.get(s.host) ?? [];
       arr.push(s);
       customMap.set(s.host, arr);
     }
   }
   const sortedCustomEntries = Array.from(customMap.entries()).sort((a, b) => {
-    if (homeSort === "name") return (a[1][0]?.hostname || a[0]).localeCompare(b[1][0]?.hostname || b[0]);
+    if (homeSort === "name") {
+      const aFallback = a[1][0]?.hostname || a[0];
+      const bFallback = b[1][0]?.hostname || b[0];
+      const aName = callbacks?.getHostDisplayName(a[0], aFallback) ?? aFallback;
+      const bName = callbacks?.getHostDisplayName(b[0], bFallback) ?? bFallback;
+      return aName.localeCompare(bName);
+    }
     const aMax = Math.max(0, ...a[1].map((s) => s.updatedAt || 0));
     const bMax = Math.max(0, ...b[1].map((s) => s.updatedAt || 0));
     return bMax - aMax;
@@ -1829,7 +2032,9 @@ function renderHomePane() {
     .map(([host, items]) => {
       const key = `custom:${host}`;
       const expanded = expandedHosts.has(key) || sortedCustomEntries.length <= 3;
-      const title = items[0]?.hostname || host;
+      const fallback = items[0]?.hostname || host;
+      const displayName = callbacks?.getHostDisplayName(host, fallback) ?? fallback;
+      const hasAlias = displayName !== fallback && fallback !== host;
       const chanIsTs = isTailscaleIp(host);
       const rdP = Array.from(new Set(items.filter((i) => i.protocol === "direct").map((i) => i.port))).sort((a, b) => a - b);
       const sshP = Array.from(new Set(items.filter((i) => i.protocol === "ssh").map((i) => i.port))).sort((a, b) => a - b);
@@ -1838,6 +2043,23 @@ function renderHomePane() {
       if (rdP.length > 0) parts.push(`RD:${rdP.join(",")}`);
       if (sshP.length > 0) parts.push(`SSH:${sshP.join(",")}`);
       if (rdpP.length > 0) parts.push(`RDP:${rdpP.join(",")}`);
+      const rowsHtml = items
+        .map((it) =>
+          isChannelEndpointSession(it)
+            ? renderChannelEndpointRow(
+                it,
+                it.protocol === "rdp"
+                  ? t("dashboard.btn.rdp")
+                  : it.protocol === "direct"
+                  ? "RustDesk"
+                  : t("term.quick_ssh")
+              )
+            : renderSavedEntryRow(it)
+        )
+        .join("");
+      if (homeAvailFilter !== "all" && !rowsHtml.trim()) {
+        return "";
+      }
       return `
         <div class="home-device-card">
           <div class="home-device-head" data-home-toggle="${esc(key)}">
@@ -1845,12 +2067,14 @@ function renderHomePane() {
               ${expanded ? SFTP_ICONS.chevronDown : SFTP_ICONS.chevronRight}
               ${SFTP_ICONS.monitor}
               <span class="home-chan-tag ${chanIsTs ? "ts" : "net"}">${chanIsTs ? "TS" : "NET"}</span>
-              <span>${esc(title)}</span>
+              <span>${esc(displayName)}</span>
+              ${hasAlias ? `<span class="home-orig-name mono">${esc(fallback)}</span>` : ""}
+              <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(host)}" data-home-edit-alias-orig="${esc(fallback)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
               <span class="home-addr-pill mono">${chanIsTs ? "TS" : "NET"} ${esc(host)}${parts.length ? ` ${esc(parts.join(" / "))}` : ""}</span>
             </div>
             <span class="badge badge-muted" style="font-size:10.5px">${items.length}</span>
           </div>
-          ${expanded ? `<div class="home-entry-list">${items.map(renderSavedEntryRow).join("")}</div>` : ""}
+          ${expanded ? `<div class="home-entry-list">${rowsHtml}</div>` : ""}
         </div>`;
     })
     .join("");
@@ -1873,9 +2097,7 @@ function renderHomePane() {
         <input id="home-search-input" type="text" value="${esc(homeSearch)}" placeholder="${esc(t("term.home_search"))}" />
       </div>
       <div class="toolbar">
-        <button class="btn btn-sm" id="home-local-shell">${SFTP_ICONS.laptop}<span>${esc(t("term.local_shell_btn"))}</span></button>
         <button class="btn btn-sm" id="home-add-custom">${SFTP_ICONS.plus}<span>${esc(t("term.home_add_host"))}</span></button>
-        <button class="btn btn-sm btn-primary" id="home-new-ssh">${SFTP_ICONS.terminal}<span>${esc(t("term.new_session"))}</span></button>
       </div>
     </div>
     <div class="home-filters">
@@ -1892,6 +2114,14 @@ function renderHomePane() {
           .map(
             (pr) =>
               `<button class="filter-pill ${homeProtoFilter === pr ? "active" : ""}" data-home-proto="${pr}">${esc(pr === "all" ? t("term.filter_src_all") : pr.toUpperCase())}</button>`
+          )
+          .join("")}
+      </div>
+      <div class="filter-pill-group">
+        ${(["all", "available", "unavailable"] as const)
+          .map(
+            (av) =>
+              `<button class="filter-pill ${homeAvailFilter === av ? "active" : ""}" data-home-avail="${av}">${esc(t(`term.filter_avail_${av}`))}</button>`
           )
           .join("")}
       </div>
@@ -1928,6 +2158,12 @@ function renderHomePane() {
       renderHomePane();
     });
   });
+  pane.querySelectorAll<HTMLElement>("[data-home-avail]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      homeAvailFilter = btn.dataset.homeAvail as "all" | "available" | "unavailable";
+      renderHomePane();
+    });
+  });
   pane.querySelector<HTMLSelectElement>("#home-sort-select")?.addEventListener("change", (ev) => {
     homeSort = (ev.target as HTMLSelectElement).value as "online" | "recent" | "name";
     renderHomePane();
@@ -1935,16 +2171,16 @@ function renderHomePane() {
   pane.querySelector("#home-open-vault")?.addEventListener("click", () => {
     callbacks?.openVaultSettings();
   });
-  pane.querySelector("#home-local-shell")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    void openLocalShellMenu(rect.left, rect.bottom + 4);
-  });
-  pane.querySelector("#home-new-ssh")?.addEventListener("click", () => {
-    void openTerminalConnectModal();
-  });
   pane.querySelector("#home-add-custom")?.addEventListener("click", () => {
     void openAddOrEditSessionModal(null);
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-edit-alias-key]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const k = btn.dataset.homeEditAliasKey;
+      const orig = btn.dataset.homeEditAliasOrig || k;
+      if (k && orig) callbacks?.openHostAliasModal(k, orig);
+    });
   });
   pane.querySelectorAll<HTMLElement>("[data-home-edit-sess]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2145,195 +2381,9 @@ export async function openRdpConnectModal(prefill?: {
   credentialId?: string;
   isCustomHost?: boolean;
 }) {
-  try {
-    const fresh = await invoke<VaultSnapshot>("vault_get_snapshot");
-    callbacks?.setVault(fresh);
-  } catch {
-    // Keep existing snapshot
-  }
-  const vault = callbacks?.getVault();
-  const vaultUnlocked = vault?.status.unlocked !== false;
-  const creds = vault?.credentials ?? [];
-  const initHost = prefill?.ip ?? "";
-  const initHostname = prefill?.hostname ?? "";
-  const initPort = prefill?.port ?? 3389;
-  const initUser = prefill?.username ?? "";
-  const initCredId = prefill?.credentialId ?? "";
-  const credOpts = [
-    `<option value="">${esc(!vaultUnlocked ? t("vault.status_locked") : creds.length > 0 ? t("vault.none_manual") : t("vault.creds_empty"))}</option>`,
-    ...creds.map(
-      (c) =>
-        `<option value="${esc(c.id)}" ${initCredId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
-    ),
-  ].join("");
-
-  const host = showSubModal(`
-    <div class="modal-dialog" style="width:min(470px,calc(100vw - 32px))">
-      <div class="modal-head">
-        <div>
-          <h3 class="modal-title">${esc(t("term.rdp_connect_title"))}</h3>
-        </div>
-        <button class="icon-btn" data-sub-close>×</button>
-      </div>
-      <form class="modal-body" id="rdp-connect-form">
-        <div class="form-grid" style="grid-template-columns:1fr 110px">
-          <div class="field">
-            <label for="rdp-host">${esc(t("term.host"))}</label>
-            <input id="rdp-host" type="text" required value="${esc(initHost)}" placeholder="100.64.0.10" />
-          </div>
-          <div class="field">
-            <label for="rdp-port">${esc(t("term.port"))}</label>
-            <input id="rdp-port" type="number" min="1" max="65535" required value="${initPort}" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="rdp-label">${esc(t("term.session_label_optional"))}</label>
-          <input id="rdp-label" type="text" value="${esc(prefill?.label ?? "")}" placeholder="${esc(formatAutoLabel(initUser, initHost || "host", initHostname, initPort, 3389))}" />
-        </div>
-        <div class="field">
-          <div class="label-action-row">
-            <label for="rdp-vault-cred">${esc(t("vault.saved_cred"))}</label>
-            ${!vaultUnlocked ? `<button type="button" class="btn-link" id="rdp-open-vault">${esc(t("vault.btn_open_settings"))}</button>` : ""}
-          </div>
-          <select id="rdp-vault-cred" ${vaultUnlocked ? "" : "disabled"}>${credOpts}</select>
-          <span style="font-size:11.5px;color:var(--text-muted)">${esc(t("term.rdp_cred_shared_hint"))}</span>
-        </div>
-        <div class="field">
-          <label for="rdp-user">${esc(t("term.username"))}</label>
-          <input id="rdp-user" type="text" value="${esc(initUser)}" placeholder="${esc(t("term.rdp_user_optional_hint"))}" />
-        </div>
-        <div class="field" id="rdp-pwd-wrap">
-          <label for="rdp-password">${esc(t("term.password"))}</label>
-          <div class="eye-input-wrap">
-            <input id="rdp-password" type="password" autocomplete="current-password" />
-            <button type="button" class="icon-btn icon-btn-bordered" id="rdp-pwd-eye" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
-          </div>
-        </div>
-        <label class="check-row" style="font-size:12.5px">
-          <input type="checkbox" id="rdp-save-session" checked />
-          <span>${esc(t("term.save_to_home"))}</span>
-        </label>
-        <div class="lock-hint-row">
-          <label class="check-row" style="font-size:12.5px;${!vaultUnlocked ? "opacity:0.7" : ""}">
-            <input type="checkbox" id="rdp-save-secret" ${!vaultUnlocked ? "disabled" : "checked"} />
-            <span>${esc(!vaultUnlocked ? t("term.save_secret_locked_hint") : t("term.save_secret_to_vault"))}</span>
-          </label>
-          ${!vaultUnlocked ? `<button type="button" class="btn btn-sm" id="rdp-open-vault-2">${esc(t("vault.btn_open_settings"))}</button>` : ""}
-        </div>
-        <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
-          <button type="button" class="btn" data-sub-close>${esc(t("term.btn_cancel"))}</button>
-          <button type="submit" class="btn btn-primary">${esc(t("term.rdp_btn_launch"))}</button>
-        </div>
-      </form>
-    </div>
-  `);
-  if (!host) return;
-
-  const credSel = host.querySelector<HTMLSelectElement>("#rdp-vault-cred");
-  const userInp = host.querySelector<HTMLInputElement>("#rdp-user");
-  const pwdInp = host.querySelector<HTMLInputElement>("#rdp-password");
-  const pwdWrap = host.querySelector<HTMLElement>("#rdp-pwd-wrap");
-  const labelInp = host.querySelector<HTMLInputElement>("#rdp-label");
-  const hostInp = host.querySelector<HTMLInputElement>("#rdp-host");
-  const portInp = host.querySelector<HTMLInputElement>("#rdp-port");
-
-  const syncRdpFields = () => {
-    const hasCred = !!(credSel && credSel.value);
-    pwdWrap?.classList.toggle("hidden", hasCred);
-    if (labelInp && hostInp && portInp) {
-      labelInp.placeholder = formatAutoLabel(
-        userInp?.value ?? "",
-        hostInp.value || "host",
-        initHostname && hostInp.value === initHost ? initHostname : "",
-        Number(portInp.value || "3389"),
-        3389
-      );
-    }
-  };
-  credSel?.addEventListener("change", () => {
-    const picked = creds.find((c) => c.id === credSel.value);
-    if (picked && userInp) userInp.value = picked.username;
-    syncRdpFields();
-  });
-  userInp?.addEventListener("input", syncRdpFields);
-  hostInp?.addEventListener("input", syncRdpFields);
-  portInp?.addEventListener("input", syncRdpFields);
-  host.querySelector("#rdp-pwd-eye")?.addEventListener("click", (ev) => {
-    if (!pwdInp) return;
-    const show = pwdInp.type === "password";
-    pwdInp.type = show ? "text" : "password";
-    (ev.currentTarget as HTMLElement).innerHTML = show ? SFTP_ICONS.eyeOff : SFTP_ICONS.eye;
-  });
-  const jumpVault = () => {
-    closeSubModal(true);
-    callbacks?.openVaultSettings();
-  };
-  host.querySelector("#rdp-open-vault")?.addEventListener("click", jumpVault);
-  host.querySelector("#rdp-open-vault-2")?.addEventListener("click", jumpVault);
-  syncRdpFields();
-
-  host.querySelector<HTMLFormElement>("#rdp-connect-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const targetIp = (hostInp?.value ?? "").trim();
-    const port = Number(portInp?.value || "3389");
-    const username = (userInp?.value ?? "").trim();
-    const password = pwdInp?.value ?? "";
-    let credentialId = credSel?.value || null;
-    const saveToHome = host.querySelector<HTMLInputElement>("#rdp-save-session")?.checked ?? false;
-    const saveSecret = host.querySelector<HTMLInputElement>("#rdp-save-secret")?.checked ?? false;
-    const effHostname = initHostname && targetIp === initHost ? initHostname : targetIp;
-    const resolvedLabel = formatAutoLabel(username, targetIp, effHostname, port, 3389, labelInp?.value);
-
-    if (saveSecret && !credentialId && username && password) {
-      try {
-        const snap = await invoke<VaultSnapshot>("vault_save_credential", {
-          input: { id: null, nickname: resolvedLabel, username, password },
-        });
-        callbacks?.setVault(snap);
-        const newest = snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
-        if (newest) credentialId = newest.id;
-      } catch {
-        // Non-fatal if vault is locked
-      }
-    }
-
-    if (saveToHome) {
-      try {
-        const isKnownPeer = (callbacks?.getPeers() ?? []).some(
-          (p) => p.tailscaleIp === targetIp || p.hostname === effHostname
-        );
-        const snap = await invoke<VaultSnapshot>("vault_save_session", {
-          session: {
-            id: "",
-            host: targetIp,
-            hostname: effHostname,
-            protocol: "rdp",
-            port,
-            username,
-            label: resolvedLabel,
-            authType: credentialId ? "password" : "auto",
-            credentialId,
-            deviceKeyId: null,
-            isCustomHost: prefill?.isCustomHost || !isKnownPeer,
-            linkedHost: null,
-            updatedAt: 0,
-          },
-        });
-        callbacks?.setVault(snap);
-      } catch {
-        // Non-fatal if vault is locked
-      }
-    }
-
-    closeSubModal(true);
-    renderHomePane();
-    callbacks?.onConnectRdp(
-      targetIp,
-      port,
-      credentialId,
-      credentialId ? null : username || null,
-      credentialId ? null : password || null
-    );
+  await openTerminalConnectModal({
+    ...prefill,
+    protocol: "rdp",
   });
 }
 
@@ -2400,42 +2450,211 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   }
   const vault = callbacks?.getVault();
   const peers = callbacks?.getPeers() ?? [];
+  const sessionsList = vault?.sessions ?? [];
   const vaultUnlocked = vault?.status.unlocked !== false;
   const creds = vault?.credentials ?? [];
   const dkeys = vault?.deviceKeys ?? [];
+  const isEndpointMode = existing === null || isChannelEndpointSession(existing);
   const isRdpInit = existing?.protocol === "rdp";
   const isDirectInit = existing?.protocol === "direct";
 
+  const linkOpts = [
+    `<option value="">${esc(t("term.link_peer_none"))}</option>`,
+    ...peers.map((p) => {
+      const disp = callbacks?.getHostDisplayName(p.hostname, p.hostname) ?? p.hostname;
+      const nameText = disp !== p.hostname ? `${disp} (${p.hostname})` : p.hostname;
+      return `<option value="${esc(p.hostname)}" ${existing?.linkedHost === p.hostname ? "selected" : ""}>${esc(nameText)} (${esc(p.tailscaleIp)})</option>`;
+    }),
+  ].join("");
+
+  // Pure Host / Network Endpoint modal (no account/credential/key clutter)
+  if (isEndpointMode) {
+    const initAlias =
+      existing && !existing.linkedHost
+        ? callbacks?.getHostAlias(existing.host) || (existing.hostname !== existing.host ? existing.hostname : "")
+        : "";
+    const host = showSubModal(`
+      <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <h3 class="modal-title">${esc(existing ? t("vault.btn_edit") : t("term.home_add_host"))}</h3>
+          <button class="icon-btn" data-sub-close>×</button>
+        </div>
+        <form class="modal-body" id="custom-host-form">
+          <div class="form-grid" style="grid-template-columns:1fr 110px">
+            <div class="field">
+              <label>${esc(t("term.protocol"))}</label>
+              <select id="ch-proto">
+                <option value="ssh" ${!isRdpInit && !isDirectInit ? "selected" : ""}>SSH</option>
+                <option value="rdp" ${isRdpInit ? "selected" : ""}>RDP</option>
+                <option value="direct" ${isDirectInit ? "selected" : ""}>${esc(t("term.proto_direct_label"))}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>${esc(t("term.port"))}</label>
+              <input id="ch-port" type="number" min="1" max="65535" value="${existing?.port ?? 22}" required />
+            </div>
+          </div>
+          <div class="field">
+            <label>${esc(t("term.host"))}</label>
+            <input id="ch-host" type="text" required value="${esc(existing?.host ?? "")}" placeholder="10.10.1.1" />
+          </div>
+          <div class="field">
+            <label>${esc(t("term.link_peer_label"))}</label>
+            <select id="ch-link">${linkOpts}</select>
+          </div>
+          <div class="field" id="ch-host-name-wrap">
+            <label>${esc(t("term.host_name_label"))}</label>
+            <input id="ch-host-name" type="text" value="${esc(initAlias)}" placeholder="Lab Server" />
+          </div>
+          <div class="field hidden" id="ch-host-inherit-note" style="font-size:12px;color:var(--text-muted)"></div>
+          <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+            <button type="button" class="btn" data-sub-close>${esc(t("term.btn_cancel"))}</button>
+            <button type="submit" class="btn btn-primary">${esc(t("term.btn_save"))}</button>
+          </div>
+        </form>
+      </div>
+    `);
+    if (!host) return;
+    const protoSel = host.querySelector<HTMLSelectElement>("#ch-proto");
+    const portInput = host.querySelector<HTMLInputElement>("#ch-port");
+    const ipInput = host.querySelector<HTMLInputElement>("#ch-host");
+    const linkSel = host.querySelector<HTMLSelectElement>("#ch-link");
+    const nameWrap = host.querySelector<HTMLElement>("#ch-host-name-wrap");
+    const nameInput = host.querySelector<HTMLInputElement>("#ch-host-name");
+    const inheritNote = host.querySelector<HTMLElement>("#ch-host-inherit-note");
+    let userTouchedName = initAlias.length > 0;
+
+    const syncLinkName = () => {
+      const linked = linkSel?.value || "";
+      if (linked) {
+        const disp = callbacks?.getHostDisplayName(linked, linked) ?? linked;
+        nameWrap?.classList.add("hidden");
+        if (inheritNote) {
+          inheritNote.textContent = t("term.host_name_inherited", { name: disp });
+          inheritNote.classList.remove("hidden");
+        }
+      } else {
+        nameWrap?.classList.remove("hidden");
+        inheritNote?.classList.add("hidden");
+      }
+    };
+    const autoFillExistingStandaloneName = () => {
+      if (userTouchedName || !nameInput || !ipInput || linkSel?.value) return;
+      const ip = ipInput.value.trim();
+      if (!ip) return;
+      const alias = callbacks?.getHostAlias(ip);
+      if (alias) {
+        nameInput.value = alias;
+        return;
+      }
+      const prev = sessionsList.find((s) => s.host === ip && !s.linkedHost && s.hostname && s.hostname !== ip);
+      if (prev) nameInput.value = prev.hostname;
+    };
+
+    protoSel?.addEventListener("change", () => {
+      if (portInput && !existing) {
+        portInput.value = protoSel.value === "rdp" ? "3389" : protoSel.value === "direct" ? "21118" : "22";
+      }
+    });
+    nameInput?.addEventListener("input", () => {
+      userTouchedName = nameInput.value.trim().length > 0;
+    });
+    linkSel?.addEventListener("change", syncLinkName);
+    ipInput?.addEventListener("blur", autoFillExistingStandaloneName);
+    syncLinkName();
+
+    host.querySelector<HTMLFormElement>("#custom-host-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const protocol = protoSel?.value ?? "ssh";
+      const ip = (ipInput?.value ?? "").trim();
+      const port = Number(
+        portInput?.value || (protocol === "rdp" ? "3389" : protocol === "direct" ? "21118" : "22")
+      );
+      const linkedHost = linkSel?.value || null;
+      const enteredName = linkedHost ? "" : (nameInput?.value ?? "").trim();
+      const existingStandalone = !linkedHost
+        ? sessionsList.find((s) => s.host === ip && !s.linkedHost && s.hostname && s.hostname !== ip)
+        : undefined;
+      const resolvedHostname = linkedHost || enteredName || existingStandalone?.hostname || ip;
+      try {
+        const snap = await invoke<VaultSnapshot>("vault_save_session", {
+          session: {
+            id: existing?.id ?? "",
+            host: ip,
+            hostname: resolvedHostname,
+            protocol,
+            port,
+            username: "",
+            label: resolvedHostname,
+            authType: "auto",
+            credentialId: null,
+            deviceKeyId: null,
+            isCustomHost: existing ? existing.isCustomHost : !isTailscaleIp(ip),
+            linkedHost,
+            startupShell: null,
+            updatedAt: 0,
+          },
+        });
+        callbacks?.setVault(snap);
+        if (!linkedHost && enteredName && enteredName !== ip) {
+          callbacks?.setHostAlias(ip, enteredName, existingStandalone?.hostname || ip);
+        }
+        if (linkedHost) {
+          const peer = peers.find((p) => p.hostname === linkedHost);
+          if (peer) expandedHosts.add(`ts:${peer.tailscaleIp}`);
+        } else {
+          expandedHosts.add(`custom:${ip}`);
+        }
+        closeSubModal();
+        renderHomePane();
+        callbacks?.onProbeEndpoints();
+        callbacks?.showToast(t("msg.saved"));
+      } catch (err) {
+        callbacks?.showToast(String(err), true);
+      }
+    });
+    return;
+  }
+
+  // Full Session Edit modal (saved SSH / RDP / Direct account entry)
   const credOpts = [
     `<option value="">${esc(vaultUnlocked ? t("vault.none_manual") : t("vault.status_locked"))}</option>`,
     ...creds.map(
       (c) =>
-        `<option value="${esc(c.id)}" ${existing?.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
+        `<option value="${esc(c.id)}" ${existing.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
     ),
   ].join("");
   const keyOpts = [
     `<option value="">${esc(vaultUnlocked ? t("vault.none_manual") : t("vault.status_locked"))}</option>`,
     ...dkeys.map(
       (k) =>
-        `<option value="${esc(k.id)}" ${existing?.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
+        `<option value="${esc(k.id)}" ${existing.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
     ),
   ].join("");
-  const linkOpts = [
-    `<option value="">${esc(t("term.link_peer_none"))}</option>`,
-    ...peers.map(
-      (p) =>
-        `<option value="${esc(p.hostname)}" ${existing?.linkedHost === p.hostname ? "selected" : ""}>${esc(p.hostname)} (${esc(p.tailscaleIp)})</option>`
+  const editChoices = collectKnownHostChoices(isRdpInit ? "rdp" : "ssh");
+  const editHostPickerOpts = [
+    `<option value="">${esc(t("term.host_picker_manual"))}</option>`,
+    ...editChoices.map(
+      (c) =>
+        `<option value="${esc(c.key)}" ${c.host === existing.host && c.port === existing.port ? "selected" : ""}>${esc(c.label)}</option>`
     ),
   ].join("");
+  const matchedEditPeer = peers.find(
+    (p) =>
+      p.tailscaleIp === existing.host ||
+      (existing.linkedHost && p.hostname === existing.linkedHost) ||
+      p.hostname === existing.hostname
+  );
+  let editTargetOs = matchedEditPeer?.os ?? "";
 
   const host = showSubModal(`
     <div class="modal-dialog" style="width:min(480px,calc(100vw - 32px))">
       <div class="modal-head">
-        <h3 class="modal-title">${esc(existing ? t("vault.btn_edit") : t("term.home_add_host"))}</h3>
+        <h3 class="modal-title">${esc(t("vault.btn_edit"))}</h3>
         <button class="icon-btn" data-sub-close>×</button>
       </div>
       <form class="modal-body" id="custom-host-form">
-        <div class="form-grid">
+        <div class="form-grid" style="grid-template-columns:1fr 100px">
           <div class="field">
             <label>${esc(t("term.protocol"))}</label>
             <select id="ch-proto">
@@ -2446,22 +2665,30 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
           </div>
           <div class="field">
             <label>${esc(t("term.port"))}</label>
-            <input id="ch-port" type="number" min="1" max="65535" value="${existing?.port ?? 22}" required />
+            <input id="ch-port" type="number" min="1" max="65535" value="${existing.port}" required />
           </div>
         </div>
         <div class="field">
+          <label>${esc(t("term.host_picker_label"))}</label>
+          <select id="ch-host-picker">${editHostPickerOpts}</select>
+        </div>
+        <div class="field">
           <label>${esc(t("term.host"))}</label>
-          <input id="ch-host" type="text" required value="${esc(existing?.host ?? "")}" placeholder="10.10.1.1" />
+          <input id="ch-host" type="text" required value="${esc(existing.host)}" placeholder="10.10.1.1" />
         </div>
         <div class="form-grid">
           <div class="field">
-            <label>${esc(t("term.label_optional"))}</label>
-            <input id="ch-label" type="text" value="${esc(existing?.label ?? "")}" placeholder="Lab Server" />
+            <label>${esc(t("term.session_label_optional"))}</label>
+            <input id="ch-label" type="text" value="${esc(existing.label ?? "")}" placeholder="user@host" />
           </div>
           <div class="field ${isDirectInit ? "hidden" : ""}" id="ch-user-wrap">
             <label>${esc(t("term.username"))}</label>
-            <input id="ch-user" type="text" value="${esc(existing?.username ?? "")}" placeholder="user" />
+            <input id="ch-user" type="text" value="${esc(existing.username ?? "")}" placeholder="user" />
           </div>
+        </div>
+        <div class="field ${isRdpInit || isDirectInit ? "hidden" : ""}" id="ch-shell-wrap">
+          <label>${esc(t("term.startup_shell"))}</label>
+          <select id="ch-shell">${buildShellOptionsHtml(editTargetOs, existing.startupShell || "default")}</select>
         </div>
         <div class="field">
           <label>${esc(t("term.link_peer_label"))}</label>
@@ -2488,13 +2715,30 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   if (!host) return;
   const protoSel = host.querySelector<HTMLSelectElement>("#ch-proto");
   const portInput = host.querySelector<HTMLInputElement>("#ch-port");
+  const hostInput = host.querySelector<HTMLInputElement>("#ch-host");
+  const pickerSel = host.querySelector<HTMLSelectElement>("#ch-host-picker");
+  const linkSel = host.querySelector<HTMLSelectElement>("#ch-link");
+  const shellSel = host.querySelector<HTMLSelectElement>("#ch-shell");
+
   protoSel?.addEventListener("change", () => {
     const isRdp = protoSel.value === "rdp";
     const isDirect = protoSel.value === "direct";
-    if (portInput && !existing) portInput.value = isRdp ? "3389" : isDirect ? "21118" : "22";
     host.querySelector("#ch-user-wrap")?.classList.toggle("hidden", isDirect);
     host.querySelector("#ch-cred-wrap")?.classList.toggle("hidden", isDirect);
     host.querySelector("#ch-key-wrap")?.classList.toggle("hidden", isRdp || isDirect);
+    host.querySelector("#ch-shell-wrap")?.classList.toggle("hidden", isRdp || isDirect);
+  });
+  pickerSel?.addEventListener("change", () => {
+    const picked = editChoices.find((c) => c.key === pickerSel.value);
+    if (!picked) return;
+    if (hostInput) hostInput.value = picked.host;
+    if (portInput) portInput.value = String(picked.port);
+    if (linkSel) linkSel.value = picked.linkedHost ?? "";
+    editTargetOs = picked.targetOs;
+    if (shellSel) {
+      const curVal = shellSel.value || "default";
+      shellSel.innerHTML = buildShellOptionsHtml(editTargetOs, curVal);
+    }
   });
   host.querySelector("#ch-open-vault")?.addEventListener("click", () => {
     closeSubModal(true);
@@ -2515,51 +2759,56 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   host.querySelector<HTMLFormElement>("#custom-host-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const protocol = protoSel?.value ?? "ssh";
-    const ip = (host.querySelector<HTMLInputElement>("#ch-host")?.value ?? "").trim();
+    const ip = (hostInput?.value ?? "").trim();
     const port = Number(
       portInput?.value || (protocol === "rdp" ? "3389" : protocol === "direct" ? "21118" : "22")
     );
     const label = (host.querySelector<HTMLInputElement>("#ch-label")?.value ?? "").trim();
     const username = protocol === "direct" ? "" : (host.querySelector<HTMLInputElement>("#ch-user")?.value ?? "").trim();
-    const linkedHost = host.querySelector<HTMLSelectElement>("#ch-link")?.value || null;
+    const explicitLinked = linkSel?.value || null;
+    const ownership = resolveHostOwnership(ip, existing.hostname || label || ip, explicitLinked);
     const credentialId =
       protocol === "direct"
         ? null
         : vaultUnlocked
         ? host.querySelector<HTMLSelectElement>("#ch-cred")?.value || null
-        : existing?.credentialId ?? null;
+        : existing.credentialId ?? null;
     const deviceKeyId = vaultUnlocked
       ? protocol === "ssh"
         ? host.querySelector<HTMLSelectElement>("#ch-key")?.value || null
         : null
-      : existing?.deviceKeyId ?? null;
+      : existing.deviceKeyId ?? null;
+    const shellVal = shellSel?.value || "default";
     try {
       const snap = await invoke<VaultSnapshot>("vault_save_session", {
         session: {
-          id: existing?.id ?? "",
+          id: existing.id,
           host: ip,
-          hostname: linkedHost || label || ip,
+          hostname: explicitLinked || ownership.hostname,
           protocol,
           port,
           username,
-          label: label || `${username ? username + "@" : ""}${ip}`,
+          label: label || formatAutoLabel(username, ip, ownership.hostname, port, protocol === "rdp" ? 3389 : 22),
           authType: deviceKeyId ? "key" : credentialId ? "password" : "auto",
           credentialId,
           deviceKeyId,
-          isCustomHost: existing ? existing.isCustomHost : !isTailscaleIp(ip),
-          linkedHost,
+          isCustomHost: ownership.isCustomHost,
+          linkedHost: explicitLinked ?? ownership.linkedHost,
+          startupShell: protocol === "ssh" && shellVal !== "default" ? shellVal : null,
           updatedAt: 0,
         },
       });
       callbacks?.setVault(snap);
-      if (linkedHost) {
-        const peer = peers.find((p) => p.hostname === linkedHost);
+      const effLinked = explicitLinked ?? ownership.linkedHost;
+      if (effLinked) {
+        const peer = peers.find((p) => p.hostname === effLinked);
         if (peer) expandedHosts.add(`ts:${peer.tailscaleIp}`);
       } else {
         expandedHosts.add(`custom:${ip}`);
       }
       closeSubModal();
       renderHomePane();
+      callbacks?.onProbeEndpoints();
       callbacks?.showToast(t("msg.saved"));
     } catch (err) {
       callbacks?.showToast(String(err), true);
@@ -2677,18 +2926,24 @@ function renderConnectModal() {
     return;
   }
 
-  const keyOptions = pendingPrefill.detectedKeys
-    .map((k) => `<option value="${esc(k)}">`)
-    .join("");
-  const userDatalistOpts = pendingPrefill.knownUsers
-    .map((u) => `<option value="${esc(u)}">`)
-    .join("");
+  const proto = pendingPrefill.protocol || "ssh";
+  const isRdp = proto === "rdp";
+  const defaultPort = isRdp ? 3389 : 22;
 
   const vault = callbacks?.getVault();
   const vaultUnlocked = vault?.status.unlocked !== false;
   const credsList = vault?.credentials ?? [];
   const dkeysList = vault?.deviceKeys ?? [];
   const mode = pendingPrefill.authType;
+
+  const hostChoices = collectKnownHostChoices(proto);
+  const hostPickerOpts = [
+    `<option value="">${esc(t("term.host_picker_manual"))}</option>`,
+    ...hostChoices.map(
+      (c) =>
+        `<option value="${esc(c.key)}" ${c.host === pendingPrefill.host && c.port === pendingPrefill.port ? "selected" : ""}>${esc(c.label)}</option>`
+    ),
+  ].join("");
 
   const credOptionsHtml = [
     `<option value="">${esc(!vaultUnlocked ? t("vault.status_locked") : credsList.length > 0 ? t("vault.none_manual") : t("vault.creds_empty"))}</option>`,
@@ -2697,6 +2952,17 @@ function renderConnectModal() {
         `<option value="${esc(c.id)}" ${pendingPrefill.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
     ),
   ].join("");
+
+  const hasBoundKey = !!pendingPrefill.deviceKeyId;
+  const hasSavedCred = !!pendingPrefill.credentialId;
+  const shellVal = pendingPrefill.startupShell || "default";
+
+  const keyOptions = pendingPrefill.detectedKeys
+    .map((k) => `<option value="${esc(k)}">`)
+    .join("");
+  const userDatalistOpts = pendingPrefill.knownUsers
+    .map((u) => `<option value="${esc(u)}">`)
+    .join("");
 
   const keySourceOptionsHtml = [
     `<option value="">${esc(t("vault.none_manual"))}</option>`,
@@ -2756,11 +3022,7 @@ function renderConnectModal() {
       : "",
   ].join("");
 
-  const hasBoundKey = !!pendingPrefill.deviceKeyId;
-  const hasSavedCred = !!pendingPrefill.credentialId;
-  const shellVal = pendingPrefill.startupShell || "default";
-
-  const authBodyHtml =
+  const sshAuthBodyHtml =
     mode === "key"
       ? `
         <div class="field">
@@ -2835,16 +3097,69 @@ function renderConnectModal() {
         </div>
       `;
 
+  const bodyFieldsHtml = isRdp
+    ? `
+        <div class="field">
+          <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
+          <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 3389))}" />
+        </div>
+        <div class="field">
+          <div class="label-action-row">
+            <label for="ssh-vault-cred">${esc(t("vault.saved_cred"))}</label>
+            ${!vaultUnlocked ? `<button type="button" class="btn-link" id="ssh-open-vault-top">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+          </div>
+          <select id="ssh-vault-cred" ${vaultUnlocked ? "" : "disabled"}>${credOptionsHtml}</select>
+          <span style="font-size:11.5px;color:var(--text-muted)">${esc(t("term.rdp_cred_shared_hint"))}</span>
+        </div>
+        <div class="field">
+          <label for="ssh-user">${esc(t("term.username"))}</label>
+          <input id="ssh-user" type="text" value="${esc(pendingPrefill.username)}" placeholder="${esc(t("term.rdp_user_optional_hint"))}" />
+        </div>
+        <div class="field ${hasSavedCred ? "hidden" : ""}" id="ssh-password-wrap">
+          <label for="ssh-password">${esc(t("term.password"))}</label>
+          <div class="eye-input-wrap">
+            <input id="ssh-password" type="password" autocomplete="current-password" />
+            <button type="button" class="icon-btn icon-btn-bordered" data-eye-target="ssh-password" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+          </div>
+        </div>
+      `
+    : `
+        <div class="form-grid">
+          <div class="field">
+            <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
+            <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 22))}" />
+          </div>
+          <div class="field">
+            <label for="ssh-shell">${esc(t("term.startup_shell"))}</label>
+            <select id="ssh-shell">${buildShellOptionsHtml(pendingPrefill.targetOs, shellVal)}</select>
+          </div>
+        </div>
+        <div class="auth-seg-tabs" role="tablist">
+          <button type="button" class="auth-seg-btn ${mode === "auto" ? "active" : ""}" data-auth-tab="auto">${esc(t("term.auth_tab_auto"))}</button>
+          <button type="button" class="auth-seg-btn ${mode === "key" ? "active" : ""}" data-auth-tab="key">${esc(t("term.auth_tab_key"))}</button>
+          <button type="button" class="auth-seg-btn ${mode === "password" ? "active" : ""}" data-auth-tab="password">${esc(t("term.auth_tab_password"))}</button>
+        </div>
+        ${sshAuthBodyHtml}
+      `;
+
   modal.innerHTML = `
     <div class="modal-backdrop" id="term-modal-backdrop">
       <div class="modal-dialog" style="width:min(480px,calc(100vw - 32px))">
         <div class="modal-head">
           <div>
-            <h3 class="modal-title">${esc(t("term.connect_title"))}</h3>
+            <h3 class="modal-title">${esc(isRdp ? t("term.rdp_connect_title") : t("term.connect_title"))}</h3>
           </div>
           <button class="icon-btn" id="term-modal-close" aria-label="Close">×</button>
         </div>
         <form class="modal-body" id="term-connect-form">
+          <div class="auth-seg-tabs" role="tablist">
+            <button type="button" class="auth-seg-btn ${!isRdp ? "active" : ""}" data-proto-tab="ssh">${esc(t("term.proto_tab_ssh"))}</button>
+            <button type="button" class="auth-seg-btn ${isRdp ? "active" : ""}" data-proto-tab="rdp">${esc(t("term.proto_tab_rdp"))}</button>
+          </div>
+          <div class="field">
+            <label for="connect-host-picker">${esc(t("term.host_picker_label"))}</label>
+            <select id="connect-host-picker">${hostPickerOpts}</select>
+          </div>
           <div class="form-grid" style="grid-template-columns:1fr 100px">
             <div class="field">
               <label for="ssh-host">${esc(t("term.host"))}</label>
@@ -2855,22 +3170,7 @@ function renderConnectModal() {
               <input id="ssh-port" type="number" min="1" max="65535" required value="${pendingPrefill.port}" />
             </div>
           </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
-              <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 22))}" />
-            </div>
-            <div class="field">
-              <label for="ssh-shell">${esc(t("term.startup_shell"))}</label>
-              <select id="ssh-shell">${buildShellOptionsHtml(pendingPrefill.targetOs, shellVal)}</select>
-            </div>
-          </div>
-          <div class="auth-seg-tabs" role="tablist">
-            <button type="button" class="auth-seg-btn ${mode === "auto" ? "active" : ""}" data-auth-tab="auto">${esc(t("term.auth_tab_auto"))}</button>
-            <button type="button" class="auth-seg-btn ${mode === "key" ? "active" : ""}" data-auth-tab="key">${esc(t("term.auth_tab_key"))}</button>
-            <button type="button" class="auth-seg-btn ${mode === "password" ? "active" : ""}" data-auth-tab="password">${esc(t("term.auth_tab_password"))}</button>
-          </div>
-          ${authBodyHtml}
+          ${bodyFieldsHtml}
           <label class="check-row" style="font-size:12.5px">
             <input type="checkbox" id="ssh-save-session" checked />
             <span>${esc(t("term.save_to_home"))}</span>
@@ -2885,7 +3185,7 @@ function renderConnectModal() {
           ${connectError ? `<div class="badge badge-err" style="white-space:normal;padding:7px 10px">${esc(connectError)}</div>` : ""}
           <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
             <button type="button" class="btn" id="term-modal-cancel">${esc(t("term.btn_cancel"))}</button>
-            <button type="submit" class="btn btn-primary" ${connecting ? "disabled" : ""}>${connecting ? esc(t("term.connecting")) : esc(t("term.btn_connect"))}</button>
+            <button type="submit" class="btn btn-primary" ${connecting ? "disabled" : ""}>${esc(isRdp ? t("term.rdp_btn_launch") : connecting ? t("term.connecting") : t("term.btn_connect"))}</button>
           </div>
         </form>
       </div>
@@ -2903,6 +3203,7 @@ function renderConnectModal() {
     if ((e.target as HTMLElement).id === "term-modal-backdrop") closeModal();
   });
 
+  const hostPickerSel = modal.querySelector<HTMLSelectElement>("#connect-host-picker");
   const hostInp = modal.querySelector<HTMLInputElement>("#ssh-host");
   const portInp = modal.querySelector<HTMLInputElement>("#ssh-port");
   const labelInp = modal.querySelector<HTMLInputElement>("#ssh-label");
@@ -2915,12 +3216,54 @@ function renderConnectModal() {
 
   const captureDraft = () => {
     if (hostInp) pendingPrefill.host = hostInp.value.trim();
-    if (portInp) pendingPrefill.port = Number(portInp.value || "22");
+    if (portInp) pendingPrefill.port = Number(portInp.value || String(defaultPort));
     if (labelInp) pendingPrefill.label = labelInp.value;
     if (shellSel) pendingPrefill.startupShell = shellSel.value || "default";
     if (userInp) pendingPrefill.username = userInp.value.trim();
     if (keyPathInp) pendingPrefill.keyPath = keyPathInp.value.trim();
   };
+
+  modal.querySelectorAll<HTMLElement>("[data-proto-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      captureDraft();
+      const next = btn.dataset.protoTab as "ssh" | "rdp";
+      if (next === pendingPrefill.protocol) return;
+      pendingPrefill.protocol = next;
+      if (next === "rdp") {
+        if (pendingPrefill.port === 22 || !pendingPrefill.port) pendingPrefill.port = 3389;
+        pendingPrefill.deviceKeyId = "";
+        pendingPrefill.keyPath = "";
+      } else {
+        if (pendingPrefill.port === 3389 || !pendingPrefill.port) pendingPrefill.port = 22;
+      }
+      connectError = "";
+      renderConnectModal();
+    });
+  });
+
+  hostPickerSel?.addEventListener("change", () => {
+    captureDraft();
+    const picked = hostChoices.find((c) => c.key === hostPickerSel.value);
+    if (!picked) return;
+    if (pendingPrefill.protocol === "ssh") {
+      void openTerminalConnectModal({
+        protocol: "ssh",
+        hostname: picked.hostname,
+        ip: picked.host,
+        port: picked.port,
+        isCustomHost: picked.isCustomHost,
+        linkedHost: picked.linkedHost,
+      });
+    } else {
+      pendingPrefill.host = picked.host;
+      pendingPrefill.port = picked.port;
+      pendingPrefill.hostname = picked.hostname;
+      pendingPrefill.linkedHost = picked.linkedHost;
+      pendingPrefill.targetOs = picked.targetOs;
+      pendingPrefill.isCustomHost = picked.isCustomHost;
+      renderConnectModal();
+    }
+  });
 
   modal.querySelectorAll<HTMLElement>("[data-auth-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2959,8 +3302,8 @@ function renderConnectModal() {
       userInp?.value ?? "",
       hostInp?.value || "host",
       pendingPrefill.hostname,
-      Number(portInp?.value || "22"),
-      22
+      Number(portInp?.value || String(defaultPort)),
+      defaultPort
     );
   };
   userInp?.addEventListener("input", refreshLabelPlaceholder);
@@ -2975,6 +3318,7 @@ function renderConnectModal() {
   });
 
   userInp?.addEventListener("change", () => {
+    if (isRdp) return;
     const newUser = userInp.value.trim().toLowerCase();
     const curKey = (keyPathInp?.value || pendingPrefill.keyPath).trim().toLowerCase();
     if (curKey && keyPathInp) {
@@ -3088,29 +3432,81 @@ function renderConnectModal() {
     e.preventDefault();
     if (connecting) return;
     const host = (hostInp?.value ?? "").trim();
-    const port = Number(portInp?.value ?? "22");
+    const port = Number(portInp?.value ?? String(defaultPort));
     const username = (userInp?.value ?? "").trim();
     const customLabel = (labelInp?.value ?? "").trim();
+    const password = modal.querySelector<HTMLInputElement>("#ssh-password")?.value ?? "";
+    let credentialId = pendingPrefill.credentialId || null;
+    const saveToHome = modal.querySelector<HTMLInputElement>("#ssh-save-session")?.checked ?? false;
+    const saveSecret = modal.querySelector<HTMLInputElement>("#ssh-save-secret")?.checked ?? false;
+    const ownership = resolveHostOwnership(host, pendingPrefill.hostname || host, pendingPrefill.linkedHost);
+    const resolvedLabel = formatAutoLabel(
+      username,
+      host,
+      ownership.hostname,
+      port,
+      defaultPort,
+      customLabel
+    );
+
+    if (isRdp) {
+      if (saveSecret && !credentialId && username && password) {
+        try {
+          const snap = await invoke<VaultSnapshot>("vault_save_credential", {
+            input: { id: null, nickname: resolvedLabel, username, password },
+          });
+          callbacks?.setVault(snap);
+          const newest = snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
+          if (newest) credentialId = newest.id;
+        } catch {
+          // Non-fatal if vault is locked
+        }
+      }
+      if (saveToHome) {
+        try {
+          const snap = await invoke<VaultSnapshot>("vault_save_session", {
+            session: {
+              id: "",
+              host,
+              hostname: ownership.hostname,
+              protocol: "rdp",
+              port,
+              username,
+              label: resolvedLabel,
+              authType: credentialId ? "password" : "auto",
+              credentialId,
+              deviceKeyId: null,
+              isCustomHost: ownership.isCustomHost,
+              linkedHost: ownership.linkedHost,
+              updatedAt: 0,
+            },
+          });
+          callbacks?.setVault(snap);
+          if (ownership.isCustomHost) callbacks?.onProbeEndpoints();
+        } catch {
+          // Non-fatal if vault is locked
+        }
+      }
+      closeModal();
+      renderHomePane();
+      callbacks?.onConnectRdp(
+        host,
+        port,
+        credentialId,
+        credentialId ? null : username || null,
+        credentialId ? null : password || null
+      );
+      return;
+    }
+
     const startupShell = shellSel?.value || "default";
     const rawAuthType = pendingPrefill.authType;
     const rawKeyPath = (keyPathInp?.value ?? pendingPrefill.keyPath ?? "").trim();
     const rawKeyPassphrase = modal.querySelector<HTMLInputElement>("#ssh-passphrase")?.value ?? "";
-    const password = modal.querySelector<HTMLInputElement>("#ssh-password")?.value ?? "";
-    let credentialId = pendingPrefill.credentialId || null;
     let deviceKeyId = credentialId ? null : pendingPrefill.deviceKeyId || null;
     const authType: "auto" | "key" | "password" = credentialId ? "password" : rawAuthType;
     const keyPath = credentialId ? "" : rawKeyPath;
     const keyPassphrase = credentialId ? "" : rawKeyPassphrase;
-    const saveToHome = modal.querySelector<HTMLInputElement>("#ssh-save-session")?.checked ?? false;
-    const saveSecret = modal.querySelector<HTMLInputElement>("#ssh-save-secret")?.checked ?? false;
-    const resolvedLabel = formatAutoLabel(
-      username,
-      host,
-      pendingPrefill.hostname || host,
-      port,
-      22,
-      customLabel
-    );
 
     pendingPrefill.host = host;
     pendingPrefill.port = port;
@@ -3139,7 +3535,7 @@ function renderConnectModal() {
         startupShell: startupShell === "default" ? null : startupShell,
       };
       const res = await invoke<SshConnectResponse>("ssh_connect", { req });
-      callbacks?.saveSshPrefs(pendingPrefill.hostname || host, username, port, host);
+      callbacks?.saveSshPrefs(ownership.hostname, username, port, host);
 
       if (saveSecret) {
         try {
@@ -3178,14 +3574,11 @@ function renderConnectModal() {
 
       if (saveToHome) {
         try {
-          const isKnownPeer = (callbacks?.getPeers() ?? []).some(
-            (p) => p.tailscaleIp === host || p.hostname === pendingPrefill.hostname
-          );
           const snap = await invoke<VaultSnapshot>("vault_save_session", {
             session: {
               id: "",
               host,
-              hostname: pendingPrefill.hostname || host,
+              hostname: ownership.hostname,
               protocol: "ssh",
               port,
               username,
@@ -3193,20 +3586,21 @@ function renderConnectModal() {
               authType,
               credentialId,
               deviceKeyId,
-              isCustomHost: pendingPrefill.isCustomHost || !isKnownPeer,
-              linkedHost: null,
+              isCustomHost: ownership.isCustomHost,
+              linkedHost: ownership.linkedHost,
               startupShell: startupShell === "default" ? null : startupShell,
               updatedAt: 0,
             },
           });
           callbacks?.setVault(snap);
+          if (ownership.isCustomHost) callbacks?.onProbeEndpoints();
         } catch {
           // Non-fatal if vault is locked
         }
       }
       showConnectModal = false;
       connectError = "";
-      createSessionPane(res, pendingPrefill.hostname || host);
+      createSessionPane(res, ownership.hostname);
       callbacks?.onOpenTerminalTab();
     } catch (err) {
       connectError = String(err);
@@ -3232,8 +3626,9 @@ async function openLocalShellMenu(x: number, y: number) {
   closeContextMenu();
   const profiles = await ensureLocalProfiles();
   const vault = callbacks?.getVault();
-  const savedSsh = (vault?.sessions ?? [])
-    .filter((s) => s.protocol !== "rdp")
+  const allSsh = (vault?.sessions ?? []).filter((s) => s.protocol === "ssh");
+  const accountSsh = allSsh.filter((s) => !isChannelEndpointSession(s));
+  const savedSsh = (accountSsh.length > 0 ? accountSsh : allSsh)
     .slice()
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
     .slice(0, 10);
@@ -3258,7 +3653,7 @@ async function openLocalShellMenu(x: number, y: number) {
          ${savedSsh
            .map(
              (s) =>
-               `<button class="sftp-ctx-item" data-ext-ssh="${esc(s.id)}">${SFTP_ICONS.externalLink}<span>${esc(s.label || `${s.username}@${s.host}`)}</span></button>`
+               `<button class="sftp-ctx-item has-submenu" data-local-ssh-pick="${esc(s.id)}"><span class="ctx-item-left">${SFTP_ICONS.terminal}<span>${esc(s.label || `${s.username ? `${s.username}@` : ""}${s.host}`)}</span></span>${SFTP_ICONS.chevronRight}</button>`
            )
            .join("")}`
       : "";
@@ -3268,6 +3663,63 @@ async function openLocalShellMenu(x: number, y: number) {
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
 
+  const openShellSubmenu = (anchorBtn: HTMLElement, sess: SavedSession) => {
+    document.querySelector("#sftp-ctx-submenu")?.remove();
+    const sub = document.createElement("div");
+    sub.id = "sftp-ctx-submenu";
+    sub.className = "sftp-ctx-menu local-shell-submenu";
+    sub.innerHTML = `
+      <div class="sftp-ctx-head">${esc(t("term.local_ssh_pick_shell"))}</div>
+      ${profiles
+        .map(
+          (p) =>
+            `<button class="sftp-ctx-item" data-sub-profile="${esc(p.id)}">${p.kind === "wsl" ? SFTP_ICONS.osLinux : p.kind === "powershell" || p.kind === "pwsh" ? SFTP_ICONS.osWin : SFTP_ICONS.terminal}<span>${esc(p.label)}</span></button>`
+        )
+        .join("")}
+    `;
+    sub.addEventListener("click", (ev) => ev.stopPropagation());
+    document.body.appendChild(sub);
+    const aRect = anchorBtn.getBoundingClientRect();
+    const sRect = sub.getBoundingClientRect();
+    const placeLeft = aRect.right + sRect.width + 10 > window.innerWidth;
+    const left = placeLeft
+      ? Math.max(8, aRect.left - sRect.width - 4)
+      : Math.min(window.innerWidth - sRect.width - 8, aRect.right + 4);
+    const top = Math.max(8, Math.min(aRect.top, window.innerHeight - sRect.height - 8));
+    sub.style.left = `${left}px`;
+    sub.style.top = `${top}px`;
+
+    sub.querySelectorAll<HTMLElement>("[data-sub-profile]").forEach((pBtn) => {
+      pBtn.addEventListener("click", () => {
+        const pid = pBtn.dataset.subProfile;
+        const prof = profiles.find((x) => x.id === pid);
+        closeContextMenu();
+        if (!prof) return;
+        const boundKey = sess.deviceKeyId
+          ? vault?.deviceKeys.find((k) => k.id === sess.deviceKeyId)
+          : undefined;
+        const cmd = buildLocalSshCommand(prof, sess, boundKey?.keyPath);
+        const target = `${sess.username ? `${sess.username}@` : ""}${sess.host}:${sess.port}`;
+        const shortShell =
+          prof.kind === "powershell"
+            ? "PS"
+            : prof.kind === "pwsh"
+            ? "PS7"
+            : prof.kind === "cmd"
+            ? "CMD"
+            : prof.label;
+        const tabLabel = `${shortShell} · ${sess.label || target}`;
+        void startLocalShell(prof.id, cmd, tabLabel);
+        callbacks?.showToast(
+          t("term.local_ssh_launched", {
+            target,
+            shell: prof.label,
+          })
+        );
+      });
+    });
+  };
+
   menu.querySelectorAll<HTMLElement>("[data-local-profile]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const pid = btn.dataset.localProfile;
@@ -3275,44 +3727,40 @@ async function openLocalShellMenu(x: number, y: number) {
       if (pid) void startLocalShell(pid);
     });
   });
-  menu.querySelectorAll<HTMLElement>("[data-ext-ssh]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.extSsh;
-      closeContextMenu();
+  menu.querySelectorAll<HTMLElement>("[data-local-ssh-pick]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.localSshPick;
       const sess = savedSsh.find((x) => x.id === id);
       if (!sess) return;
-      const boundKey = sess.deviceKeyId
-        ? vault?.deviceKeys.find((k) => k.id === sess.deviceKeyId)
-        : undefined;
-      try {
-        await invoke("open_external_ssh_terminal", {
-          host: sess.host,
-          port: sess.port,
-          username: sess.username,
-          keyPath: boundKey?.keyPath ?? null,
-        });
-        callbacks?.showToast(
-          t("term.local_ssh_launched", {
-            target: `${sess.username ? `${sess.username}@` : ""}${sess.host}:${sess.port}`,
-          })
-        );
-      } catch (err) {
-        callbacks?.showToast(String(err), true);
-      }
+      menu.querySelectorAll(".sftp-ctx-item.active").forEach((el) => el.classList.remove("active"));
+      btn.classList.add("active");
+      openShellSubmenu(btn, sess);
     });
   });
 }
 
-async function startLocalShell(profileId?: string) {
+async function startLocalShell(profileId?: string, initialCommand?: string, tabLabel?: string) {
   try {
     const res = await invoke<LocalShellStartResponse>("local_shell_start", {
       req: {
         profileId: profileId ?? null,
+        tabLabel: tabLabel ?? null,
         cols: 100,
         rows: 30,
       },
     });
     createLocalSessionPane(res);
+    callbacks?.onOpenTerminalTab();
+    if (initialCommand) {
+      const sid = res.sessionId;
+      window.setTimeout(() => {
+        const s = sessions.get(sid);
+        if (s && !s.closed) {
+          writeToSession(s, `${initialCommand}\r`);
+        }
+      }, 350);
+    }
   } catch (err) {
     callbacks?.showToast(String(err), true);
   }
@@ -3795,14 +4243,18 @@ export function applyTerminalFontSize(size: number) {
 }
 
 export async function openTerminalConnectModal(prefill?: {
+  protocol?: "ssh" | "rdp";
   hostname?: string;
   ip?: string;
   port?: number;
   username?: string;
+  label?: string;
   credentialId?: string;
   deviceKeyId?: string;
   isCustomHost?: boolean;
+  linkedHost?: string | null;
 }) {
+  const protocol: "ssh" | "rdp" = prefill?.protocol === "rdp" ? "rdp" : "ssh";
   const host = prefill?.ip ?? "";
   const hostname = prefill?.hostname ?? "";
   const saved = hostname ? callbacks?.getSavedSshPrefs(hostname) : undefined;
@@ -3824,24 +4276,29 @@ export async function openTerminalConnectModal(prefill?: {
     knownUsers: [],
   };
   let allKeys: string[] = [];
-  try {
-    [hint, allKeys] = await Promise.all([
-      invoke<SshConfigHint>("get_ssh_config_hint", { hostIp: host, hostname }),
-      invoke<string[]>("list_local_ssh_keys"),
-    ]);
-  } catch {
-    // Ignore hint lookup errors
+  if (protocol === "ssh") {
+    try {
+      [hint, allKeys] = await Promise.all([
+        invoke<SshConfigHint>("get_ssh_config_hint", { hostIp: host, hostname }),
+        invoke<string[]>("list_local_ssh_keys"),
+      ]);
+    } catch {
+      // Ignore hint lookup errors
+    }
   }
 
   const mergedKeys = Array.from(new Set([...hint.identityFiles, ...allKeys]));
 
   // Match any saved device-bound key for this host (and user when specified).
   const vault = callbacks?.getVault();
-  const rawMatchedKey = vault?.deviceKeys.find(
-    (k) => k.host === host || (hostname && k.host === hostname)
-  );
+  const rawMatchedKey =
+    protocol === "ssh"
+      ? vault?.deviceKeys.find((k) => k.host === host || (hostname && k.host === hostname))
+      : undefined;
   const effectiveUser =
-    prefill?.username ?? saved?.user ?? hint.matchedUser ?? rawMatchedKey?.username ?? "";
+    protocol === "rdp"
+      ? prefill?.username ?? ""
+      : prefill?.username ?? saved?.user ?? hint.matchedUser ?? rawMatchedKey?.username ?? "";
   const matchedDeviceKey =
     rawMatchedKey &&
     (!effectiveUser || rawMatchedKey.username.toLowerCase() === effectiveUser.toLowerCase())
@@ -3862,9 +4319,10 @@ export async function openTerminalConnectModal(prefill?: {
     )
   );
   const candidates = hint.candidates ?? [];
-  const matchedKeyForUser = prefill?.credentialId
-    ? ""
-    : matchConfigKeyForUser(candidates, effectiveUser);
+  const matchedKeyForUser =
+    protocol === "rdp" || prefill?.credentialId
+      ? ""
+      : matchConfigKeyForUser(candidates, effectiveUser);
 
   const matchedPeer = (callbacks?.getPeers() ?? []).find(
     (p) =>
@@ -3873,13 +4331,15 @@ export async function openTerminalConnectModal(prefill?: {
       (vault?.sessions ?? []).some((s) => s.host === host && s.linkedHost === p.hostname)
   );
   const targetOs = matchedPeer?.os ?? "";
+  const defaultPort = protocol === "rdp" ? 3389 : saved?.port ?? hint.matchedPort ?? 22;
 
   pendingPrefill = {
+    protocol,
     hostname,
     host,
-    port: prefill?.port ?? saved?.port ?? hint.matchedPort ?? 22,
+    port: prefill?.port ?? defaultPort,
     username: effectiveUser,
-    label: "",
+    label: prefill?.label ?? "",
     startupShell: "default",
     targetOs,
     authType: "auto",
@@ -3887,8 +4347,9 @@ export async function openTerminalConnectModal(prefill?: {
     keyPath: matchedKeyForUser,
     detectedKeys: mergedKeys,
     credentialId: prefill?.credentialId ?? "",
-    deviceKeyId: prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
+    deviceKeyId: protocol === "rdp" ? "" : prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
     isCustomHost: prefill?.isCustomHost ?? false,
+    linkedHost: prefill?.linkedHost ?? matchedPeer?.hostname ?? null,
     configCandidates: candidates,
     knownUsers: mergedUsers,
   };

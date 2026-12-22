@@ -276,6 +276,14 @@ impl LocalShellManager {
             );
         });
 
+        let label = req
+            .tab_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or(label);
+
         Ok(LocalShellStartResponse { session_id, label })
     }
 

@@ -7,7 +7,8 @@ use crate::models::{
     RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
     SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint, SshConnectRequest,
     SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
-    SystemHealthResult, TailscaleStatus, UpdateCheckResult, VaultLockPolicy, VaultSnapshot,
+    SystemHealthResult, TailscaleStatus, TcpEndpointTarget, UpdateCheckResult, VaultLockPolicy,
+    VaultSnapshot,
 };
 use crate::local_shell;
 use crate::network;
@@ -438,6 +439,13 @@ pub async fn probe_peer_channels(
     ssh_port: u16,
 ) -> Result<PeerProbeResult, String> {
     Ok(network::probe_peer_channels(&ip, rustdesk_port, rdp_port, ssh_port).await)
+}
+
+#[tauri::command]
+pub async fn probe_tcp_endpoints(
+    endpoints: Vec<TcpEndpointTarget>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    Ok(network::probe_tcp_endpoints(endpoints).await)
 }
 
 #[tauri::command]

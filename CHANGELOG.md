@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.10] - 2026-12-22
+
+### Added
+- **Editable Host Remarks (Aliases) Everywhere**: Added inline edit buttons on every host on both **Dashboard** and **Terminal Home** (Tailscale peers and standalone custom hosts) to set/reset a custom display remark (`peerAliases`) while keeping the original hostname softly visible.
+- **Custom `NET` Endpoint TCP Probing**: Added concurrent backend `probe_tcp_endpoints` probing so custom/public `NET` SSH/RDP/Direct endpoints report accurate reachability across Terminal Home.
+- **Terminal Home Availability Filter**: Added **All / Available / Unavailable** filter pills to hide unreachable channels and offline hosts cleanly.
+- **Unified `+ New` Connect Modal (SSH / RDP Switch + Known Host Picker)**: Merged SSH and RDP creation into one modal with an **SSH | RDP** switcher, a **Select existing host** dropdown that auto-fills host/port/OS, and automatic IP-based merging into matching host cards.
+- **In-App Local Shell Quick-SSH Submenu**: Saved SSH shortcuts under **Local Shell** now open a local shell picker submenu (`PowerShell 7`, `Windows PowerShell`, `CMD`, `WSL`, `bash`, `zsh`, `sh`) and launch directly inside a **built-in Local Shell tab** (`portable-pty`), automatically executing `ssh [-p port] [-i key] user@host`.
+- **Startup Shell in Edit Session Modal**: Added the OS-aware **Startup Shell** selector when editing saved SSH sessions.
+
+### Changed
+- **Uniform Green Action Buttons & Disabled Unreachable Channels**: All healthy/reachable action buttons on **Dashboard** (**Direct**, **Virtual Screen**, **Terminal**) and **Terminal Home** (**Connect**) now share the same solid green primary style, while unreachable channels render disabled/greyed out.
+- **Clean Separation of `+ Add Host` vs `+ New`**: `+ Add Host` now registers pure network endpoints only (protocol, port, host/IP, optional link to Tailscale peer, and standalone host name — no account/password/key fields).
+- **Deduplicated Terminal Home Header**: Removed redundant **Local Shell** and **`+ New`** buttons from inside Terminal Home, keeping them exclusively in the top tab bar alongside **`+ Add Host`** in Home.
+
+### Fixed
+- **Auto-Collapse Sidebar on Next Action**: When **Collapse sidebar by default** is enabled, temporarily expanding the sidebar now automatically re-collapses it on the next non-drag click, navigation, language switch, window blur, or resize/minimize/maximize without disrupting active inputs or modals.
+
 ## [0.6.0-alpha.9] - 2026-12-22
 
 ### Changed
