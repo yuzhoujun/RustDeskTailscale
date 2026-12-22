@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.3] - 2026-12-22
+
+### Changed
+- **Consistent Dashboard Virtual Screen (RDP) Flow**: Clicking **Virtual Screen** on the Dashboard (or **Use Virtual Screen** in the headless prompt) now always opens the **New Connection → RDP** modal prefilled with the peer's IP, port, and most recent saved RDP account/credential — matching **Terminal**'s behavior so users can choose accounts, enter credentials manually, or adjust RDP smoothness mode before launching. Saved RDP rows under **Terminal → Home** continue launching directly in one click.
+
 ## [0.6.0-beta.2] - 2026-12-22
 
 ### Added

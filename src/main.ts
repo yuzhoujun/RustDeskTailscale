@@ -2709,7 +2709,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.2")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.3")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2921,20 +2921,34 @@ function bindEvents() {
   });
 
   document.querySelectorAll<HTMLElement>("[data-rdp-idx]").forEach((el) => {
-    el.addEventListener("click", async (e) => {
+    el.addEventListener("click", (e) => {
       e.stopPropagation();
       const idx = Number(el.dataset.rdpIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (!peer) return;
       const port = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
-      const savedRdp = state.vault.sessions.find(
-        (s) => s.protocol === "rdp" && (s.host === peer.tailscaleIp || s.hostname === peer.hostname) && s.credentialId
-      );
-      if (savedRdp?.credentialId) {
-        await launchRdp(peer.tailscaleIp, port, savedRdp.credentialId);
-      } else {
-        void openRdpConnectModal({ hostname: peer.hostname, ip: peer.tailscaleIp, port });
-      }
+      const matching = state.vault.sessions
+        .filter(
+          (s) =>
+            s.protocol === "rdp" &&
+            (s.host === peer.tailscaleIp ||
+              s.hostname === peer.hostname ||
+              s.linkedHost === peer.hostname)
+        )
+        .sort((a, b) => {
+          const aHasCred = Number(!!a.credentialId);
+          const bHasCred = Number(!!b.credentialId);
+          if (bHasCred !== aHasCred) return bHasCred - aHasCred;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
+        });
+      const savedRdp = matching[0];
+      void openRdpConnectModal({
+        hostname: peer.hostname,
+        ip: peer.tailscaleIp,
+        port,
+        username: savedRdp?.username || undefined,
+        credentialId: savedRdp?.credentialId || undefined,
+      });
     });
   });
 
@@ -3231,14 +3245,28 @@ function bindEvents() {
         await launchDirectRustDesk(peer);
       } else if (act === "use-rdp") {
         const port = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
-        const savedRdp = state.vault.sessions.find(
-          (s) => s.protocol === "rdp" && (s.host === peer.tailscaleIp || s.hostname === peer.hostname) && s.credentialId
-        );
-        if (savedRdp?.credentialId) {
-          await launchRdp(peer.tailscaleIp, port, savedRdp.credentialId);
-        } else {
-          void openRdpConnectModal({ hostname: peer.hostname, ip: peer.tailscaleIp, port });
-        }
+        const matching = state.vault.sessions
+          .filter(
+            (s) =>
+              s.protocol === "rdp" &&
+              (s.host === peer.tailscaleIp ||
+                s.hostname === peer.hostname ||
+                s.linkedHost === peer.hostname)
+          )
+          .sort((a, b) => {
+            const aHasCred = Number(!!a.credentialId);
+            const bHasCred = Number(!!b.credentialId);
+            if (bHasCred !== aHasCred) return bHasCred - aHasCred;
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          });
+        const savedRdp = matching[0];
+        void openRdpConnectModal({
+          hostname: peer.hostname,
+          ip: peer.tailscaleIp,
+          port,
+          username: savedRdp?.username || undefined,
+          credentialId: savedRdp?.credentialId || undefined,
+        });
       }
     });
   });
