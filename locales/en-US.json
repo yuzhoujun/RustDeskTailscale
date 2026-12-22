@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-alpha.6",
+    "version": "0.6.0-alpha.7",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -478,5 +478,11 @@
   "term.local_shell_none": "No local shell detected on this system.",
   "vault.btn_open_settings": "Open Credentials & Keys",
   "term.ssh_config_preset": "SSH Config / Quick User",
-  "term.ssh_config_preset_none": "Switch preset or type username below..."
+  "term.ssh_config_preset_none": "Switch preset or type username below...",
+  "term.key_clear": "Clear key",
+  "term.session_label_optional": "Remark / Nickname (optional)",
+  "term.rdp_connect_title": "New RDP Connection",
+  "term.rdp_cred_shared_hint": "Saved password accounts are shared with SSH (SSH private keys do not apply to RDP).",
+  "term.rdp_user_optional_hint": "Leave blank to enter in system RDP prompt",
+  "term.rdp_btn_launch": "Launch RDP"
 }

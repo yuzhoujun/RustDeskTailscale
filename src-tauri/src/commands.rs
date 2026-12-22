@@ -446,6 +446,8 @@ pub fn connect_rdp_peer(
     ip: String,
     port: u16,
     credential_id: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
 ) -> ActionResult {
     if port == 0 {
         return ActionResult::err("Invalid RDP port.", None);
@@ -455,6 +457,8 @@ pub fn connect_rdp_peer(
             Ok(pair) => Some(pair),
             Err(e) => return ActionResult::err(e, None),
         }
+    } else if let Some(u) = username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some((u.to_string(), password.unwrap_or_default()))
     } else {
         None
     };

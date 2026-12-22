@@ -5,6 +5,7 @@ import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import {
   applyTerminalFontSize,
   initTerminalWorkbench,
+  openRdpConnectModal,
   openTerminalConnectModal,
   refreshTerminalHome,
   setTerminalVisible,
@@ -1963,7 +1964,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.6")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.7")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -2272,8 +2273,8 @@ function ensureLayoutShell() {
       onConnectDirect: (peer) => {
         void connectPeer(peer);
       },
-      onConnectRdp: (ip, port, credentialId) => {
-        void launchRdp(ip, port, credentialId);
+      onConnectRdp: (ip, port, credentialId, username, password) => {
+        void launchRdp(ip, port, credentialId, username, password);
       },
       getPeerPorts: (hostname) => ({
         rustdesk: state.config.peerPorts[hostname] ?? state.config.defaultPort,
@@ -2285,11 +2286,19 @@ function ensureLayoutShell() {
   }
 }
 
-async function launchRdp(ip: string, port: number, credentialId?: string | null) {
+async function launchRdp(
+  ip: string,
+  port: number,
+  credentialId?: string | null,
+  username?: string | null,
+  password?: string | null
+) {
   const res = await invoke<ActionResult>("connect_rdp_peer", {
     ip,
     port,
     credentialId: credentialId ?? null,
+    username: username ?? null,
+    password: password ?? null,
   });
   showToast(
     res.success
@@ -2423,7 +2432,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.6")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.7")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2556,7 +2565,13 @@ function bindEvents() {
       const savedRdp = state.vault.sessions.find(
         (s) => s.protocol === "rdp" && (s.host === peer.tailscaleIp || s.hostname === peer.hostname) && s.credentialId
       );
-      await launchRdp(peer.tailscaleIp, port, savedRdp?.credentialId ?? null);
+      if (savedRdp?.credentialId) {
+        await launchRdp(peer.tailscaleIp, port, savedRdp.credentialId);
+      } else {
+        state.tab = "terminal";
+        render();
+        void openRdpConnectModal({ hostname: peer.hostname, ip: peer.tailscaleIp, port });
+      }
     });
   });
 
@@ -2810,7 +2825,13 @@ function bindEvents() {
         const savedRdp = state.vault.sessions.find(
           (s) => s.protocol === "rdp" && (s.host === peer.tailscaleIp || s.hostname === peer.hostname) && s.credentialId
         );
-        await launchRdp(peer.tailscaleIp, port, savedRdp?.credentialId ?? null);
+        if (savedRdp?.credentialId) {
+          await launchRdp(peer.tailscaleIp, port, savedRdp.credentialId);
+        } else {
+          state.tab = "terminal";
+          render();
+          void openRdpConnectModal({ hostname: peer.hostname, ip: peer.tailscaleIp, port });
+        }
       }
     });
   });

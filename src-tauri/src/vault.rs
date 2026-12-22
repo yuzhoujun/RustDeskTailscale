@@ -790,6 +790,16 @@ impl VaultManager {
             } else {
                 return Err("Credential entry not found.".to_string());
             }
+        } else if let Some(existing) = st
+            .payload
+            .credentials
+            .iter_mut()
+            .find(|c| c.nickname.eq_ignore_ascii_case(&nickname) && c.username == username)
+        {
+            if let Some(pwd) = input.password.filter(|p| !p.is_empty()) {
+                existing.password = pwd;
+            }
+            existing.updated_at = now;
         } else {
             let password = input.password.unwrap_or_default();
             if password.is_empty() {
@@ -1239,6 +1249,47 @@ mod tests {
         assert_eq!(hard.sessions.len(), 2);
         assert!(mgr.resolve_credential(&cid).is_err());
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_credential_upserts_matching_nickname_and_username() {
+        let dir = temp_vault_dir("upsert_cred");
+        let mgr = VaultManager::with_dir(dir.clone());
+        let first = mgr
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "alice@10.0.0.1:5001".to_string(),
+                username: "alice".to_string(),
+                password: Some("OldPass#1".to_string()),
+            })
+            .unwrap();
+        assert_eq!(first.credentials.len(), 1);
+        let id1 = first.credentials[0].id.clone();
+
+        let second = mgr
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "alice@10.0.0.1:5001".to_string(),
+                username: "alice".to_string(),
+                password: Some("NewPass#2".to_string()),
+            })
+            .unwrap();
+        assert_eq!(second.credentials.len(), 1);
+        assert_eq!(second.credentials[0].id, id1);
+        let (_, pwd) = mgr.resolve_credential(&id1).unwrap();
+        assert_eq!(pwd, "NewPass#2");
+
+        // Different port nickname creates a separate credential
+        let third = mgr
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "alice@10.0.0.1:6222".to_string(),
+                username: "alice".to_string(),
+                password: Some("OtherPass#3".to_string()),
+            })
+            .unwrap();
+        assert_eq!(third.credentials.len(), 2);
         let _ = fs::remove_dir_all(dir);
     }
 }

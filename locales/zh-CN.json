@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-alpha.6",
+    "version": "0.6.0-alpha.7",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -478,5 +478,11 @@
   "term.local_shell_none": "未检测到可用的本地 Shell。",
   "vault.btn_open_settings": "前往密钥与凭证",
   "term.ssh_config_preset": "SSH 配置 / 快捷切换用户",
-  "term.ssh_config_preset_none": "快捷切换已配置的用户 / 别名..."
+  "term.ssh_config_preset_none": "快捷切换已配置的用户 / 别名...",
+  "term.key_clear": "清空私钥",
+  "term.session_label_optional": "备注 / 凭证昵称（可选）",
+  "term.rdp_connect_title": "新建 RDP 连接",
+  "term.rdp_cred_shared_hint": "已保存的账号密码与 SSH 通用互通（RDP 不支持 SSH 私钥）。",
+  "term.rdp_user_optional_hint": "留空则在系统远程桌面窗口中输入",
+  "term.rdp_btn_launch": "启动 RDP"
 }

@@ -42,7 +42,13 @@ interface WorkbenchCallbacks {
   isPeerHeadless: (hostname: string) => boolean;
   togglePeerHeadless: (hostname: string) => void;
   onConnectDirect: (peer: PeerInfo) => void;
-  onConnectRdp: (ip: string, port: number, credentialId?: string | null) => void;
+  onConnectRdp: (
+    ip: string,
+    port: number,
+    credentialId?: string | null,
+    username?: string | null,
+    password?: string | null
+  ) => void;
   getPeerPorts: (hostname: string) => { rustdesk: number; rdp: number; ssh: number };
   getPeerProbe: (ip: string) => PeerProbeResult | undefined;
 }
@@ -101,6 +107,7 @@ let pendingPrefill: {
   host: string;
   port: number;
   username: string;
+  label: string;
   authType: "auto" | "key" | "password";
   keyPath: string;
   detectedKeys: string[];
@@ -114,6 +121,7 @@ let pendingPrefill: {
   host: "",
   port: 22,
   username: "",
+  label: "",
   authType: "auto",
   keyPath: "",
   detectedKeys: [],
@@ -123,6 +131,32 @@ let pendingPrefill: {
   configCandidates: [],
   knownUsers: [],
 };
+
+function formatAutoLabel(
+  username: string,
+  host: string,
+  hostname: string,
+  port: number,
+  defaultPort: number,
+  customLabel?: string
+): string {
+  const custom = (customLabel ?? "").trim();
+  if (custom) return custom;
+  const base = (hostname || host).trim();
+  const portSuffix = port && port !== defaultPort ? `:${port}` : "";
+  const u = username.trim();
+  return `${u ? `${u}@` : ""}${base}${portSuffix}`;
+}
+
+function matchConfigKeyForUser(candidates: SshConfigCandidate[], username: string): string {
+  const u = username.trim().toLowerCase();
+  const exact = candidates.find(
+    (c) => c.identityFile && c.user && u && c.user.trim().toLowerCase() === u
+  );
+  if (exact?.identityFile) return exact.identityFile;
+  const unpinned = candidates.find((c) => c.identityFile && !c.user);
+  return unpinned?.identityFile ?? "";
+}
 
 function isTailscaleIp(host: string): boolean {
   const h = host.trim();
@@ -1718,7 +1752,8 @@ function renderHomePane() {
     btn.addEventListener("click", () => {
       const ip = btn.dataset.homeRdp;
       const port = Number(btn.dataset.homeRdpPort || "3389");
-      if (ip) callbacks?.onConnectRdp(ip, port, null);
+      const peer = peers.find((p) => p.tailscaleIp === ip);
+      if (ip) void openRdpConnectModal({ hostname: peer?.hostname || ip, ip, port });
     });
   });
   pane.querySelectorAll<HTMLElement>("[data-home-ssh-host]").forEach((btn) => {
@@ -1735,7 +1770,7 @@ function renderHomePane() {
       const sess = sessionsList.find((x) => x.id === id);
       if (!sess) return;
       if (sess.protocol === "rdp") {
-        callbacks?.onConnectRdp(sess.host, sess.port, sess.credentialId ?? null);
+        void launchSavedRdpSession(sess);
       } else {
         void launchSavedSshSession(sess);
       }
@@ -1804,6 +1839,238 @@ function promptInlineUnlock(onUnlocked: () => void, onManual: () => void) {
     });
   };
   draw();
+}
+
+async function launchSavedRdpSession(sess: SavedSession) {
+  if (!sess.credentialId) {
+    void openRdpConnectModal({
+      hostname: sess.hostname || sess.host,
+      ip: sess.host,
+      port: sess.port,
+      username: sess.username,
+      label: sess.label,
+      isCustomHost: sess.isCustomHost,
+    });
+    return;
+  }
+  const vault = callbacks?.getVault();
+  if (vault?.status.masterProtected && !vault.status.canLaunchSaved) {
+    promptInlineUnlock(
+      () => void launchSavedRdpSession(sess),
+      () =>
+        void openRdpConnectModal({
+          hostname: sess.hostname || sess.host,
+          ip: sess.host,
+          port: sess.port,
+          username: sess.username,
+          label: sess.label,
+          isCustomHost: sess.isCustomHost,
+        })
+    );
+    return;
+  }
+  callbacks?.onConnectRdp(sess.host, sess.port, sess.credentialId);
+}
+
+export async function openRdpConnectModal(prefill?: {
+  hostname?: string;
+  ip?: string;
+  port?: number;
+  username?: string;
+  label?: string;
+  credentialId?: string;
+  isCustomHost?: boolean;
+}) {
+  try {
+    const fresh = await invoke<VaultSnapshot>("vault_get_snapshot");
+    callbacks?.setVault(fresh);
+  } catch {
+    // Keep existing snapshot
+  }
+  const vault = callbacks?.getVault();
+  const vaultUnlocked = vault?.status.unlocked !== false;
+  const creds = vault?.credentials ?? [];
+  const initHost = prefill?.ip ?? "";
+  const initHostname = prefill?.hostname ?? "";
+  const initPort = prefill?.port ?? 3389;
+  const initUser = prefill?.username ?? "";
+  const initCredId = prefill?.credentialId ?? "";
+  const credOpts = [
+    `<option value="">${esc(!vaultUnlocked ? t("vault.status_locked") : creds.length > 0 ? t("vault.none_manual") : t("vault.creds_empty"))}</option>`,
+    ...creds.map(
+      (c) =>
+        `<option value="${esc(c.id)}" ${initCredId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
+    ),
+  ].join("");
+
+  const host = showSubModal(`
+    <div class="modal-dialog" style="width:min(470px,calc(100vw - 32px))">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title">${esc(t("term.rdp_connect_title"))}</h3>
+        </div>
+        <button class="icon-btn" data-sub-close>×</button>
+      </div>
+      <form class="modal-body" id="rdp-connect-form">
+        <div class="form-grid" style="grid-template-columns:1fr 110px">
+          <div class="field">
+            <label for="rdp-host">${esc(t("term.host"))}</label>
+            <input id="rdp-host" type="text" required value="${esc(initHost)}" placeholder="100.64.0.10" />
+          </div>
+          <div class="field">
+            <label for="rdp-port">${esc(t("term.port"))}</label>
+            <input id="rdp-port" type="number" min="1" max="65535" required value="${initPort}" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="rdp-label">${esc(t("term.session_label_optional"))}</label>
+          <input id="rdp-label" type="text" value="${esc(prefill?.label ?? "")}" placeholder="${esc(formatAutoLabel(initUser, initHost || "host", initHostname, initPort, 3389))}" />
+        </div>
+        <div class="field">
+          <div class="label-action-row">
+            <label for="rdp-vault-cred">${esc(t("vault.saved_cred"))}</label>
+            ${!vaultUnlocked ? `<button type="button" class="btn-link" id="rdp-open-vault">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+          </div>
+          <select id="rdp-vault-cred" ${vaultUnlocked ? "" : "disabled"}>${credOpts}</select>
+          <span style="font-size:11.5px;color:var(--text-muted)">${esc(t("term.rdp_cred_shared_hint"))}</span>
+        </div>
+        <div class="field">
+          <label for="rdp-user">${esc(t("term.username"))}</label>
+          <input id="rdp-user" type="text" value="${esc(initUser)}" placeholder="${esc(t("term.rdp_user_optional_hint"))}" />
+        </div>
+        <div class="field" id="rdp-pwd-wrap">
+          <label for="rdp-password">${esc(t("term.password"))}</label>
+          <div class="eye-input-wrap">
+            <input id="rdp-password" type="password" autocomplete="current-password" />
+            <button type="button" class="icon-btn icon-btn-bordered" id="rdp-pwd-eye" title="${esc(t("vault.toggle_eye"))}">${SFTP_ICONS.eye}</button>
+          </div>
+        </div>
+        <label class="check-row" style="font-size:12.5px">
+          <input type="checkbox" id="rdp-save-session" checked />
+          <span>${esc(t("term.save_to_home"))}</span>
+        </label>
+        <div class="lock-hint-row">
+          <label class="check-row" style="font-size:12.5px;${!vaultUnlocked ? "opacity:0.7" : ""}">
+            <input type="checkbox" id="rdp-save-secret" ${!vaultUnlocked ? "disabled" : "checked"} />
+            <span>${esc(!vaultUnlocked ? t("term.save_secret_locked_hint") : t("term.save_secret_to_vault"))}</span>
+          </label>
+          ${!vaultUnlocked ? `<button type="button" class="btn btn-sm" id="rdp-open-vault-2">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+        </div>
+        <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+          <button type="button" class="btn" data-sub-close>${esc(t("term.btn_cancel"))}</button>
+          <button type="submit" class="btn btn-primary">${esc(t("term.rdp_btn_launch"))}</button>
+        </div>
+      </form>
+    </div>
+  `);
+  if (!host) return;
+
+  const credSel = host.querySelector<HTMLSelectElement>("#rdp-vault-cred");
+  const userInp = host.querySelector<HTMLInputElement>("#rdp-user");
+  const pwdInp = host.querySelector<HTMLInputElement>("#rdp-password");
+  const pwdWrap = host.querySelector<HTMLElement>("#rdp-pwd-wrap");
+  const labelInp = host.querySelector<HTMLInputElement>("#rdp-label");
+  const hostInp = host.querySelector<HTMLInputElement>("#rdp-host");
+  const portInp = host.querySelector<HTMLInputElement>("#rdp-port");
+
+  const syncRdpFields = () => {
+    const hasCred = !!(credSel && credSel.value);
+    pwdWrap?.classList.toggle("hidden", hasCred);
+    if (labelInp && hostInp && portInp) {
+      labelInp.placeholder = formatAutoLabel(
+        userInp?.value ?? "",
+        hostInp.value || "host",
+        initHostname && hostInp.value === initHost ? initHostname : "",
+        Number(portInp.value || "3389"),
+        3389
+      );
+    }
+  };
+  credSel?.addEventListener("change", () => {
+    const picked = creds.find((c) => c.id === credSel.value);
+    if (picked && userInp) userInp.value = picked.username;
+    syncRdpFields();
+  });
+  userInp?.addEventListener("input", syncRdpFields);
+  hostInp?.addEventListener("input", syncRdpFields);
+  portInp?.addEventListener("input", syncRdpFields);
+  host.querySelector("#rdp-pwd-eye")?.addEventListener("click", (ev) => {
+    if (!pwdInp) return;
+    const show = pwdInp.type === "password";
+    pwdInp.type = show ? "text" : "password";
+    (ev.currentTarget as HTMLElement).innerHTML = show ? SFTP_ICONS.eyeOff : SFTP_ICONS.eye;
+  });
+  const jumpVault = () => {
+    closeSubModal(true);
+    callbacks?.openVaultSettings();
+  };
+  host.querySelector("#rdp-open-vault")?.addEventListener("click", jumpVault);
+  host.querySelector("#rdp-open-vault-2")?.addEventListener("click", jumpVault);
+  syncRdpFields();
+
+  host.querySelector<HTMLFormElement>("#rdp-connect-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const targetIp = (hostInp?.value ?? "").trim();
+    const port = Number(portInp?.value || "3389");
+    const username = (userInp?.value ?? "").trim();
+    const password = pwdInp?.value ?? "";
+    let credentialId = credSel?.value || null;
+    const saveToHome = host.querySelector<HTMLInputElement>("#rdp-save-session")?.checked ?? false;
+    const saveSecret = host.querySelector<HTMLInputElement>("#rdp-save-secret")?.checked ?? false;
+    const effHostname = initHostname && targetIp === initHost ? initHostname : targetIp;
+    const resolvedLabel = formatAutoLabel(username, targetIp, effHostname, port, 3389, labelInp?.value);
+
+    if (saveSecret && !credentialId && username && password) {
+      try {
+        const snap = await invoke<VaultSnapshot>("vault_save_credential", {
+          input: { id: null, nickname: resolvedLabel, username, password },
+        });
+        callbacks?.setVault(snap);
+        const newest = snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
+        if (newest) credentialId = newest.id;
+      } catch {
+        // Non-fatal if vault is locked
+      }
+    }
+
+    if (saveToHome) {
+      try {
+        const isKnownPeer = (callbacks?.getPeers() ?? []).some(
+          (p) => p.tailscaleIp === targetIp || p.hostname === effHostname
+        );
+        const snap = await invoke<VaultSnapshot>("vault_save_session", {
+          session: {
+            id: "",
+            host: targetIp,
+            hostname: effHostname,
+            protocol: "rdp",
+            port,
+            username,
+            label: resolvedLabel,
+            authType: credentialId ? "password" : "auto",
+            credentialId,
+            deviceKeyId: null,
+            isCustomHost: prefill?.isCustomHost || !isKnownPeer,
+            linkedHost: null,
+            updatedAt: 0,
+          },
+        });
+        callbacks?.setVault(snap);
+      } catch {
+        // Non-fatal if vault is locked
+      }
+    }
+
+    closeSubModal(true);
+    renderHomePane();
+    callbacks?.onConnectRdp(
+      targetIp,
+      port,
+      credentialId,
+      credentialId ? null : username || null,
+      credentialId ? null : password || null
+    );
+  });
 }
 
 async function launchSavedSshSession(sess: SavedSession) {
@@ -2205,6 +2472,10 @@ function renderConnectModal() {
             </div>
           </div>
           ${presetRowHtml}
+          <div class="field">
+            <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
+            <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 22))}" />
+          </div>
           <div class="form-grid">
             <div class="field">
               <label for="ssh-user">${esc(t("term.username"))}</label>
@@ -2230,7 +2501,10 @@ function renderConnectModal() {
           </div>
           <div class="field" id="ssh-key-wrap">
             <label for="ssh-key-path">${esc(t("term.key_path"))}</label>
-            <input id="ssh-key-path" type="text" list="ssh-key-list" value="${esc(pendingPrefill.keyPath)}" placeholder="~/.ssh/id_ed25519" />
+            <div class="eye-input-wrap">
+              <input id="ssh-key-path" type="text" list="ssh-key-list" value="${esc(pendingPrefill.keyPath)}" placeholder="~/.ssh/id_ed25519" />
+              <button type="button" class="icon-btn icon-btn-bordered" id="ssh-key-clear" title="${esc(t("term.key_clear"))}">×</button>
+            </div>
             <datalist id="ssh-key-list">${keyOptions}</datalist>
           </div>
           <div class="field" id="ssh-passphrase-wrap">
@@ -2298,9 +2572,9 @@ function renderConnectModal() {
     const hasVaultCred = !!(credSel && credSel.value);
     const hasVaultKey = !!(dkeySel && dkeySel.value);
     modal.querySelector("#ssh-vault-cred-wrap")?.classList.toggle("hidden", mode === "key");
-    modal.querySelector("#ssh-vault-key-wrap")?.classList.toggle("hidden", mode === "password");
-    modal.querySelector("#ssh-key-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey);
-    modal.querySelector("#ssh-passphrase-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey);
+    modal.querySelector("#ssh-vault-key-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultCred);
+    modal.querySelector("#ssh-key-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey || hasVaultCred);
+    modal.querySelector("#ssh-passphrase-wrap")?.classList.toggle("hidden", mode === "password" || hasVaultKey || hasVaultCred);
     modal.querySelector("#ssh-password-wrap")?.classList.toggle("hidden", mode === "key" || hasVaultCred);
   };
   modal.querySelector("#ssh-open-vault")?.addEventListener("click", () => {
@@ -2310,6 +2584,39 @@ function renderConnectModal() {
   const presetSel = modal.querySelector<HTMLSelectElement>("#ssh-config-preset");
   const keyPathInp = modal.querySelector<HTMLInputElement>("#ssh-key-path");
   const portInp = modal.querySelector<HTMLInputElement>("#ssh-port");
+  const hostInp = modal.querySelector<HTMLInputElement>("#ssh-host");
+  const labelInp = modal.querySelector<HTMLInputElement>("#ssh-label");
+  const refreshLabelPlaceholder = () => {
+    if (!labelInp) return;
+    labelInp.placeholder = formatAutoLabel(
+      userInp?.value ?? "",
+      hostInp?.value || "host",
+      pendingPrefill.hostname,
+      Number(portInp?.value || "22"),
+      22
+    );
+  };
+  modal.querySelector("#ssh-key-clear")?.addEventListener("click", () => {
+    if (keyPathInp) keyPathInp.value = "";
+    pendingPrefill.keyPath = "";
+  });
+  userInp?.addEventListener("input", refreshLabelPlaceholder);
+  hostInp?.addEventListener("input", refreshLabelPlaceholder);
+  portInp?.addEventListener("input", refreshLabelPlaceholder);
+  userInp?.addEventListener("change", () => {
+    if (!keyPathInp) return;
+    const newUser = userInp.value.trim().toLowerCase();
+    const curKey = keyPathInp.value.trim().toLowerCase();
+    if (curKey) {
+      const ownerMatch = pendingPrefill.configCandidates.some(
+        (c) => c.identityFile && c.identityFile.trim().toLowerCase() === curKey && c.user && c.user.trim().toLowerCase() !== newUser
+      );
+      if (ownerMatch) {
+        keyPathInp.value = matchConfigKeyForUser(pendingPrefill.configCandidates, userInp.value);
+      }
+    }
+    refreshLabelPlaceholder();
+  });
   presetSel?.addEventListener("change", () => {
     const val = presetSel.value;
     if (val.startsWith("cand:")) {
@@ -2318,11 +2625,17 @@ function renderConnectModal() {
       if (cand) {
         if (cand.user && userInp) userInp.value = cand.user;
         if (cand.port && portInp) portInp.value = String(cand.port);
-        if (cand.identityFile && keyPathInp) keyPathInp.value = cand.identityFile;
+        if (keyPathInp) keyPathInp.value = cand.identityFile ?? "";
+        if (credSel && cand.identityFile) credSel.value = "";
       }
     } else if (val.startsWith("user:") && userInp) {
       userInp.value = val.slice(5);
+      if (keyPathInp) {
+        keyPathInp.value = matchConfigKeyForUser(pendingPrefill.configCandidates, userInp.value);
+      }
     }
+    refreshLabelPlaceholder();
+    syncAuthFields();
   });
   keyPathInp?.addEventListener("change", () => {
     const kp = keyPathInp.value.trim().toLowerCase();
@@ -2333,17 +2646,24 @@ function renderConnectModal() {
     const uniqueUsers = Array.from(new Set(matches.map((c) => c.user!.trim())));
     if (uniqueUsers.length === 1) {
       userInp.value = uniqueUsers[0];
+      refreshLabelPlaceholder();
     }
   });
   credSel?.addEventListener("change", () => {
     const picked = vault?.credentials.find((c) => c.id === credSel.value);
-    if (picked && userInp) userInp.value = picked.username;
-    if (picked && authSel && authSel.value === "key") authSel.value = "password";
+    if (picked) {
+      if (userInp) userInp.value = picked.username;
+      if (keyPathInp) keyPathInp.value = "";
+      if (dkeySel) dkeySel.value = "";
+      if (authSel && authSel.value === "key") authSel.value = "password";
+    }
+    refreshLabelPlaceholder();
     syncAuthFields();
   });
   dkeySel?.addEventListener("change", () => {
     const picked = vault?.deviceKeys.find((k) => k.id === dkeySel.value);
     if (picked && userInp) userInp.value = picked.username;
+    refreshLabelPlaceholder();
     syncAuthFields();
   });
   authSel?.addEventListener("change", syncAuthFields);
@@ -2355,19 +2675,32 @@ function renderConnectModal() {
     const host = (modal.querySelector<HTMLInputElement>("#ssh-host")?.value ?? "").trim();
     const port = Number(modal.querySelector<HTMLInputElement>("#ssh-port")?.value ?? "22");
     const username = (modal.querySelector<HTMLInputElement>("#ssh-user")?.value ?? "").trim();
-    const authType = (authSel?.value ?? "auto") as "auto" | "key" | "password";
-    const keyPath = (modal.querySelector<HTMLInputElement>("#ssh-key-path")?.value ?? "").trim();
-    const keyPassphrase = modal.querySelector<HTMLInputElement>("#ssh-passphrase")?.value ?? "";
+    const customLabel = (modal.querySelector<HTMLInputElement>("#ssh-label")?.value ?? "").trim();
+    const rawAuthType = (authSel?.value ?? "auto") as "auto" | "key" | "password";
+    const rawKeyPath = (modal.querySelector<HTMLInputElement>("#ssh-key-path")?.value ?? "").trim();
+    const rawKeyPassphrase = modal.querySelector<HTMLInputElement>("#ssh-passphrase")?.value ?? "";
     const password = modal.querySelector<HTMLInputElement>("#ssh-password")?.value ?? "";
     let credentialId = credSel?.value || null;
-    let deviceKeyId = dkeySel?.value || null;
+    let deviceKeyId = credentialId ? null : dkeySel?.value || null;
+    const authType: "auto" | "key" | "password" = credentialId ? "password" : rawAuthType;
+    const keyPath = credentialId ? "" : rawKeyPath;
+    const keyPassphrase = credentialId ? "" : rawKeyPassphrase;
     const saveToHome = modal.querySelector<HTMLInputElement>("#ssh-save-session")?.checked ?? false;
     const saveSecret = modal.querySelector<HTMLInputElement>("#ssh-save-secret")?.checked ?? false;
+    const resolvedLabel = formatAutoLabel(
+      username,
+      host,
+      pendingPrefill.hostname || host,
+      port,
+      22,
+      customLabel
+    );
 
     // Preserve inputs if connection fails and modal re-renders.
     pendingPrefill.host = host;
     pendingPrefill.port = port;
     pendingPrefill.username = username;
+    pendingPrefill.label = customLabel;
     pendingPrefill.authType = authType;
     pendingPrefill.keyPath = keyPath;
     pendingPrefill.credentialId = credentialId ?? "";
@@ -2383,13 +2716,13 @@ function renderConnectModal() {
         username,
         authType,
         password: credentialId ? null : password || null,
-        keyPath: deviceKeyId ? null : keyPath || null,
-        keyPassphrase: deviceKeyId ? null : keyPassphrase || null,
+        keyPath: deviceKeyId || credentialId ? null : keyPath || null,
+        keyPassphrase: deviceKeyId || credentialId ? null : keyPassphrase || null,
         credentialId,
         deviceKeyId,
         cols: 100,
         rows: 30,
-        label: pendingPrefill.hostname || host,
+        label: resolvedLabel,
       };
       const res = await invoke<SshConnectResponse>("ssh_connect", { req });
       callbacks?.saveSshPrefs(pendingPrefill.hostname || host, username, port);
@@ -2401,20 +2734,20 @@ function renderConnectModal() {
             const snap = await invoke<VaultSnapshot>("vault_save_credential", {
               input: {
                 id: null,
-                nickname: `${username}@${pendingPrefill.hostname || host}`,
+                nickname: resolvedLabel,
                 username,
                 password,
               },
             });
             callbacks?.setVault(snap);
-            const newest = snap.credentials.find((c) => c.username === username && c.nickname === `${username}@${pendingPrefill.hostname || host}`);
+            const newest = snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
             if (newest) credentialId = newest.id;
           }
-          if (!deviceKeyId && keyPath) {
+          if (!deviceKeyId && !credentialId && keyPath) {
             const snap = await invoke<VaultSnapshot>("vault_save_device_key", {
               input: {
                 id: null,
-                nickname: `${username}@${pendingPrefill.hostname || host}`,
+                nickname: resolvedLabel,
                 host,
                 username,
                 keyPath,
@@ -2443,7 +2776,7 @@ function renderConnectModal() {
               protocol: "ssh",
               port,
               username,
-              label: `${username}@${pendingPrefill.hostname || host}`,
+              label: resolvedLabel,
               authType,
               credentialId,
               deviceKeyId,
@@ -3036,11 +3369,18 @@ export async function openTerminalConnectModal(prefill?: {
 
   const mergedKeys = Array.from(new Set([...hint.identityFiles, ...allKeys]));
 
-  // Match any saved device-bound key for this host automatically.
+  // Match any saved device-bound key for this host (and user when specified).
   const vault = callbacks?.getVault();
-  const matchedDeviceKey = vault?.deviceKeys.find(
+  const rawMatchedKey = vault?.deviceKeys.find(
     (k) => k.host === host || (hostname && k.host === hostname)
   );
+  const effectiveUser =
+    prefill?.username ?? saved?.user ?? hint.matchedUser ?? rawMatchedKey?.username ?? "";
+  const matchedDeviceKey =
+    rawMatchedKey &&
+    (!effectiveUser || rawMatchedKey.username.toLowerCase() === effectiveUser.toLowerCase())
+      ? rawMatchedKey
+      : undefined;
   const hostSavedUsers = (vault?.sessions ?? [])
     .filter((s) => s.host === host || (hostname && (s.hostname === hostname || s.linkedHost === hostname)))
     .map((s) => s.username?.trim() || "")
@@ -3051,24 +3391,29 @@ export async function openTerminalConnectModal(prefill?: {
         ...(hint.knownUsers ?? []),
         ...hostSavedUsers,
         saved?.user?.trim() || "",
-        matchedDeviceKey?.username?.trim() || "",
+        rawMatchedKey?.username?.trim() || "",
       ].filter(Boolean)
     )
   );
+  const candidates = hint.candidates ?? [];
+  const matchedKeyForUser = prefill?.credentialId
+    ? ""
+    : matchConfigKeyForUser(candidates, effectiveUser);
 
   pendingPrefill = {
     hostname,
     host,
     port: prefill?.port ?? saved?.port ?? hint.matchedPort ?? 22,
-    username: prefill?.username ?? saved?.user ?? hint.matchedUser ?? matchedDeviceKey?.username ?? "",
+    username: effectiveUser,
+    label: "",
     authType: "auto",
-    // Only prefill an explicitly host-matched key; global keys stay in the dropdown & Auto auth.
-    keyPath: hint.matchedKey ?? "",
+    // Only prefill a ~/.ssh/config key whose User matches effectiveUser (or is unpinned).
+    keyPath: matchedKeyForUser,
     detectedKeys: mergedKeys,
     credentialId: prefill?.credentialId ?? "",
     deviceKeyId: prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
     isCustomHost: prefill?.isCustomHost ?? false,
-    configCandidates: hint.candidates ?? [],
+    configCandidates: candidates,
     knownUsers: mergedUsers,
   };
   connectError = "";

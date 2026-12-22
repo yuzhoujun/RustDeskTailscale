@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.7] - 2026-12-22
+
+### Added
+- **RDP Connect Modal & Saved History**: Added an **RDP Connect Modal** (host, port, optional remark/nickname, shared Vault password account selector, username/password, save to Home, save to Vault) with hard-lock inline unlock when launching saved RDP sessions. Password accounts are seamlessly shared between SSH and RDP (SSH private keys remain SSH-only).
+- **Port-Aware Auto-Naming & Optional Remark**: Non-default ports automatically generate `user@host:port` labels (default ports keep `user@host`), preventing collisions when multiple internal hosts share one public IP via port forwarding. Both SSH and RDP connect modals accept an optional custom remark/nickname used for session history and saved Vault credentials.
+- **One-Click Private Key Clear Button**: Added a `×` button beside the SSH private key path input to clear selection immediately.
+
+### Fixed
+- **Per-User SSH Private Key Isolation**: `~/.ssh/config` private keys and saved device keys are now prefilled only when the matched `User` agrees with the active username (or is unpinned). Switching to a different user or selecting a saved password credential automatically clears stale key paths and hides manual key inputs so keys are never accidentally reused across accounts or bound to the wrong credential.
+- **Credential Upsert Deduplication**: Auto-saving a credential with an existing `(nickname, username)` now updates its password in place rather than duplicating rows.
+
 ## [0.6.0-alpha.6] - 2026-12-22
 
 ### Fixed
