@@ -167,6 +167,193 @@ fn sanitize_temp_filename(raw: &str) -> String {
     }
 }
 
+fn find_in_path(bin: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("where.exe");
+        cmd.arg(bin);
+        crate::tailscale::configure_hidden_command(&mut cmd);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).exists() {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = std::process::Command::new("which")
+            .arg(bin)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let first = text.lines().next()?.trim();
+        if !first.is_empty() && Path::new(first).exists() {
+            Some(first.to_string())
+        } else {
+            None
+        }
+    }
+}
+
+pub fn detect_external_editors() -> Vec<crate::models::DetectedEditor> {
+    let mut found = Vec::<crate::models::DetectedEditor>::new();
+    let mut add = |id: &str, label: &str, path: String| {
+        if !found.iter().any(|e| e.id == id) {
+            found.push(crate::models::DetectedEditor {
+                id: id.to_string(),
+                label: label.to_string(),
+                path,
+            });
+        }
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let specs: Vec<(&str, &str, Vec<String>, &[&str])> = vec![
+            (
+                "vscode",
+                "VS Code",
+                vec![
+                    format!(r"{}\Programs\Microsoft VS Code\Code.exe", local_app),
+                    r"C:\Program Files\Microsoft VS Code\Code.exe".to_string(),
+                ],
+                &["code.cmd", "code"],
+            ),
+            (
+                "vscode_insiders",
+                "VS Code Insiders",
+                vec![
+                    format!(
+                        r"{}\Programs\Microsoft VS Code Insiders\Code - Insiders.exe",
+                        local_app
+                    ),
+                    r"C:\Program Files\Microsoft VS Code Insiders\Code - Insiders.exe".to_string(),
+                ],
+                &[],
+            ),
+            (
+                "cursor",
+                "Cursor",
+                vec![
+                    format!(r"{}\Programs\cursor\Cursor.exe", local_app),
+                    format!(r"{}\cursor\Cursor.exe", local_app),
+                ],
+                &[],
+            ),
+            (
+                "windsurf",
+                "Windsurf",
+                vec![format!(r"{}\Programs\Windsurf\Windsurf.exe", local_app)],
+                &[],
+            ),
+            (
+                "notepadpp",
+                "Notepad++",
+                vec![
+                    r"C:\Program Files\Notepad++\notepad++.exe".to_string(),
+                    r"C:\Program Files (x86)\Notepad++\notepad++.exe".to_string(),
+                ],
+                &["notepad++.exe"],
+            ),
+            (
+                "sublime",
+                "Sublime Text",
+                vec![
+                    r"C:\Program Files\Sublime Text\sublime_text.exe".to_string(),
+                    r"C:\Program Files\Sublime Text 3\sublime_text.exe".to_string(),
+                ],
+                &["subl.exe"],
+            ),
+            (
+                "zed",
+                "Zed",
+                vec![format!(r"{}\Programs\Zed\Zed.exe", local_app)],
+                &["zed.exe", "zed"],
+            ),
+            (
+                "notepad",
+                "Notepad",
+                vec![r"C:\Windows\System32\notepad.exe".to_string()],
+                &["notepad.exe"],
+            ),
+        ];
+        for (id, label, paths, bins) in specs {
+            if let Some(p) = paths.into_iter().find(|p| !p.is_empty() && Path::new(p).is_file()) {
+                add(id, label, p);
+                continue;
+            }
+            for bin in bins {
+                if let Some(p) = find_in_path(bin) {
+                    add(id, label, p);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let specs: &[(&str, &str, &[&str])] = &[
+            ("vscode", "VS Code", &["code"]),
+            ("codium", "VSCodium", &["codium"]),
+            ("cursor", "Cursor", &["cursor"]),
+            ("sublime", "Sublime Text", &["subl"]),
+            ("zed", "Zed", &["zed", "zeditor"]),
+            ("gnome_text_editor", "GNOME Text Editor", &["gnome-text-editor"]),
+            ("gedit", "gedit", &["gedit"]),
+            ("kate", "Kate", &["kate"]),
+            ("mousepad", "Mousepad", &["mousepad"]),
+            ("geany", "Geany", &["geany"]),
+            ("xed", "Xed", &["xed"]),
+        ];
+        for (id, label, bins) in specs {
+            for bin in *bins {
+                if let Some(p) = find_in_path(bin) {
+                    add(id, label, p);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let specs: &[(&str, &str, &[&str], &[&str])] = &[
+            ("vscode", "VS Code", &["/Applications/Visual Studio Code.app"], &["code"]),
+            ("cursor", "Cursor", &["/Applications/Cursor.app"], &["cursor"]),
+            ("sublime", "Sublime Text", &["/Applications/Sublime Text.app"], &["subl"]),
+            ("zed", "Zed", &["/Applications/Zed.app"], &["zed"]),
+            ("bbedit", "BBEdit", &["/Applications/BBEdit.app"], &["bbedit"]),
+            ("textedit", "TextEdit", &["/System/Applications/TextEdit.app"], &[]),
+        ];
+        for (id, label, apps, bins) in specs {
+            if let Some(app_path) = apps.iter().find(|p| Path::new(p).exists()) {
+                add(id, label, (*app_path).to_string());
+                continue;
+            }
+            for bin in *bins {
+                if let Some(p) = find_in_path(bin) {
+                    add(id, label, p);
+                    break;
+                }
+            }
+        }
+    }
+
+    found
+}
+
 fn spawn_external_editor(temp_path: &Path, preset: &str, custom_path: &str) -> Result<(), String> {
     let preset_norm = preset.trim().to_ascii_lowercase();
     let custom = custom_path.trim();
@@ -180,59 +367,47 @@ fn spawn_external_editor(temp_path: &Path, preset: &str, custom_path: &str) -> R
         return Ok(());
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        if preset_norm == "vscode" {
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-                candidates.push(
-                    PathBuf::from(local_app)
-                        .join("Programs")
-                        .join("Microsoft VS Code")
-                        .join("Code.exe"),
-                );
+    if preset_norm != "system" && !preset_norm.is_empty() {
+        if let Some(ed) = detect_external_editors()
+            .into_iter()
+            .find(|e| e.id.eq_ignore_ascii_case(&preset_norm))
+        {
+            #[cfg(target_os = "macos")]
+            if ed.path.ends_with(".app") {
+                std::process::Command::new("open")
+                    .args(["-a", &ed.path])
+                    .arg(temp_path)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to launch {}: {}", ed.label, e))?;
+                return Ok(());
             }
-            candidates.push(PathBuf::from(
-                r"C:\Program Files\Microsoft VS Code\Code.exe",
-            ));
-            for c in candidates {
-                if c.is_file() {
-                    std::process::Command::new(&c)
-                        .arg(temp_path)
-                        .spawn()
-                        .map_err(|e| format!("Failed to launch VS Code: {}", e))?;
+
+            #[cfg(target_os = "windows")]
+            {
+                let low = ed.path.to_ascii_lowercase();
+                if low.ends_with(".cmd") || low.ends_with(".bat") {
+                    let mut cmd = std::process::Command::new("cmd.exe");
+                    cmd.args(["/C", &ed.path]).arg(temp_path);
+                    crate::tailscale::configure_hidden_command(&mut cmd);
+                    cmd.spawn()
+                        .map(|_| ())
+                        .map_err(|e| format!("Failed to launch {}: {}", ed.label, e))?;
                     return Ok(());
                 }
             }
-            let mut cmd = std::process::Command::new("cmd.exe");
-            cmd.args(["/C", "code"]).arg(temp_path);
-            crate::tailscale::configure_hidden_command(&mut cmd);
-            cmd.spawn()
-                .map(|_| ())
-                .map_err(|e| format!("VS Code not found on this machine: {}", e))?;
-            return Ok(());
-        }
-        if preset_norm == "notepadpp" {
-            let candidates = [
-                PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"),
-                PathBuf::from(r"C:\Program Files (x86)\Notepad++\notepad++.exe"),
-            ];
-            for c in candidates {
-                if c.is_file() {
-                    std::process::Command::new(&c)
-                        .arg(temp_path)
-                        .spawn()
-                        .map_err(|e| format!("Failed to launch Notepad++: {}", e))?;
-                    return Ok(());
-                }
-            }
-            std::process::Command::new("notepad++.exe")
+
+            std::process::Command::new(&ed.path)
                 .arg(temp_path)
                 .spawn()
                 .map(|_| ())
-                .map_err(|e| format!("Notepad++ not found on this machine: {}", e))?;
+                .map_err(|e| format!("Failed to launch {}: {}", ed.label, e))?;
             return Ok(());
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
         let mut cmd = std::process::Command::new("cmd.exe");
         cmd.args(["/C", "start", ""]).arg(temp_path);
         crate::tailscale::configure_hidden_command(&mut cmd);
@@ -243,22 +418,6 @@ fn spawn_external_editor(temp_path: &Path, preset: &str, custom_path: &str) -> R
 
     #[cfg(target_os = "macos")]
     {
-        if preset_norm == "vscode" {
-            if std::process::Command::new("code")
-                .arg(temp_path)
-                .spawn()
-                .is_ok()
-            {
-                return Ok(());
-            }
-            std::process::Command::new("open")
-                .args(["-a", "Visual Studio Code"])
-                .arg(temp_path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("Failed to launch VS Code: {}", e))?;
-            return Ok(());
-        }
         std::process::Command::new("open")
             .arg(temp_path)
             .spawn()
@@ -268,14 +427,6 @@ fn spawn_external_editor(temp_path: &Path, preset: &str, custom_path: &str) -> R
 
     #[cfg(target_os = "linux")]
     {
-        if preset_norm == "vscode" {
-            std::process::Command::new("code")
-                .arg(temp_path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("Failed to launch VS Code: {}", e))?;
-            return Ok(());
-        }
         std::process::Command::new("xdg-open")
             .arg(temp_path)
             .spawn()

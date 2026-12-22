@@ -775,6 +775,33 @@ pub struct LocalShellProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DetectedEditor {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetcheckReport {
+    pub available: bool,
+    pub udp: bool,
+    pub ipv4: bool,
+    pub ipv6: bool,
+    pub mapping_varies_by_dest_ip: Option<bool>,
+    pub upnp: bool,
+    pub pmp: bool,
+    pub pcp: bool,
+    pub preferred_derp_id: Option<u32>,
+    pub preferred_derp_code: Option<String>,
+    pub preferred_derp_ms: Option<f64>,
+    pub captive_portal: bool,
+    pub tip_codes: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TcpEndpointTarget {
     pub host: String,
     pub port: u16,

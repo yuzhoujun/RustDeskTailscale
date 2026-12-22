@@ -216,6 +216,8 @@ fn extract_link_href(block: &str) -> Option<String> {
 
 pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRelease> {
     let mut rest = xml;
+    let mut best: Option<(Version, AtomRelease)> = None;
+    let mut fallback: Option<AtomRelease> = None;
     while let Some(entry_start) = rest.find("<entry>") {
         let after_start = &rest[entry_start + 7..];
         let Some(entry_end) = after_start.find("</entry>") else {
@@ -253,10 +255,21 @@ pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRe
             .replace("&amp;", "&")
             .replace("&quot;", "\"");
         let notes = strip_html_tags(&decoded);
+        let candidate = AtomRelease { tag: tag.clone(), notes, link };
 
-        return Some(AtomRelease { tag, notes, link });
+        if let Some(parsed) = parse_semver(&tag) {
+            let replace = match &best {
+                None => true,
+                Some((best_ver, _)) => parsed > *best_ver,
+            };
+            if replace {
+                best = Some((parsed, candidate));
+            }
+        } else if fallback.is_none() {
+            fallback = Some(candidate);
+        }
     }
-    None
+    best.map(|(_, r)| r).or(fallback)
 }
 
 pub fn parse_sha256sums(content: &str, filename: &str) -> Option<String> {
@@ -372,6 +385,7 @@ fn parse_github_api_releases(
     expected_asset_fn: impl Fn(&str) -> String,
 ) -> Option<UpdateCheckResult> {
     let releases_page = format!("https://github.com/{}/releases", APP_REPO);
+    let mut best: Option<(Version, UpdateCheckResult)> = None;
     for rel in list {
         let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
         let pre = rel
@@ -427,32 +441,41 @@ fn parse_github_api_releases(
             continue;
         }
 
-        let notes = rel
-            .get("body")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let html_url = rel
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&releases_page)
-            .to_string();
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => latest_ver > *best_ver,
+        };
+        if replace {
+            let notes = rel
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let html_url = rel
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&releases_page)
+                .to_string();
 
-        return Some(UpdateCheckResult {
-            current_version: current_str.to_string(),
-            latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
-            has_update: latest_ver > *current_ver,
-            is_prerelease: pre,
-            source: "github-api".to_string(),
-            asset_name,
-            asset_url,
-            sha256sums_url: sha_url,
-            release_notes: notes,
-            release_page_url: html_url,
-            error: None,
-        });
+            best = Some((
+                latest_ver.clone(),
+                UpdateCheckResult {
+                    current_version: current_str.to_string(),
+                    latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
+                    has_update: latest_ver > *current_ver,
+                    is_prerelease: pre,
+                    source: "github-api".to_string(),
+                    asset_name,
+                    asset_url,
+                    sha256sums_url: sha_url,
+                    release_notes: notes,
+                    release_page_url: html_url,
+                    error: None,
+                },
+            ));
+        }
     }
-    None
+    best.map(|(_, r)| r)
 }
 
 fn check_github_api_update(
@@ -461,7 +484,7 @@ fn check_github_api_update(
     current_ver: &Version,
     include_prerelease: bool,
 ) -> Option<UpdateCheckResult> {
-    let api_url = format!("https://api.github.com/repos/{}/releases?per_page=15", APP_REPO);
+    let api_url = format!("https://api.github.com/repos/{}/releases?per_page=30", APP_REPO);
     let resp = client.get(&api_url).send().ok()?;
     if !resp.status().is_success() {
         return None;
@@ -1426,5 +1449,70 @@ mod tests {
             res.asset_name.as_deref(),
             Some("RustDeskTailscale-0.6.0-alpha.4-win-linux-win-x64-setup.exe")
         );
+    }
+
+    #[test]
+    fn picks_alpha_10_over_alpha_9_when_github_lists_alpha_9_first() {
+        let cur = parse_semver("0.6.0-alpha.9").unwrap();
+        let json: Value = serde_json::from_str(
+            r#"[
+              {
+                "tag_name": "v0.6.0-alpha.9-win-linux",
+                "prerelease": true,
+                "body": "Alpha 9",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.6.0-alpha.9-win-linux-linux-amd64.deb", "browser_download_url": "https://github.com/a9.deb" }
+                ]
+              },
+              {
+                "tag_name": "v0.6.0-alpha.8-win-linux",
+                "prerelease": true,
+                "body": "Alpha 8",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.6.0-alpha.8-win-linux-linux-amd64.deb", "browser_download_url": "https://github.com/a8.deb" }
+                ]
+              },
+              {
+                "tag_name": "v0.6.0-alpha.10-win-linux",
+                "prerelease": true,
+                "body": "Alpha 10",
+                "assets": [
+                  { "name": "RustDeskTailscale-0.6.0-alpha.10-win-linux-linux-amd64.deb", "browser_download_url": "https://github.com/a10.deb" }
+                ]
+              }
+            ]"#,
+        )
+        .unwrap();
+        let arr = json.as_array().unwrap();
+        let api_res = parse_github_api_releases(arr, "0.6.0-alpha.9", &cur, true, |v| {
+            format!("RustDeskTailscale-{}-linux-amd64.deb", v)
+        })
+        .unwrap();
+        assert_eq!(api_res.latest_version, "0.6.0-alpha.10");
+        assert!(api_res.has_update);
+
+        let atom_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.6.0-alpha.9-win-linux</id>
+    <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-alpha.9-win-linux"/>
+    <title>v0.6.0-alpha.9-win-linux</title>
+    <content>Alpha 9</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.6.0-alpha.8-win-linux</id>
+    <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-alpha.8-win-linux"/>
+    <title>v0.6.0-alpha.8-win-linux</title>
+    <content>Alpha 8</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.6.0-alpha.10-win-linux</id>
+    <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-alpha.10-win-linux"/>
+    <title>v0.6.0-alpha.10-win-linux</title>
+    <content>Alpha 10</content>
+  </entry>
+</feed>"#;
+        let atom_res = parse_atom_releases(atom_xml, true).unwrap();
+        assert_eq!(atom_res.tag, "v0.6.0-alpha.10-win-linux");
     }
 }

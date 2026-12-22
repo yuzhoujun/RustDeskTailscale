@@ -462,6 +462,29 @@ export interface SftpExternalModifiedEvent {
   filename: string;
 }
 
+export interface DetectedEditor {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export interface NetcheckReport {
+  available: boolean;
+  udp: boolean;
+  ipv4: boolean;
+  ipv6: boolean;
+  mappingVariesByDestIp: boolean | null;
+  upnp: boolean;
+  pmp: boolean;
+  pcp: boolean;
+  preferredDerpId: number | null;
+  preferredDerpCode: string | null;
+  preferredDerpMs: number | null;
+  captivePortal: boolean;
+  tipCodes: string[];
+  error: string | null;
+}
+
 export interface LocalShellProfile {
   id: string;
   label: string;

@@ -411,6 +411,8 @@ pub fn run() {
             commands::refresh_peers,
             commands::ping_peer,
             commands::get_network_diagnostics,
+            commands::get_tailscale_netcheck,
+            commands::detect_external_editors,
             commands::check_app_update,
             commands::download_and_apply_update,
             commands::get_app_config,

@@ -1,14 +1,14 @@
 use crate::config;
 use crate::i18n;
 use crate::models::{
-    ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
-    LocaleSummary, LocalShellProfile, LocalShellStartRequest, LocalShellStartResponse,
-    OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus,
-    RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
-    SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint, SshConnectRequest,
-    SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
-    SystemHealthResult, TailscaleStatus, TcpEndpointTarget, UpdateCheckResult, VaultLockPolicy,
-    VaultSnapshot,
+    ActionResult, AppConfig, ClashBypassSnippets, DetectedEditor, EnvOverview, FirewallStatus,
+    LocalePack, LocaleSummary, LocalShellProfile, LocalShellStartRequest, LocalShellStartResponse,
+    NetcheckReport, OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus,
+    RdpServerStatus, RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput,
+    SavedSession, SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint,
+    SshConnectRequest, SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult,
+    SshTunnelInfo, SystemHealthResult, TailscaleStatus, TcpEndpointTarget, UpdateCheckResult,
+    VaultLockPolicy, VaultSnapshot,
 };
 use crate::local_shell;
 use crate::network;
@@ -162,14 +162,45 @@ pub async fn ping_peer(ip: String) -> Result<PingResult, String> {
 }
 
 #[tauri::command]
-pub async fn get_network_diagnostics() -> Result<ClashBypassSnippets, String> {
+pub async fn get_network_diagnostics(
+    state: State<'_, AppState>,
+    include_custom_hosts: Option<bool>,
+) -> Result<ClashBypassSnippets, String> {
     let cfg = config::load_config();
+    let custom_hosts: Vec<String> = if include_custom_hosts.unwrap_or(false) {
+        state
+            .vault
+            .snapshot()
+            .map(|snap| {
+                snap.sessions
+                    .into_iter()
+                    .filter(|s| s.is_custom_host)
+                    .map(|s| s.host.trim().to_string())
+                    .filter(|h| h.parse::<std::net::IpAddr>().is_ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let port = platform::get_configured_direct_port(cfg.default_port);
-        network::generate_clash_bypass_snippets(port)
+        network::generate_clash_bypass_snippets(port, &custom_hosts)
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_tailscale_netcheck() -> Result<NetcheckReport, String> {
+    tauri::async_runtime::spawn_blocking(tailscale::run_netcheck)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn detect_external_editors() -> Vec<DetectedEditor> {
+    ssh_workbench::detect_external_editors()
 }
 
 #[tauri::command]

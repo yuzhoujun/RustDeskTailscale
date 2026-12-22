@@ -188,31 +188,92 @@ pub fn detect_proxy_clients() -> Vec<DetectedProxyClient> {
     list
 }
 
-fn bypass_rules_list(direct_port: u16) -> Vec<String> {
-    vec![
-        "AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT".to_string(),
-        "AND,((NETWORK,UDP),(DST-PORT,3478)),DIRECT".to_string(),
-        "AND,((NETWORK,UDP),(DST-PORT,41641)),DIRECT".to_string(),
-        "PROCESS-NAME,tailscale-ipn.exe,DIRECT".to_string(),
-        "PROCESS-NAME,RustDesk.exe,DIRECT".to_string(),
-        "PROCESS-NAME,rustdesk.exe,DIRECT".to_string(),
-        "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".to_string(),
-        "IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve".to_string(),
-        "DOMAIN-SUFFIX,ts.net,DIRECT".to_string(),
-        "DOMAIN-SUFFIX,tailscale.com,DIRECT".to_string(),
-        "DOMAIN-SUFFIX,tailscale.io,DIRECT".to_string(),
-        format!("DST-PORT,{},DIRECT", direct_port),
-    ]
+fn bypass_process_names() -> Vec<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        vec![
+            "tailscaled.exe",
+            "tailscale-ipn.exe",
+            "RustDesk.exe",
+            "rustdesk.exe",
+            "RustDeskTailscale.exe",
+            "mstsc.exe",
+            "ssh.exe",
+        ]
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![
+            "tailscaled",
+            "rustdesk",
+            "rustdesk-tailscale",
+            "xfreerdp",
+            "xfreerdp3",
+            "ssh",
+        ]
+    }
 }
 
-pub fn generate_clash_bypass_snippets(direct_port: u16) -> ClashBypassSnippets {
+fn sanitize_custom_host_ips(custom_hosts: &[String]) -> Vec<std::net::IpAddr> {
+    let mut out = Vec::new();
+    for raw in custom_hosts {
+        if let Ok(ip) = raw.trim().parse::<std::net::IpAddr>() {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
+
+fn bypass_rules_list(direct_port: u16, custom_ips: &[std::net::IpAddr]) -> Vec<String> {
+    let procs = bypass_process_names();
+    let mut rules = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        rules.push("AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT".to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        rules.push("AND,((PROCESS-NAME,tailscaled),(NETWORK,UDP)),DIRECT".to_string());
+    }
+    rules.push("AND,((NETWORK,UDP),(DST-PORT,3478)),DIRECT".to_string());
+    rules.push("AND,((NETWORK,UDP),(DST-PORT,41641)),DIRECT".to_string());
+    for proc_name in procs.iter().skip(1) {
+        rules.push(format!("PROCESS-NAME,{},DIRECT", proc_name));
+    }
+    rules.push("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".to_string());
+    rules.push("IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve".to_string());
+    rules.push("DOMAIN-SUFFIX,ts.net,DIRECT".to_string());
+    rules.push("DOMAIN-SUFFIX,tailscale.com,DIRECT".to_string());
+    rules.push("DOMAIN-SUFFIX,tailscale.io,DIRECT".to_string());
+    rules.push(format!("DST-PORT,{},DIRECT", direct_port));
+    for ip in custom_ips {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                rules.push(format!("IP-CIDR,{}/32,DIRECT,no-resolve", v4));
+            }
+            std::net::IpAddr::V6(v6) => {
+                rules.push(format!("IP-CIDR6,{}/128,DIRECT,no-resolve", v6));
+            }
+        }
+    }
+    rules
+}
+
+pub fn generate_clash_bypass_snippets(
+    direct_port: u16,
+    custom_hosts: &[String],
+) -> ClashBypassSnippets {
     let detected_clients = detect_proxy_clients();
     let detected_proxies: Vec<String> = detected_clients
         .iter()
         .filter(|c| c.status == "running")
         .flat_map(|c| c.matched_names.clone())
         .collect();
-    let rules = bypass_rules_list(direct_port);
+    let custom_ips = sanitize_custom_host_ips(custom_hosts);
+    let rules = bypass_rules_list(direct_port, &custom_ips);
+    let procs = bypass_process_names();
 
     let yaml_rules = rules
         .iter()
@@ -225,6 +286,9 @@ pub fn generate_clash_bypass_snippets(direct_port: u16) -> ClashBypassSnippets {
   route-exclude-address:
     - 100.64.0.0/10
     - fd7a:115c:a1e0::/48
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
 
 rules:
 {yaml_rules}
@@ -244,6 +308,9 @@ rules:
   const excludes = new Set(config.tun["route-exclude-address"] || []);
   excludes.add("100.64.0.0/10");
   excludes.add("fd7a:115c:a1e0::/48");
+  excludes.add("10.0.0.0/8");
+  excludes.add("172.16.0.0/12");
+  excludes.add("192.168.0.0/16");
   config.tun["route-exclude-address"] = Array.from(excludes);
 
   const bypassRules = [
@@ -275,10 +342,27 @@ function main(config, profileName) {{
         helper_body = helper_body
     );
 
+    let custom_cidrs_v2ray = if custom_ips.is_empty() {
+        String::new()
+    } else {
+        let mut lines = String::new();
+        for ip in &custom_ips {
+            match ip {
+                std::net::IpAddr::V4(v4) => lines.push_str(&format!("\n{}/32", v4)),
+                std::net::IpAddr::V6(v6) => lines.push_str(&format!("\n{}/128", v6)),
+            }
+        }
+        lines
+    };
+
+    let v2ray_procs = procs.join("\n");
     let v2rayn_snippet = format!(
         r#"[IP / CIDR] (DIRECT):
 100.64.0.0/10
 fd7a:115c:a1e0::/48
+10.0.0.0/8
+172.16.0.0/12
+192.168.0.0/16{custom_cidrs}
 
 [Domain] (DIRECT):
 domain:ts.net
@@ -286,16 +370,31 @@ domain:tailscale.com
 domain:tailscale.io
 
 [Process] (TUN / sing-box core):
-tailscaled.exe
-tailscale-ipn.exe
-RustDesk.exe
-rustdesk.exe
+{v2ray_procs}
 
 [Port] (Optional):
 {port}
 "#,
+        custom_cidrs = custom_cidrs_v2ray,
+        v2ray_procs = v2ray_procs,
         port = direct_port
     );
+
+    let mut singbox_cidrs = vec![
+        "\"100.64.0.0/10\"".to_string(),
+        "\"fd7a:115c:a1e0::/48\"".to_string(),
+    ];
+    for ip in &custom_ips {
+        match ip {
+            std::net::IpAddr::V4(v4) => singbox_cidrs.push(format!("\"{}/32\"", v4)),
+            std::net::IpAddr::V6(v6) => singbox_cidrs.push(format!("\"{}/128\"", v6)),
+        }
+    }
+    let singbox_procs = procs
+        .iter()
+        .map(|p| format!("\"{}\"", p))
+        .collect::<Vec<_>>()
+        .join(", ");
 
     let singbox_snippet = format!(
         r#"{{
@@ -304,14 +403,17 @@ rustdesk.exe
       "type": "tun",
       "route_exclude_address": [
         "100.64.0.0/10",
-        "fd7a:115c:a1e0::/48"
+        "fd7a:115c:a1e0::/48",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16"
       ]
     }}
   ],
   "route": {{
     "rules": [
       {{
-        "process_name": ["tailscaled.exe", "tailscale-ipn.exe", "RustDesk.exe", "rustdesk.exe"],
+        "process_name": [{singbox_procs}],
         "outbound": "direct"
       }},
       {{
@@ -320,7 +422,7 @@ rustdesk.exe
         "outbound": "direct"
       }},
       {{
-        "ip_cidr": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
+        "ip_cidr": [{singbox_cidrs}],
         "outbound": "direct"
       }},
       {{
@@ -335,6 +437,8 @@ rustdesk.exe
   }}
 }}
 "#,
+        singbox_procs = singbox_procs,
+        singbox_cidrs = singbox_cidrs.join(", "),
         port = direct_port
     );
 
@@ -421,12 +525,15 @@ mod tests {
 
     #[test]
     fn generates_valid_clash_bypass_rules() {
-        let snippets = generate_clash_bypass_snippets(22118);
+        let custom = vec!["198.51.100.10".to_string(), "invalid-host".to_string()];
+        let snippets = generate_clash_bypass_snippets(22118, &custom);
+        assert!(snippets.yaml_snippet.contains("100.64.0.0/10"));
+        assert!(snippets.yaml_snippet.contains("192.168.0.0/16"));
+        assert!(snippets.yaml_snippet.contains("DST-PORT,22118,DIRECT"));
         assert!(snippets
             .yaml_snippet
-            .contains("AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT"));
-        assert!(snippets.yaml_snippet.contains("100.64.0.0/10"));
-        assert!(snippets.yaml_snippet.contains("DST-PORT,22118,DIRECT"));
+            .contains("IP-CIDR,198.51.100.10/32,DIRECT,no-resolve"));
+        assert!(!snippets.yaml_snippet.contains("invalid-host"));
         assert!(snippets
             .js_override_snippet
             .contains("function main(config, profileName)"));
@@ -434,8 +541,17 @@ mod tests {
         assert!(snippets
             .js_merge_snippet
             .contains("function applyTailscaleBypass(config)"));
-        assert!(snippets.v2rayn_snippet.contains("tailscaled.exe"));
+        assert!(snippets.v2rayn_snippet.contains("198.51.100.10/32"));
         assert!(snippets.singbox_snippet.contains("route_exclude_address"));
+        assert!(snippets.singbox_snippet.contains("198.51.100.10/32"));
+        #[cfg(target_os = "windows")]
+        {
+            assert!(snippets
+                .yaml_snippet
+                .contains("AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT"));
+            assert!(snippets.yaml_snippet.contains("PROCESS-NAME,mstsc.exe,DIRECT"));
+            assert!(snippets.yaml_snippet.contains("PROCESS-NAME,ssh.exe,DIRECT"));
+        }
     }
 
     #[test]

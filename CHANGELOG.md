@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.1] - 2026-12-22
+
+### Added
+- **OS-Aware Installed External Text Editor Detection**: Automatically detects installed third-party editors on Windows (VS Code, VS Code Insiders, Cursor, Windsurf, Notepad++, Sublime Text, Zed, Notepad), Linux (VS Code, VSCodium, Cursor, Sublime Text, Zed, GNOME Text Editor, gedit, Kate, Mousepad, Geany, Xed), and macOS (VS Code, Cursor, Sublime Text, Zed, BBEdit, TextEdit) via `detect_external_editors`. Settings now displays only installed editors alongside System Default and Custom.
+- **Live `tailscale netcheck` NAT & Channel Health Card**: Added an asynchronous diagnostic panel in **Network** showing UDP, IPv4, IPv6, NAT type (Cone vs Symmetric), UPnP/PMP/PCP status, nearest DERP region/latency, and actionable P2P optimization tips.
+- **Complete 3-Way `+ New` Connection Modal (`Direct | RDP | SSH`)**: Added the **`Direct`** tab calling RustDesk direct IP connect alongside **`RDP`** and **`SSH`**, with a unified **"New Connection"** title, host picker, and Save-to-Home support.
+- **Enhanced Network Bypass Rules**: Updated proxy/TUN bypass snippets to exclude RFC1918 LAN ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), include OS-appropriate app/RDP/SSH processes (`RustDeskTailscale.exe`, `mstsc.exe`, `ssh.exe` / `tailscaled`, `rustdesk`, `xfreerdp`, `ssh`), and optionally append saved custom `NET` host IPs as `DIRECT`.
+
+### Fixed
+- **Updater SemVer Ranking for Double-Digit Prereleases**: Fixed both `parse_github_api_releases` and `parse_atom_releases` to scan all releases (`per_page=30`) and select the highest `semver::Version` instead of the first listed entry (fixes Linux/Ubuntu missing `v0.6.0-alpha.10` when GitHub ordered `alpha.9` above it).
+
 ## [0.6.0-alpha.10] - 2026-12-22
 
 ### Added

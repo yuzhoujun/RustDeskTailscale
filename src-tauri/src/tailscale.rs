@@ -357,6 +357,155 @@ pub fn ping_peer(ip: &str) -> PingResult {
     }
 }
 
+fn derp_region_code(id: u32) -> &'static str {
+    match id {
+        1 => "nyc",
+        2 => "sfo",
+        3 => "sin",
+        4 => "fra",
+        5 => "syd",
+        6 => "blr",
+        7 => "tok",
+        8 => "lhr",
+        9 => "dfw",
+        10 => "sea",
+        11 => "sao",
+        12 => "ord",
+        13 => "den",
+        14 => "ams",
+        15 => "jnb",
+        16 => "mia",
+        17 => "lax",
+        18 => "par",
+        19 => "mad",
+        20 => "hkg",
+        21 => "tor",
+        22 => "waw",
+        23 => "hnl",
+        25 => "dbi",
+        26 => "nue",
+        27 => "hls",
+        28 => "sin2",
+        _ => "derp",
+    }
+}
+
+pub fn parse_netcheck_json(raw: &str) -> Result<crate::models::NetcheckReport, String> {
+    let start = raw
+        .find('{')
+        .ok_or_else(|| "No JSON object in tailscale netcheck output.".to_string())?;
+    let end = raw
+        .rfind('}')
+        .ok_or_else(|| "Incomplete JSON object in tailscale netcheck output.".to_string())?;
+    let val: Value = serde_json::from_str(&raw[start..=end])
+        .map_err(|e| format!("Failed to parse netcheck JSON: {}", e))?;
+
+    let udp = val.get("UDP").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ipv4 = val.get("IPv4").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ipv6 = val.get("IPv6").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mapping_varies_by_dest_ip = val
+        .get("MappingVariesByDestIP")
+        .and_then(|v| v.as_bool());
+    let upnp = val.get("UPnP").and_then(|v| v.as_bool()).unwrap_or(false);
+    let pmp = val.get("PMP").and_then(|v| v.as_bool()).unwrap_or(false);
+    let pcp = val.get("PCP").and_then(|v| v.as_bool()).unwrap_or(false);
+    let captive_portal = val
+        .get("CaptivePortal")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let preferred_derp_id = val
+        .get("PreferredDERP")
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0)
+        .map(|n| n as u32);
+    let preferred_derp_code = preferred_derp_id.map(|id| derp_region_code(id).to_string());
+    let preferred_derp_ms = preferred_derp_id.and_then(|id| {
+        let key = id.to_string();
+        val.get("RegionLatency")
+            .and_then(|m| m.get(&key))
+            .and_then(|ns| ns.as_f64())
+            .map(|ns| (ns / 100_000.0).round() / 10.0)
+    });
+
+    let mut tip_codes = Vec::new();
+    if !udp {
+        tip_codes.push("udp_blocked".to_string());
+    }
+    if captive_portal {
+        tip_codes.push("captive_portal".to_string());
+    }
+    if mapping_varies_by_dest_ip == Some(true) {
+        tip_codes.push("symmetric_nat".to_string());
+    }
+    if !ipv6 {
+        tip_codes.push("enable_ipv6".to_string());
+    }
+    if !upnp && !pmp && !pcp {
+        tip_codes.push("enable_upnp".to_string());
+    }
+    if tip_codes.is_empty() {
+        tip_codes.push("p2p_optimal".to_string());
+    }
+
+    Ok(crate::models::NetcheckReport {
+        available: true,
+        udp,
+        ipv4,
+        ipv6,
+        mapping_varies_by_dest_ip,
+        upnp,
+        pmp,
+        pcp,
+        preferred_derp_id,
+        preferred_derp_code,
+        preferred_derp_ms,
+        captive_portal,
+        tip_codes,
+        error: None,
+    })
+}
+
+pub fn run_netcheck() -> crate::models::NetcheckReport {
+    let empty = |err: String| crate::models::NetcheckReport {
+        available: false,
+        udp: false,
+        ipv4: false,
+        ipv6: false,
+        mapping_varies_by_dest_ip: None,
+        upnp: false,
+        pmp: false,
+        pcp: false,
+        preferred_derp_id: None,
+        preferred_derp_code: None,
+        preferred_derp_ms: None,
+        captive_portal: false,
+        tip_codes: Vec::new(),
+        error: Some(err),
+    };
+    let Some(bin) = platform::find_tailscale_binary() else {
+        return empty("Tailscale CLI is not installed.".to_string());
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.args(["netcheck", "--format=json"]);
+    configure_hidden_command(&mut cmd);
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            if stdout.contains('{') {
+                parse_netcheck_json(&stdout).unwrap_or_else(empty)
+            } else {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                empty(if stderr.is_empty() {
+                    "Tailscale netcheck returned no JSON output.".to_string()
+                } else {
+                    stderr
+                })
+            }
+        }
+        Err(e) => empty(format!("Failed to run tailscale netcheck: {}", e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +594,34 @@ mod tests {
         assert!(res5.reachable);
         assert_eq!(res5.mode, "relay");
         assert_eq!(res5.endpoint.as_deref(), Some("DERP(hkg)"));
+    }
+
+    #[test]
+    fn parses_tailscale_netcheck_json() {
+        let raw = r#"
+Warning: sample stderr notice
+{
+  "UDP": true,
+  "IPv6": true,
+  "IPv4": true,
+  "MappingVariesByDestIP": false,
+  "UPnP": false,
+  "PMP": false,
+  "PCP": false,
+  "PreferredDERP": 20,
+  "RegionLatency": { "20": 118947700 },
+  "CaptivePortal": false
+}
+"#;
+        let rep = parse_netcheck_json(raw).unwrap();
+        assert!(rep.available);
+        assert!(rep.udp);
+        assert!(rep.ipv4);
+        assert!(rep.ipv6);
+        assert_eq!(rep.mapping_varies_by_dest_ip, Some(false));
+        assert_eq!(rep.preferred_derp_id, Some(20));
+        assert_eq!(rep.preferred_derp_code.as_deref(), Some("hkg"));
+        assert_eq!(rep.preferred_derp_ms, Some(118.9));
+        assert!(rep.tip_codes.contains(&"enable_upnp".to_string()));
     }
 }

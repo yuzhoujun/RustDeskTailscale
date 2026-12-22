@@ -16,10 +16,12 @@ import type {
   AppConfig,
   ClashBypassSnippets,
   ConnectionMode,
+  DetectedEditor,
   DetectedProxyClient,
   DownloadProgressEvent,
   EnvOverview,
   LocaleSummary,
+  NetcheckReport,
   OpenSshStatus,
   PeerInfo,
   PeerProbeResult,
@@ -72,6 +74,10 @@ interface UiState {
   overview: EnvOverview | null;
   diagnostics: ClashBypassSnippets | null;
   diagLoading: boolean;
+  diagIncludeCustomHosts: boolean;
+  netcheck: NetcheckReport | null;
+  netcheckLoading: boolean;
+  detectedEditors: DetectedEditor[];
   selectedProxyId: string | null;
   showGenericRules: boolean;
   diagJsMode: "new" | "merge";
@@ -128,6 +134,10 @@ const state: UiState = {
   overview: null,
   diagnostics: null,
   diagLoading: false,
+  diagIncludeCustomHosts: false,
+  netcheck: null,
+  netcheckLoading: false,
+  detectedEditors: [],
   selectedProxyId: null,
   showGenericRules: false,
   diagJsMode: "new",
@@ -729,12 +739,46 @@ function maybeScheduleBootRecovery(env: EnvOverview) {
   }, 4000);
 }
 
-async function refreshDiagnostics() {
+async function refreshNetcheck() {
+  if (state.netcheckLoading) return;
+  state.netcheckLoading = true;
+  if (state.tab === "diagnostics") render();
+  try {
+    state.netcheck = await invoke<NetcheckReport>("get_tailscale_netcheck");
+  } catch (err) {
+    state.netcheck = {
+      available: false,
+      udp: false,
+      ipv4: false,
+      ipv6: false,
+      mappingVariesByDestIp: null,
+      upnp: false,
+      pmp: false,
+      pcp: false,
+      preferredDerpId: null,
+      preferredDerpCode: null,
+      preferredDerpMs: null,
+      captivePortal: false,
+      tipCodes: [],
+      error: String(err),
+    };
+  } finally {
+    state.netcheckLoading = false;
+    if (state.tab === "diagnostics") render();
+  }
+}
+
+async function refreshDiagnostics(reloadNetcheck = true) {
+  if (reloadNetcheck) {
+    void refreshNetcheck();
+  }
   if (state.diagLoading) return;
   state.diagLoading = true;
   render();
   try {
-    const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics");
+    const diag = await invoke<ClashBypassSnippets>("get_network_diagnostics", {
+      includeCustomHosts: state.diagIncludeCustomHosts,
+    });
     syncDiagnosticsSelection(diag);
   } catch (err) {
     showToast(String(err), true);
@@ -1589,6 +1633,56 @@ function renderDiagnostics(env: EnvOverview): string {
     }
   }
 
+function renderNetcheckCard(): string {
+  const nc = state.netcheck;
+  const loading = state.netcheckLoading;
+  let body = "";
+  if (loading && !nc) {
+    body = `<div class="muted-note" style="display:inline-flex;align-items:center;gap:6px"><span class="spinner"></span><span>${escapeHtml(t("diag.netcheck_loading"))}</span></div>`;
+  } else if (!nc) {
+    body = `<div class="muted-note">${escapeHtml(t("diag.netcheck_unavailable"))}</div>`;
+  } else if (!nc.available) {
+    body = `<span class="badge badge-err">${escapeHtml(nc.error || t("diag.netcheck_unavailable"))}</span>`;
+  } else {
+    const natBadge =
+      nc.mappingVariesByDestIp === false
+        ? `<span class="badge badge-ok">${escapeHtml(t("diag.netcheck_nat_easy"))}</span>`
+        : nc.mappingVariesByDestIp === true
+        ? `<span class="badge badge-warn">${escapeHtml(t("diag.netcheck_nat_hard"))}</span>`
+        : `<span class="badge badge-muted">${escapeHtml(t("diag.netcheck_nat_unknown"))}</span>`;
+    const portMapOn = nc.upnp || nc.pmp || nc.pcp;
+    const derpText = nc.preferredDerpCode
+      ? `${nc.preferredDerpCode.toUpperCase()}${nc.preferredDerpMs != null ? ` ${nc.preferredDerpMs}ms` : ""}`
+      : "-";
+    const tipsHtml = nc.tipCodes
+      .map((code) => {
+        const isGood = code === "p2p_optimal";
+        return `<li class="netcheck-tip ${isGood ? "ok" : ""}">${escapeHtml(t(`diag.tip.${code}`))}</li>`;
+      })
+      .join("");
+    body = `
+      <div class="netcheck-grid">
+        <span class="badge ${nc.udp ? "badge-ok" : "badge-err"}">${escapeHtml(t("diag.netcheck_udp"))}: ${nc.udp ? "✓" : "✕"}</span>
+        <span class="badge ${nc.ipv4 ? "badge-ok" : "badge-muted"}">${escapeHtml(t("diag.netcheck_ipv4"))}: ${nc.ipv4 ? "✓" : "—"}</span>
+        <span class="badge ${nc.ipv6 ? "badge-ok" : "badge-warn"}">${escapeHtml(t("diag.netcheck_ipv6"))}: ${nc.ipv6 ? "✓" : "—"}</span>
+        ${natBadge}
+        <span class="badge ${portMapOn ? "badge-ok" : "badge-muted"}">${escapeHtml(t("diag.netcheck_portmap"))}: ${portMapOn ? "✓" : "—"}</span>
+        <span class="badge badge-muted">${escapeHtml(t("diag.netcheck_derp"))}: <strong class="mono">${escapeHtml(derpText)}</strong></span>
+      </div>
+      ${tipsHtml ? `<ul class="netcheck-tips">${tipsHtml}</ul>` : ""}
+    `;
+  }
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("diag.netcheck_title"))}</h2>
+        <button class="btn btn-sm" data-action="run-netcheck" ${loading ? "disabled" : ""}>${btnContent(loading, t("diag.netcheck_btn"))}</button>
+      </div>
+      ${body}
+    </div>
+  `;
+}
+
   return `
     <div class="page-header">
       <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
@@ -1602,11 +1696,17 @@ function renderDiagnostics(env: EnvOverview): string {
       ${peerRows}
     </div>
 
+    ${renderNetcheckCard()}
+
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("diag.proxy_title"))}</h2>
         ${proxyHeaderRight}
       </div>
+      <label class="check-row" style="margin-bottom:10px;font-size:12.5px">
+        <input type="checkbox" id="diag-include-custom-hosts" ${state.diagIncludeCustomHosts ? "checked" : ""} />
+        <span>${escapeHtml(t("diag.include_custom_hosts"))}</span>
+      </label>
       ${proxyBody}
     </div>
   `;
@@ -2052,11 +2152,30 @@ function renderSettings(): string {
           <div class="field">
             <label for="set-ext-editor">${escapeHtml(t("settings.external_editor"))}</label>
             <select id="set-ext-editor">
-              <option value="system" ${(state.config.externalEditorPreset || "system") === "system" ? "selected" : ""}>${escapeHtml(t("settings.ext_editor.system"))}</option>
-              <option value="vscode" ${state.config.externalEditorPreset === "vscode" ? "selected" : ""}>VS Code</option>
-              <option value="notepadpp" ${state.config.externalEditorPreset === "notepadpp" ? "selected" : ""}>Notepad++</option>
-              <option value="custom" ${state.config.externalEditorPreset === "custom" ? "selected" : ""}>${escapeHtml(t("settings.ext_editor.custom"))}</option>
+              ${(() => {
+                const cur = state.config.externalEditorPreset || "system";
+                const validCur =
+                  cur === "system" ||
+                  cur === "custom" ||
+                  state.detectedEditors.some((e) => e.id === cur)
+                    ? cur
+                    : "system";
+                const opts = [
+                  `<option value="system" ${validCur === "system" ? "selected" : ""}>${escapeHtml(t("settings.ext_editor.system"))}</option>`,
+                  ...state.detectedEditors.map(
+                    (ed) =>
+                      `<option value="${escapeHtml(ed.id)}" ${validCur === ed.id ? "selected" : ""}>${escapeHtml(ed.label)}</option>`
+                  ),
+                  `<option value="custom" ${validCur === "custom" ? "selected" : ""}>${escapeHtml(t("settings.ext_editor.custom"))}</option>`,
+                ];
+                return opts.join("");
+              })()}
             </select>
+            ${
+              state.detectedEditors.length === 0
+                ? `<span style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("settings.ext_editor.none_detected"))}</span>`
+                : ""
+            }
           </div>
           <div class="field ${(state.config.externalEditorPreset || "system") === "custom" ? "" : "hidden"}" id="set-ext-editor-path-wrap">
             <label for="set-ext-editor-path">${escapeHtml(t("settings.ext_editor.custom_path"))}</label>
@@ -2578,7 +2697,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.10")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.1")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2899,6 +3018,12 @@ function bindEvents() {
     await refreshAll(false);
   });
 
+  const diagIncludeCustom = document.getElementById("diag-include-custom-hosts") as HTMLInputElement | null;
+  diagIncludeCustom?.addEventListener("change", () => {
+    state.diagIncludeCustomHosts = diagIncludeCustom.checked;
+    void refreshDiagnostics(false);
+  });
+
   const setExtEditor = document.getElementById("set-ext-editor") as HTMLSelectElement | null;
   setExtEditor?.addEventListener("change", async () => {
     const preset = setExtEditor.value || "system";
@@ -2989,7 +3114,14 @@ function bindEvents() {
         }
       }
       if (sec === "vault") {
-        void invoke<VaultSnapshot>("vault_get_snapshot").then((snap) => {
+        void invoke<DetectedEditor[]>("detect_external_editors")
+    .then((list) => {
+      state.detectedEditors = list;
+      if (state.tab === "settings" && state.settingsSection === "environment") render();
+    })
+    .catch(() => {});
+
+  void invoke<VaultSnapshot>("vault_get_snapshot").then((snap) => {
           state.vault = snap;
           if (state.tab === "settings" && state.settingsSection === "vault") render();
         });
@@ -3464,6 +3596,10 @@ function bindEvents() {
         await refreshAll({ pingPeers: true });
         return;
       }
+      if (action === "run-netcheck") {
+        void refreshNetcheck();
+        return;
+      }
       if (action === "refresh-diag") {
         bootPollAttempts = 0;
         void refreshDiagnostics();
@@ -3824,7 +3960,14 @@ async function bootstrap() {
 
   window.setInterval(() => {
     if (state.vault.status.masterProtected && state.vault.status.unlocked) {
-      void invoke<VaultSnapshot>("vault_get_snapshot")
+      void invoke<DetectedEditor[]>("detect_external_editors")
+    .then((list) => {
+      state.detectedEditors = list;
+      if (state.tab === "settings" && state.settingsSection === "environment") render();
+    })
+    .catch(() => {});
+
+  void invoke<VaultSnapshot>("vault_get_snapshot")
         .then((snap) => {
           if (!snap.status.unlocked) {
             state.vault = snap;
@@ -3861,6 +4004,13 @@ async function bootstrap() {
   state.autostart = autostart;
   applyTheme(cfg.theme);
   await loadLocale(cfg.language);
+  void invoke<DetectedEditor[]>("detect_external_editors")
+    .then((list) => {
+      state.detectedEditors = list;
+      if (state.tab === "settings" && state.settingsSection === "environment") render();
+    })
+    .catch(() => {});
+
   void invoke<VaultSnapshot>("vault_get_snapshot")
     .then((snap) => {
       state.vault = snap;
@@ -3897,7 +4047,9 @@ async function bootstrap() {
     const port = state.overview?.rustdesk.directAccessPort ?? cfg.defaultPort;
     const [health, diag] = await Promise.all([
       invoke<SystemHealthResult>("get_system_health", { port }),
-      invoke<ClashBypassSnippets>("get_network_diagnostics"),
+      invoke<ClashBypassSnippets>("get_network_diagnostics", {
+        includeCustomHosts: state.diagIncludeCustomHosts,
+      }),
     ]);
     syncDiagnosticsSelection(diag);
     if (state.overview) {

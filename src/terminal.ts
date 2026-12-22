@@ -114,7 +114,7 @@ let homeSort: "online" | "recent" | "name" = "online";
 const expandedHosts = new Set<string>();
 const hostChannelFilter = new Map<string, string>();
 let pendingPrefill: {
-  protocol: "ssh" | "rdp";
+  protocol: "direct" | "rdp" | "ssh";
   hostname: string;
   host: string;
   port: number;
@@ -162,7 +162,7 @@ interface KnownHostChoice {
   isCustomHost: boolean;
 }
 
-function collectKnownHostChoices(protocol: "ssh" | "rdp"): KnownHostChoice[] {
+function collectKnownHostChoices(protocol: "direct" | "rdp" | "ssh"): KnownHostChoice[] {
   const peers = callbacks?.getPeers() ?? [];
   const sessionsList = callbacks?.getVault()?.sessions ?? [];
   const choices: KnownHostChoice[] = [];
@@ -170,7 +170,7 @@ function collectKnownHostChoices(protocol: "ssh" | "rdp"): KnownHostChoice[] {
 
   for (const p of peers) {
     const ports = callbacks?.getPeerPorts(p.hostname) ?? { rustdesk: 21118, rdp: 3389, ssh: 22 };
-    const port = protocol === "rdp" ? ports.rdp : ports.ssh;
+    const port = protocol === "direct" ? ports.rustdesk : protocol === "rdp" ? ports.rdp : ports.ssh;
     const displayName = callbacks?.getHostDisplayName(p.hostname, p.hostname) || p.hostname;
     const key = `ts:${p.tailscaleIp}:${port}`;
     if (seen.has(key)) continue;
@@ -2927,8 +2927,9 @@ function renderConnectModal() {
   }
 
   const proto = pendingPrefill.protocol || "ssh";
+  const isDirect = proto === "direct";
   const isRdp = proto === "rdp";
-  const defaultPort = isRdp ? 3389 : 22;
+  const defaultPort = isDirect ? 21118 : isRdp ? 3389 : 22;
 
   const vault = callbacks?.getVault();
   const vaultUnlocked = vault?.status.unlocked !== false;
@@ -3097,7 +3098,15 @@ function renderConnectModal() {
         </div>
       `;
 
-  const bodyFieldsHtml = isRdp
+  const bodyFieldsHtml = isDirect
+    ? `
+        <div class="field">
+          <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
+          <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(pendingPrefill.hostname || pendingPrefill.host || "host")}" />
+        </div>
+        <div class="muted-note" style="font-size:12px">${esc(t("term.direct_hint"))}</div>
+      `
+    : isRdp
     ? `
         <div class="field">
           <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
@@ -3147,14 +3156,15 @@ function renderConnectModal() {
       <div class="modal-dialog" style="width:min(480px,calc(100vw - 32px))">
         <div class="modal-head">
           <div>
-            <h3 class="modal-title">${esc(isRdp ? t("term.rdp_connect_title") : t("term.connect_title"))}</h3>
+            <h3 class="modal-title">${esc(t("term.new_connect_title"))}</h3>
           </div>
           <button class="icon-btn" id="term-modal-close" aria-label="Close">×</button>
         </div>
         <form class="modal-body" id="term-connect-form">
           <div class="auth-seg-tabs" role="tablist">
-            <button type="button" class="auth-seg-btn ${!isRdp ? "active" : ""}" data-proto-tab="ssh">${esc(t("term.proto_tab_ssh"))}</button>
+            <button type="button" class="auth-seg-btn ${isDirect ? "active" : ""}" data-proto-tab="direct">${esc(t("term.proto_tab_direct"))}</button>
             <button type="button" class="auth-seg-btn ${isRdp ? "active" : ""}" data-proto-tab="rdp">${esc(t("term.proto_tab_rdp"))}</button>
+            <button type="button" class="auth-seg-btn ${!isDirect && !isRdp ? "active" : ""}" data-proto-tab="ssh">${esc(t("term.proto_tab_ssh"))}</button>
           </div>
           <div class="field">
             <label for="connect-host-picker">${esc(t("term.host_picker_label"))}</label>
@@ -3175,17 +3185,21 @@ function renderConnectModal() {
             <input type="checkbox" id="ssh-save-session" checked />
             <span>${esc(t("term.save_to_home"))}</span>
           </label>
-          <div class="lock-hint-row">
-            <label class="check-row" style="font-size:12.5px;${!vaultUnlocked ? "opacity:0.7" : ""}">
-              <input type="checkbox" id="ssh-save-secret" ${!vaultUnlocked ? "disabled" : "checked"} />
-              <span>${esc(!vaultUnlocked ? t("term.save_secret_locked_hint") : t("term.save_secret_to_vault"))}</span>
-            </label>
-            ${!vaultUnlocked ? `<button type="button" class="btn btn-sm" id="ssh-open-vault">${esc(t("vault.btn_open_settings"))}</button>` : ""}
-          </div>
+          ${
+            isDirect
+              ? ""
+              : `<div class="lock-hint-row">
+                  <label class="check-row" style="font-size:12.5px;${!vaultUnlocked ? "opacity:0.7" : ""}">
+                    <input type="checkbox" id="ssh-save-secret" ${!vaultUnlocked ? "disabled" : "checked"} />
+                    <span>${esc(!vaultUnlocked ? t("term.save_secret_locked_hint") : t("term.save_secret_to_vault"))}</span>
+                  </label>
+                  ${!vaultUnlocked ? `<button type="button" class="btn btn-sm" id="ssh-open-vault">${esc(t("vault.btn_open_settings"))}</button>` : ""}
+                </div>`
+          }
           ${connectError ? `<div class="badge badge-err" style="white-space:normal;padding:7px 10px">${esc(connectError)}</div>` : ""}
           <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
             <button type="button" class="btn" id="term-modal-cancel">${esc(t("term.btn_cancel"))}</button>
-            <button type="submit" class="btn btn-primary" ${connecting ? "disabled" : ""}>${esc(isRdp ? t("term.rdp_btn_launch") : connecting ? t("term.connecting") : t("term.btn_connect"))}</button>
+            <button type="submit" class="btn btn-primary" ${connecting ? "disabled" : ""}>${esc(isDirect ? t("term.direct_btn_launch") : isRdp ? t("term.rdp_btn_launch") : connecting ? t("term.connecting") : t("term.btn_connect"))}</button>
           </div>
         </form>
       </div>
@@ -3226,15 +3240,24 @@ function renderConnectModal() {
   modal.querySelectorAll<HTMLElement>("[data-proto-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       captureDraft();
-      const next = btn.dataset.protoTab as "ssh" | "rdp";
+      const next = btn.dataset.protoTab as "direct" | "rdp" | "ssh";
       if (next === pendingPrefill.protocol) return;
+      const isDefaultPort =
+        !pendingPrefill.port ||
+        pendingPrefill.port === 22 ||
+        pendingPrefill.port === 3389 ||
+        pendingPrefill.port === 21118;
       pendingPrefill.protocol = next;
-      if (next === "rdp") {
-        if (pendingPrefill.port === 22 || !pendingPrefill.port) pendingPrefill.port = 3389;
+      if (next === "direct") {
+        if (isDefaultPort) pendingPrefill.port = 21118;
+        pendingPrefill.deviceKeyId = "";
+        pendingPrefill.keyPath = "";
+      } else if (next === "rdp") {
+        if (isDefaultPort) pendingPrefill.port = 3389;
         pendingPrefill.deviceKeyId = "";
         pendingPrefill.keyPath = "";
       } else {
-        if (pendingPrefill.port === 3389 || !pendingPrefill.port) pendingPrefill.port = 22;
+        if (isDefaultPort) pendingPrefill.port = 22;
       }
       connectError = "";
       renderConnectModal();
@@ -3448,6 +3471,39 @@ function renderConnectModal() {
       defaultPort,
       customLabel
     );
+
+    if (isDirect) {
+      if (saveToHome) {
+        try {
+          const snap = await invoke<VaultSnapshot>("vault_save_session", {
+            session: {
+              id: "",
+              host,
+              hostname: ownership.hostname,
+              protocol: "direct",
+              port,
+              username: "",
+              label: customLabel || ownership.hostname,
+              authType: "auto",
+              credentialId: null,
+              deviceKeyId: null,
+              isCustomHost: ownership.isCustomHost,
+              linkedHost: ownership.linkedHost,
+              startupShell: null,
+              updatedAt: 0,
+            },
+          });
+          callbacks?.setVault(snap);
+          if (ownership.isCustomHost) callbacks?.onProbeEndpoints();
+        } catch {
+          // Non-fatal if vault is locked
+        }
+      }
+      closeModal();
+      renderHomePane();
+      callbacks?.onConnectDirectTarget(host, port);
+      return;
+    }
 
     if (isRdp) {
       if (saveSecret && !credentialId && username && password) {
@@ -4243,7 +4299,7 @@ export function applyTerminalFontSize(size: number) {
 }
 
 export async function openTerminalConnectModal(prefill?: {
-  protocol?: "ssh" | "rdp";
+  protocol?: "direct" | "rdp" | "ssh";
   hostname?: string;
   ip?: string;
   port?: number;
@@ -4254,7 +4310,8 @@ export async function openTerminalConnectModal(prefill?: {
   isCustomHost?: boolean;
   linkedHost?: string | null;
 }) {
-  const protocol: "ssh" | "rdp" = prefill?.protocol === "rdp" ? "rdp" : "ssh";
+  const protocol: "direct" | "rdp" | "ssh" =
+    prefill?.protocol === "direct" ? "direct" : prefill?.protocol === "rdp" ? "rdp" : "ssh";
   const host = prefill?.ip ?? "";
   const hostname = prefill?.hostname ?? "";
   const saved = hostname ? callbacks?.getSavedSshPrefs(hostname) : undefined;
@@ -4296,7 +4353,7 @@ export async function openTerminalConnectModal(prefill?: {
       ? vault?.deviceKeys.find((k) => k.host === host || (hostname && k.host === hostname))
       : undefined;
   const effectiveUser =
-    protocol === "rdp"
+    protocol === "rdp" || protocol === "direct"
       ? prefill?.username ?? ""
       : prefill?.username ?? saved?.user ?? hint.matchedUser ?? rawMatchedKey?.username ?? "";
   const matchedDeviceKey =
@@ -4320,7 +4377,7 @@ export async function openTerminalConnectModal(prefill?: {
   );
   const candidates = hint.candidates ?? [];
   const matchedKeyForUser =
-    protocol === "rdp" || prefill?.credentialId
+    protocol !== "ssh" || prefill?.credentialId
       ? ""
       : matchConfigKeyForUser(candidates, effectiveUser);
 
@@ -4331,7 +4388,8 @@ export async function openTerminalConnectModal(prefill?: {
       (vault?.sessions ?? []).some((s) => s.host === host && s.linkedHost === p.hostname)
   );
   const targetOs = matchedPeer?.os ?? "";
-  const defaultPort = protocol === "rdp" ? 3389 : saved?.port ?? hint.matchedPort ?? 22;
+  const defaultPort =
+    protocol === "direct" ? 21118 : protocol === "rdp" ? 3389 : saved?.port ?? hint.matchedPort ?? 22;
 
   pendingPrefill = {
     protocol,
@@ -4346,8 +4404,8 @@ export async function openTerminalConnectModal(prefill?: {
     // Only prefill a ~/.ssh/config key whose User matches effectiveUser (or is unpinned).
     keyPath: matchedKeyForUser,
     detectedKeys: mergedKeys,
-    credentialId: prefill?.credentialId ?? "",
-    deviceKeyId: protocol === "rdp" ? "" : prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
+    credentialId: protocol === "direct" ? "" : prefill?.credentialId ?? "",
+    deviceKeyId: protocol !== "ssh" ? "" : prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
     isCustomHost: prefill?.isCustomHost ?? false,
     linkedHost: prefill?.linkedHost ?? matchedPeer?.hostname ?? null,
     configCandidates: candidates,
