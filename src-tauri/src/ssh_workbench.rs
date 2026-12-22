@@ -1,8 +1,8 @@
 use crate::models::{
     SftpEntry, SftpEntryDetails, SftpExternalModifiedEvent, SftpExternalWatchInfo, SftpListResult,
-    SshClosedEvent, SshConfigHint, SshConnectRequest, SshConnectResponse, SshDiskMetric,
-    SshDisplayProbeRequest, SshDisplayProbeResult, SshDisplayStateEvent, SshMetricsEvent,
-    SshOutputEvent, SshTunnelInfo,
+    SshClosedEvent, SshConfigCandidate, SshConfigHint, SshConnectRequest, SshConnectResponse,
+    SshDiskMetric, SshDisplayProbeRequest, SshDisplayProbeResult, SshDisplayStateEvent,
+    SshMetricsEvent, SshOutputEvent, SshTunnelInfo,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -368,6 +368,7 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
     let ip_low = host_ip.trim().to_ascii_lowercase();
     let hn_low = hostname.trim().to_ascii_lowercase();
     let mut hint = SshConfigHint::default();
+    let mut other_users: Vec<String> = Vec::new();
 
     for b in blocks {
         if b.patterns.iter().any(|p| p == "*") {
@@ -381,15 +382,37 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
         let hn_match = b
             .host_name
             .as_deref()
-            .map(|h| !ip_low.is_empty() && h.trim().eq_ignore_ascii_case(&ip_low))
+            .map(|h| {
+                let hl = h.trim().to_ascii_lowercase();
+                (!ip_low.is_empty() && hl == ip_low)
+                    || (!hn_low.is_empty() && (hl == hn_low || hn_low.contains(&hl)))
+            })
             .unwrap_or(false);
 
         if host_match || hn_match {
             if hint.matched_user.is_none() {
-                hint.matched_user = b.user;
+                hint.matched_user = b.user.clone();
             }
             if hint.matched_port.is_none() {
                 hint.matched_port = b.port;
+            }
+            let first_expanded = b
+                .identity_files
+                .first()
+                .map(|f| expand_tilde(f).to_string_lossy().to_string());
+            let alias = b.patterns.first().cloned().unwrap_or_default();
+            hint.candidates.push(SshConfigCandidate {
+                alias,
+                host_name: b.host_name.clone(),
+                user: b.user.clone(),
+                port: b.port,
+                identity_file: first_expanded,
+            });
+            if let Some(ref u) = b.user {
+                let trimmed = u.trim();
+                if !trimmed.is_empty() && !hint.known_users.iter().any(|x| x == trimmed) {
+                    hint.known_users.push(trimmed.to_string());
+                }
             }
             for f in b.identity_files {
                 let expanded = expand_tilde(&f).to_string_lossy().to_string();
@@ -397,9 +420,18 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
                     hint.identity_files.push(expanded);
                 }
             }
+        } else if let Some(ref u) = b.user {
+            let trimmed = u.trim();
+            if !trimmed.is_empty()
+                && !hint.known_users.iter().any(|x| x == trimmed)
+                && !other_users.iter().any(|x| x == trimmed)
+            {
+                other_users.push(trimmed.to_string());
+            }
         }
     }
 
+    hint.known_users.extend(other_users);
     hint
 }
 
@@ -1906,5 +1938,34 @@ DSK:/ 95%
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(sanitize_temp_filename("a/b:c*d.txt"), "a_b_c_d.txt");
+    }
+
+    #[test]
+    fn parses_multi_user_ssh_config_blocks() {
+        let cfg = r#"
+Host demo-admin
+    HostName 100.64.0.10
+    User alice
+    IdentityFile ~/.ssh/id_ed25519_demo
+
+Host demo-user
+    HostName 100.64.0.10
+    User bob
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519_demo
+
+Host other-box
+    HostName 100.64.0.20
+    User carol
+"#;
+        let hint = parse_ssh_config_text(cfg, "100.64.0.10", "demo-server");
+        assert_eq!(hint.matched_user.as_deref(), Some("alice"));
+        assert_eq!(hint.candidates.len(), 2);
+        assert_eq!(hint.candidates[0].alias, "demo-admin");
+        assert_eq!(hint.candidates[0].user.as_deref(), Some("alice"));
+        assert_eq!(hint.candidates[1].alias, "demo-user");
+        assert_eq!(hint.candidates[1].user.as_deref(), Some("bob"));
+        assert_eq!(hint.candidates[1].port, Some(2222));
+        assert_eq!(hint.known_users, vec!["alice", "bob", "carol"]);
     }
 }

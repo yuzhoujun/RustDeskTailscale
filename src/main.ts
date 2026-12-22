@@ -1963,7 +1963,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.5")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.6")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -2255,6 +2255,11 @@ function ensureLayoutShell() {
         preset: state.config.externalEditorPreset || "system",
         path: state.config.externalEditorPath || "",
       }),
+      openVaultSettings: () => {
+        state.tab = "settings";
+        state.settingsSection = "vault";
+        render();
+      },
       isPeerHeadless: (hostname) => !!state.config.headlessPeers?.[hostname],
       togglePeerHeadless: (hostname) => {
         const next = {
@@ -2418,7 +2423,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.5")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.6")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>

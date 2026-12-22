@@ -1226,10 +1226,12 @@ $ed = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').Ed
 $port = if ($rdp -and $rdp.PortNumber) { [int]$rdp.PortNumber } else { 3389 }
 $denied = if ($ts -and $null -ne $ts.fDenyTSConnections) { [int]$ts.fDenyTSConnections } else { 1 }
 $isHome = ($ed -match '^Core')
+$listening = (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -gt 0)
 [pscustomobject]@{
     supported = (-not $isHome)
     installed = ($null -ne $svc)
-    running = ($svc -and $svc.Status -eq 'Running' -and $denied -eq 0)
+    running = ($svc -and $svc.Status -eq 'Running' -and $denied -eq 0 -and $listening)
+    listening = $listening
     port = $port
     edition = "$ed"
     denied = $denied
@@ -1245,12 +1247,16 @@ $isHome = ($ed -match '^Core')
                 let supported = v.get("supported").and_then(|x| x.as_bool()).unwrap_or(true);
                 let installed = v.get("installed").and_then(|x| x.as_bool()).unwrap_or(false);
                 let running = v.get("running").and_then(|x| x.as_bool()).unwrap_or(false);
+                let listening = v.get("listening").and_then(|x| x.as_bool()).unwrap_or(false);
+                let denied = v.get("denied").and_then(|x| x.as_u64()).unwrap_or(1);
                 let port = v.get("port").and_then(|x| x.as_u64()).unwrap_or(3389) as u16;
                 let ed = v.get("edition").and_then(|x| x.as_str()).unwrap_or("");
                 let details = if !supported {
                     format!("Windows {} does not support hosting native RDP.", ed)
                 } else if running {
-                    format!("Remote Desktop (TermService) is enabled on port {}.", port)
+                    format!("Remote Desktop (TermService) is listening on port {}.", port)
+                } else if denied == 0 && !listening {
+                    format!("Remote Desktop is enabled, but port {} is not listening yet. Click Enable to restart TermService.", port)
                 } else {
                     format!("Remote Desktop is disabled (port {}).", port)
                 };
@@ -1284,8 +1290,16 @@ if ($ed -match '^Core') {{
 $rdp = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -ErrorAction SilentlyContinue
 $port = if ($rdp -and $rdp.PortNumber) {{ [int]$rdp.PortNumber }} else {{ 3389 }}
 Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+$wmi = Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TerminalServiceSetting -ErrorAction SilentlyContinue
+if ($wmi) {{
+    Invoke-CimMethod -InputObject $wmi -MethodName SetAllowTSConnections -Arguments @{{ AllowTSConnections = 1; ModifyFirewallException = 0 }} -ErrorAction SilentlyContinue | Out-Null
+}}
 Set-Service -Name TermService -StartupType Automatic
-Start-Service TermService
+try {{
+    Restart-Service -Name TermService -Force -ErrorAction Stop
+}} catch {{
+    Start-Service -Name TermService -ErrorAction SilentlyContinue
+}}
 if ({ts_fw}) {{
     $tailscaleCidrs = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
     Get-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
@@ -1294,7 +1308,19 @@ if ({ts_fw}) {{
     New-NetFirewallRule -DisplayName 'RustDeskTailscale - RDP (Tailscale Only)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
     New-NetFirewallRule -DisplayName 'RustDeskTailscale - RDP UDP (Tailscale Only)' -Direction Inbound -Action Allow -Protocol UDP -LocalPort $port -RemoteAddress $tailscaleCidrs -Profile Any | Out-Null
 }}
-Write-Result $true "Remote Desktop enabled on port $port." $null
+$listening = $false
+for ($i = 0; $i -lt 6; $i++) {{
+    if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -gt 0) {{
+        $listening = $true
+        break
+    }}
+    Start-Sleep -Milliseconds 500
+}}
+if ($listening) {{
+    Write-Result $true "Remote Desktop enabled and listening on port $port." $null
+}} else {{
+    Write-Result $false "Remote Desktop configured, but port $port is not listening yet. Try restarting Windows or checking TermService." $null
+}}
 "#,
         ts_fw = if tailscale_only_fw { "$true" } else { "$false" }
     );

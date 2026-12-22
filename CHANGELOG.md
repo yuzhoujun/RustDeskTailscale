@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha.6] - 2026-12-22
+
+### Fixed
+- **Windows RDP Enable Restart & Real Listener Verification**: `install_rdp_server` now invokes `Win32_TerminalServiceSetting.SetAllowTSConnections(1,0)` best-effort, restarts `TermService -Force` so TCP port 3389 actually binds when the service was already running, and polls up to 3s for real listener confirmation. `get_rdp_server_status` now checks `Get-NetTCPConnection -State Listen` so it never reports a non-listening RDP port as running.
+- **SFTP "Follow terminal folder" Now Works Out-of-the-Box**: Upgraded directory tracking from OSC 7-only to 3-tier parsing (**OSC 7** → **OSC 0/2 window title** → **POSIX shell prompt fallback**) with `~` expansion against the session home directory, a 1 KB rolling tail buffer, 250 ms debounce, and silent SFTP refresh so Ubuntu/Debian hosts work without modifying `.bashrc`.
+- **Vault Locked vs Empty Dropdown State & Consistent Username Sync**: Disabled credential/key dropdowns in the SSH Connect modal now display **Locked** instead of misleadingly saying empty when the vault is locked. Selecting a saved credential or device key now consistently updates the username field across both Connect and Add/Edit Session modals.
+
+### Added
+- **Multi-User `~/.ssh/config` Preset & Quick User Switch Dropdown**: `parse_ssh_config_text` now returns all matching host blocks (`candidates`) and deduplicated `knownUsers` (matching MagicDNS `HostName` as well). The SSH Connect modal displays a **SSH Config / Quick User** selector + `<datalist>` autocomplete whenever multiple users or host entries exist, and automatically syncs the username when switching to a local key bound to an unambiguous config entry.
+- **Quick-Jump Buttons to `Settings → Credentials & Keys`**: Added **Open Credentials & Keys** buttons directly on Terminal Home locked/soft-locked banners, inside the SSH Connect modal's locked-save hint, and inside the Add/Edit Session modal when credentials are locked.
+
 ## [0.6.0-alpha.5] - 2026-12-22
 
 ### Added

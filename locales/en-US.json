@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-alpha.5",
+    "version": "0.6.0-alpha.6",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -475,5 +475,8 @@
   "term.ext_mod_cancel": "Cancel",
   "term.ext_mod_cancelled": "Stopped watching external file. Remote file was not overwritten.",
   "term.local_shell_btn": "Local Shell",
-  "term.local_shell_none": "No local shell detected on this system."
+  "term.local_shell_none": "No local shell detected on this system.",
+  "vault.btn_open_settings": "Open Credentials & Keys",
+  "term.ssh_config_preset": "SSH Config / Quick User",
+  "term.ssh_config_preset_none": "Switch preset or type username below..."
 }

@@ -406,6 +406,16 @@ pub struct PeerProbeResult {
     pub ssh_open: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigCandidate {
+    pub alias: String,
+    pub host_name: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SshConfigHint {
@@ -413,6 +423,10 @@ pub struct SshConfigHint {
     pub matched_port: Option<u16>,
     pub matched_key: Option<String>,
     pub identity_files: Vec<String>,
+    #[serde(default)]
+    pub candidates: Vec<SshConfigCandidate>,
+    #[serde(default)]
+    pub known_users: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

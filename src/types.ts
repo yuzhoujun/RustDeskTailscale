@@ -229,11 +229,21 @@ export interface PeerProbeResult {
   sshOpen: boolean;
 }
 
+export interface SshConfigCandidate {
+  alias: string;
+  hostName: string | null;
+  user: string | null;
+  port: number | null;
+  identityFile: string | null;
+}
+
 export interface SshConfigHint {
   matchedUser: string | null;
   matchedPort: number | null;
   matchedKey: string | null;
   identityFiles: string[];
+  candidates?: SshConfigCandidate[];
+  knownUsers?: string[];
 }
 
 export interface SshConnectRequest {
