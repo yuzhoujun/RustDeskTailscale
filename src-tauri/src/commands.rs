@@ -2,12 +2,14 @@ use crate::config;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, EnvOverview, FirewallStatus, LocalePack,
-    LocaleSummary, OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus,
-    RdpServerStatus, RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput,
-    SavedSession, SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest,
+    LocaleSummary, LocalShellProfile, LocalShellStartRequest, LocalShellStartResponse,
+    OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus,
+    RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
+    SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint, SshConnectRequest,
     SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
     SystemHealthResult, TailscaleStatus, UpdateCheckResult, VaultLockPolicy, VaultSnapshot,
 };
+use crate::local_shell;
 use crate::network;
 use crate::platform;
 use crate::ssh_workbench;
@@ -28,6 +30,7 @@ pub struct AppState {
     pub ui_locale_hint: Mutex<Option<String>>,
     pub cached_peers: Mutex<Vec<PeerInfo>>,
     pub ssh: ssh_workbench::SshManager,
+    pub local_shell: local_shell::LocalShellManager,
     pub vault: vault::VaultManager,
 }
 
@@ -618,6 +621,94 @@ pub async fn sftp_read_text(
 }
 
 #[tauri::command]
+pub async fn sftp_write_text(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    state.ssh.sftp_write_text(&session_id, &path, &content).await
+}
+
+#[tauri::command]
+pub async fn sftp_open_external_edit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    remote_path: String,
+    editor_preset: String,
+    editor_path: String,
+) -> Result<SftpExternalWatchInfo, String> {
+    state
+        .ssh
+        .sftp_open_external_edit(app, &session_id, &remote_path, &editor_preset, &editor_path)
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_upload_external_edit(
+    state: State<'_, AppState>,
+    session_id: String,
+    watch_id: String,
+    remote_path: String,
+    temp_path: String,
+) -> Result<(), String> {
+    state
+        .ssh
+        .sftp_upload_external_edit(&session_id, &watch_id, &remote_path, &temp_path)
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_stop_external_watch(
+    state: State<'_, AppState>,
+    watch_id: String,
+) -> Result<(), String> {
+    state.ssh.sftp_stop_external_watch(&watch_id).await
+}
+
+#[tauri::command]
+pub fn list_local_shell_profiles() -> Vec<LocalShellProfile> {
+    local_shell::list_local_shell_profiles()
+}
+
+#[tauri::command]
+pub fn local_shell_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: LocalShellStartRequest,
+) -> Result<LocalShellStartResponse, String> {
+    state.local_shell.start(app, req)
+}
+
+#[tauri::command]
+pub fn local_shell_write(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    state.local_shell.write(&session_id, &data)
+}
+
+#[tauri::command]
+pub fn local_shell_resize(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.local_shell.resize(&session_id, cols, rows)
+}
+
+#[tauri::command]
+pub fn local_shell_close(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.local_shell.close(&session_id)
+}
+
+#[tauri::command]
 pub async fn sftp_download_entry(
     state: State<'_, AppState>,
     session_id: String,
@@ -827,6 +918,7 @@ pub async fn install_rdp_server(tailscale_only_fw: bool) -> Result<ActionResult,
 #[tauri::command]
 pub fn exit_application(app: AppHandle, state: State<AppState>) {
     state.exiting.store(true, Ordering::SeqCst);
+    state.local_shell.close_all();
     tauri::async_runtime::block_on(state.ssh.disconnect_all());
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.destroy();

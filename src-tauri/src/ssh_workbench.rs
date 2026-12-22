@@ -1,7 +1,8 @@
 use crate::models::{
-    SftpEntry, SftpEntryDetails, SftpListResult, SshClosedEvent, SshConfigHint, SshConnectRequest,
-    SshConnectResponse, SshDiskMetric, SshDisplayProbeRequest, SshDisplayProbeResult,
-    SshDisplayStateEvent, SshMetricsEvent, SshOutputEvent, SshTunnelInfo,
+    SftpEntry, SftpEntryDetails, SftpExternalModifiedEvent, SftpExternalWatchInfo, SftpListResult,
+    SshClosedEvent, SshConfigHint, SshConnectRequest, SshConnectResponse, SshDiskMetric,
+    SshDisplayProbeRequest, SshDisplayProbeResult, SshDisplayStateEvent, SshMetricsEvent,
+    SshOutputEvent, SshTunnelInfo,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -9,6 +10,7 @@ use russh::client::{self, Handle};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -123,12 +125,163 @@ struct TunnelEntry {
     task: tokio::task::JoinHandle<()>,
 }
 
+struct ExternalWatchEntry {
+    temp_path: PathBuf,
+    last_hash: Arc<Mutex<[u8; 32]>>,
+    stop: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
 struct SshSessionEntry {
+    host: String,
     handle: Arc<Handle<WorkbenchHandler>>,
     pty_tx: mpsc::UnboundedSender<PtyCmd>,
     sftp: Arc<Mutex<Option<SftpSession>>>,
     closed: Arc<AtomicBool>,
     tunnels: Arc<Mutex<HashMap<String, TunnelEntry>>>,
+    ext_watches: Arc<Mutex<HashMap<String, ExternalWatchEntry>>>,
+}
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn sanitize_temp_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "remote_file.txt".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn spawn_external_editor(temp_path: &Path, preset: &str, custom_path: &str) -> Result<(), String> {
+    let preset_norm = preset.trim().to_ascii_lowercase();
+    let custom = custom_path.trim();
+
+    if preset_norm == "custom" && !custom.is_empty() {
+        let mut cmd = std::process::Command::new(custom);
+        cmd.arg(temp_path);
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch custom editor '{}': {}", custom, e))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if preset_norm == "vscode" {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                candidates.push(
+                    PathBuf::from(local_app)
+                        .join("Programs")
+                        .join("Microsoft VS Code")
+                        .join("Code.exe"),
+                );
+            }
+            candidates.push(PathBuf::from(
+                r"C:\Program Files\Microsoft VS Code\Code.exe",
+            ));
+            for c in candidates {
+                if c.is_file() {
+                    std::process::Command::new(&c)
+                        .arg(temp_path)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch VS Code: {}", e))?;
+                    return Ok(());
+                }
+            }
+            let mut cmd = std::process::Command::new("cmd.exe");
+            cmd.args(["/C", "code"]).arg(temp_path);
+            crate::tailscale::configure_hidden_command(&mut cmd);
+            cmd.spawn()
+                .map(|_| ())
+                .map_err(|e| format!("VS Code not found on this machine: {}", e))?;
+            return Ok(());
+        }
+        if preset_norm == "notepadpp" {
+            let candidates = [
+                PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"),
+                PathBuf::from(r"C:\Program Files (x86)\Notepad++\notepad++.exe"),
+            ];
+            for c in candidates {
+                if c.is_file() {
+                    std::process::Command::new(&c)
+                        .arg(temp_path)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch Notepad++: {}", e))?;
+                    return Ok(());
+                }
+            }
+            std::process::Command::new("notepad++.exe")
+                .arg(temp_path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Notepad++ not found on this machine: {}", e))?;
+            return Ok(());
+        }
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/C", "start", ""]).arg(temp_path);
+        crate::tailscale::configure_hidden_command(&mut cmd);
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open file with system default editor: {}", e))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if preset_norm == "vscode" {
+            if std::process::Command::new("code")
+                .arg(temp_path)
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+            std::process::Command::new("open")
+                .args(["-a", "Visual Studio Code"])
+                .arg(temp_path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to launch VS Code: {}", e))?;
+            return Ok(());
+        }
+        std::process::Command::new("open")
+            .arg(temp_path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open file with system default editor: {}", e))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if preset_norm == "vscode" {
+            std::process::Command::new("code")
+                .arg(temp_path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to launch VS Code: {}", e))?;
+            return Ok(());
+        }
+        std::process::Command::new("xdg-open")
+            .arg(temp_path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open file with system default editor: {}", e))
+    }
 }
 
 pub struct SshManager {
@@ -700,13 +853,16 @@ impl SshManager {
         let closed = Arc::new(AtomicBool::new(false));
         let sftp_arc = Arc::new(Mutex::new(sftp_opt));
         let tunnels_arc = Arc::new(Mutex::new(HashMap::new()));
+        let ext_watches_arc = Arc::new(Mutex::new(HashMap::new()));
 
         let entry = Arc::new(SshSessionEntry {
+            host: host.clone(),
             handle: handle.clone(),
             pty_tx,
             sftp: sftp_arc,
             closed: closed.clone(),
             tunnels: tunnels_arc,
+            ext_watches: ext_watches_arc,
         });
 
         {
@@ -998,6 +1154,16 @@ impl SshManager {
                 t.stop.store(true, Ordering::SeqCst);
                 t.task.abort();
             }
+            let watches: Vec<ExternalWatchEntry> = {
+                let mut wg = e.ext_watches.lock().await;
+                wg.drain().map(|(_, w)| w).collect()
+            };
+            for w in watches {
+                w.stop.store(true, Ordering::SeqCst);
+                w.task.abort();
+                let _ = fs::remove_file(&w.temp_path);
+            }
+            let _ = fs::remove_dir_all(std::env::temp_dir().join("rdts_edit").join(session_id));
             let _ = e.pty_tx.send(PtyCmd::Close);
             let _ = e
                 .handle
@@ -1008,11 +1174,11 @@ impl SshManager {
     }
 
     pub async fn disconnect_all(&self) {
-        let entries: Vec<Arc<SshSessionEntry>> = {
+        let entries: Vec<(String, Arc<SshSessionEntry>)> = {
             let mut guard = self.sessions.lock().await;
-            guard.drain().map(|(_, v)| v).collect()
+            guard.drain().collect()
         };
-        for e in entries {
+        for (sid, e) in entries {
             e.closed.store(true, Ordering::SeqCst);
             let tunnels: Vec<TunnelEntry> = {
                 let mut tg = e.tunnels.lock().await;
@@ -1022,6 +1188,16 @@ impl SshManager {
                 t.stop.store(true, Ordering::SeqCst);
                 t.task.abort();
             }
+            let watches: Vec<ExternalWatchEntry> = {
+                let mut wg = e.ext_watches.lock().await;
+                wg.drain().map(|(_, w)| w).collect()
+            };
+            for w in watches {
+                w.stop.store(true, Ordering::SeqCst);
+                w.task.abort();
+                let _ = fs::remove_file(&w.temp_path);
+            }
+            let _ = fs::remove_dir_all(std::env::temp_dir().join("rdts_edit").join(&sid));
             let _ = e.pty_tx.send(PtyCmd::Close);
             let _ = e
                 .handle
@@ -1383,9 +1559,9 @@ impl SshManager {
             .metadata(path)
             .await
             .map_err(|e| format!("Failed to inspect file: {}", e))?;
-        const MAX_PREVIEW_BYTES: u64 = 512 * 1024;
+        const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
         if meta.size.unwrap_or(0) > MAX_PREVIEW_BYTES {
-            return Err("File is larger than 512 KB. Please download it instead.".to_string());
+            return Err("File is larger than 2 MB. Please download it or use an external editor.".to_string());
         }
         let bytes = sftp
             .read(path)
@@ -1395,6 +1571,202 @@ impl SshManager {
             return Err("Binary file cannot be previewed. Please download it instead.".to_string());
         }
         Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    pub async fn sftp_write_text(
+        &self,
+        session_id: &str,
+        path: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        let guard = entry.sftp.lock().await;
+        let sftp = guard
+            .as_ref()
+            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        sftp.write(path, content.as_bytes())
+            .await
+            .map_err(|e| format!("Failed to save file: {}", e))
+    }
+
+    pub async fn sftp_open_external_edit(
+        &self,
+        app: AppHandle,
+        session_id: &str,
+        remote_path: &str,
+        editor_preset: &str,
+        editor_path: &str,
+    ) -> Result<SftpExternalWatchInfo, String> {
+        let entry = self.get_entry(session_id).await?;
+        let bytes = {
+            let guard = entry.sftp.lock().await;
+            let sftp = guard
+                .as_ref()
+                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+            sftp.read(remote_path)
+                .await
+                .map_err(|e| format!("Failed to download remote file for editing: {}", e))?
+        };
+
+        let raw_name = remote_path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("remote_file.txt");
+        let safe_name = sanitize_temp_filename(raw_name);
+        let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let session_dir = std::env::temp_dir().join("rdts_edit").join(session_id);
+        fs::create_dir_all(&session_dir)
+            .map_err(|e| format!("Failed to create temp directory: {}", e))?;
+        let temp_path = session_dir.join(format!("{}_{}", seq, safe_name));
+        fs::write(&temp_path, &bytes)
+            .map_err(|e| format!("Failed to write temp file: {}", e))?;
+
+        let init_hash = sha256_bytes(&bytes);
+        let init_meta = fs::metadata(&temp_path).ok();
+        let init_mtime = init_meta.as_ref().and_then(|m| m.modified().ok());
+        let init_len = init_meta.as_ref().map(|m| m.len()).unwrap_or(bytes.len() as u64);
+
+        if let Err(err) = spawn_external_editor(&temp_path, editor_preset, editor_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(err);
+        }
+
+        let watch_id = format!("ext-{}-{}", std::process::id(), seq);
+        let last_hash = Arc::new(Mutex::new(init_hash));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let watch_id_loop = watch_id.clone();
+        let sid_loop = session_id.to_string();
+        let host_loop = entry.host.clone();
+        let rpath_loop = remote_path.to_string();
+        let tpath_loop = temp_path.clone();
+        let fname_loop = raw_name.to_string();
+        let last_hash_loop = last_hash.clone();
+        let stop_loop = stop.clone();
+        let closed_loop = entry.closed.clone();
+
+        let task = tokio::spawn(async move {
+            let mut last_mtime = init_mtime;
+            let mut last_len = init_len;
+            let mut last_emitted_hash = init_hash;
+            loop {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                if stop_loop.load(Ordering::SeqCst) || closed_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(meta) = fs::metadata(&tpath_loop) else {
+                    break;
+                };
+                let cur_mtime = meta.modified().ok();
+                let cur_len = meta.len();
+                if cur_mtime == last_mtime && cur_len == last_len {
+                    continue;
+                }
+                // Wait briefly for editors that truncate-then-write.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if stop_loop.load(Ordering::SeqCst) || closed_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(cur_bytes) = fs::read(&tpath_loop) else {
+                    continue;
+                };
+                if let Ok(meta2) = fs::metadata(&tpath_loop) {
+                    last_mtime = meta2.modified().ok();
+                    last_len = meta2.len();
+                } else {
+                    last_mtime = cur_mtime;
+                    last_len = cur_len;
+                }
+                let cur_hash = sha256_bytes(&cur_bytes);
+                let saved_hash = *last_hash_loop.lock().await;
+                if cur_hash == saved_hash {
+                    last_emitted_hash = cur_hash;
+                    continue;
+                }
+                if cur_hash != last_emitted_hash {
+                    last_emitted_hash = cur_hash;
+                    let _ = app.emit(
+                        "sftp-external-modified",
+                        SftpExternalModifiedEvent {
+                            watch_id: watch_id_loop.clone(),
+                            session_id: sid_loop.clone(),
+                            host: host_loop.clone(),
+                            remote_path: rpath_loop.clone(),
+                            temp_path: tpath_loop.to_string_lossy().to_string(),
+                            filename: fname_loop.clone(),
+                        },
+                    );
+                }
+            }
+        });
+
+        let info = SftpExternalWatchInfo {
+            watch_id: watch_id.clone(),
+            session_id: session_id.to_string(),
+            remote_path: remote_path.to_string(),
+            temp_path: temp_path.to_string_lossy().to_string(),
+            filename: raw_name.to_string(),
+        };
+        let mut wg = entry.ext_watches.lock().await;
+        wg.insert(
+            watch_id,
+            ExternalWatchEntry {
+                temp_path,
+                last_hash,
+                stop,
+                task,
+            },
+        );
+        Ok(info)
+    }
+
+    pub async fn sftp_upload_external_edit(
+        &self,
+        session_id: &str,
+        watch_id: &str,
+        remote_path: &str,
+        temp_path: &str,
+    ) -> Result<(), String> {
+        let bytes = fs::read(temp_path)
+            .map_err(|e| format!("Failed to read modified temp file: {}", e))?;
+        let new_hash = sha256_bytes(&bytes);
+        let entry = self.get_entry(session_id).await?;
+        {
+            let guard = entry.sftp.lock().await;
+            let sftp = guard
+                .as_ref()
+                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+            sftp.write(remote_path, &bytes)
+                .await
+                .map_err(|e| format!("Failed to upload modified file: {}", e))?;
+        }
+        let wg = entry.ext_watches.lock().await;
+        if let Some(w) = wg.get(watch_id) {
+            let mut lh = w.last_hash.lock().await;
+            *lh = new_hash;
+        }
+        Ok(())
+    }
+
+    pub async fn sftp_stop_external_watch(&self, watch_id: &str) -> Result<(), String> {
+        let entries: Vec<Arc<SshSessionEntry>> = {
+            let guard = self.sessions.lock().await;
+            guard.values().cloned().collect()
+        };
+        for e in entries {
+            let removed = {
+                let mut wg = e.ext_watches.lock().await;
+                wg.remove(watch_id)
+            };
+            if let Some(w) = removed {
+                w.stop.store(true, Ordering::SeqCst);
+                w.task.abort();
+                let _ = fs::remove_file(&w.temp_path);
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     pub async fn sftp_download_entry(
@@ -1524,5 +1896,15 @@ DSK:/ 95%
         let tx = m2.net_tx_mbps.unwrap();
         assert!((rx - 1.0).abs() < 0.05);
         assert!((tx - 0.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn sha256_bytes_detects_changes() {
+        let a = sha256_bytes(b"hello world");
+        let b = sha256_bytes(b"hello world");
+        let c = sha256_bytes(b"hello world!");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(sanitize_temp_filename("a/b:c*d.txt"), "a_b_c_d.txt");
     }
 }

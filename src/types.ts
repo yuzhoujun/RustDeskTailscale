@@ -34,6 +34,8 @@ export interface AppConfig {
   terminalFontSize: number;
   autoSshDisplayProbe: boolean;
   vaultLockPolicy?: VaultLockPolicy;
+  externalEditorPreset?: string;
+  externalEditorPath?: string;
 }
 
 export interface PeerInfo {
@@ -428,4 +430,53 @@ export interface SaveDeviceKeyInput {
   username: string;
   keyPath: string;
   passphrase?: string | null;
+}
+
+export interface SftpExternalWatchInfo {
+  watchId: string;
+  sessionId: string;
+  remotePath: string;
+  tempPath: string;
+  filename: string;
+}
+
+export interface SftpExternalModifiedEvent {
+  watchId: string;
+  sessionId: string;
+  host: string;
+  remotePath: string;
+  tempPath: string;
+  filename: string;
+}
+
+export interface LocalShellProfile {
+  id: string;
+  label: string;
+  program: string;
+  args: string[];
+  kind: string;
+}
+
+export interface LocalShellStartRequest {
+  profileId?: string | null;
+  program?: string | null;
+  args?: string[] | null;
+  cwd?: string | null;
+  cols: number;
+  rows: number;
+}
+
+export interface LocalShellStartResponse {
+  sessionId: string;
+  label: string;
+}
+
+export interface LocalShellOutputEvent {
+  sessionId: string;
+  dataB64: string;
+}
+
+export interface LocalShellClosedEvent {
+  sessionId: string;
+  reason: string;
 }

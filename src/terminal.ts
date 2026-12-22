@@ -5,11 +5,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import type {
+  LocalShellClosedEvent,
+  LocalShellOutputEvent,
+  LocalShellProfile,
+  LocalShellStartResponse,
   PeerInfo,
   PeerProbeResult,
   SavedSession,
   SftpEntry,
   SftpEntryDetails,
+  SftpExternalModifiedEvent,
+  SftpExternalWatchInfo,
   SftpListResult,
   SshClosedEvent,
   SshConfigHint,
@@ -30,6 +36,7 @@ interface WorkbenchCallbacks {
   getVault: () => VaultSnapshot;
   setVault: (snap: VaultSnapshot) => void;
   getTerminalFontSize: () => number;
+  getExternalEditorConfig: () => { preset: string; path: string };
   isPeerHeadless: (hostname: string) => boolean;
   togglePeerHeadless: (hostname: string) => void;
   onConnectDirect: (peer: PeerInfo) => void;
@@ -42,6 +49,7 @@ const HOME_TAB_ID = "__home__";
 
 interface TermSession {
   id: string;
+  kind: "ssh" | "local";
   label: string;
   hostname: string;
   host: string;
@@ -60,6 +68,15 @@ interface TermSession {
   fit: FitAddon;
   paneEl: HTMLDivElement;
 }
+
+type LineEnding = "crlf" | "lf" | "cr";
+
+let localProfiles: LocalShellProfile[] = [];
+const extModifiedQueue: SftpExternalModifiedEvent[] = [];
+let extPromptOpen = false;
+const autosaveWatches = new Set<string>();
+const autosaveSessions = new Set<string>();
+let activeEditorBeforeClose: (() => boolean) | null = null;
 
 let mountEl: HTMLElement | null = null;
 let callbacks: WorkbenchCallbacks | null = null;
@@ -137,7 +154,52 @@ const SFTP_ICONS = {
   tunnel: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
   monitor: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
   search: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+  filePlus: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>`,
+  edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
+  externalLink: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+  osWin: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M2 5.4l8.3-1.2v8H2V5.4zm9.3-1.3L22 2.5v9.7H11.3V4.1zM2 13.2h8.3v8L2 20v-6.8zm9.3 0H22v9.7l-10.7-1.6v-8.1z"/></svg>`,
+  osLinux: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 0-4 4v3c-1.8 1.8-3 4.2-3 6.5 0 2.5 1.5 3.5 3 3.5 1 0 2 .8 4 .8s3-.8 4-.8c1.5 0 3-1 3-3.5 0-2.3-1.2-4.7-3-6.5V6a4 4 0 0 0-4-4z"/><circle cx="10.5" cy="7" r=".6" fill="currentColor"/><circle cx="13.5" cy="7" r=".6" fill="currentColor"/></svg>`,
+  osMac: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.8-3.5.8-.7 0-1.9-.8-3-.8-1.6 0-3 .9-3.8 2.3-1.6 2.8-.4 7 1.2 9.2.8 1.1 1.7 2.3 2.9 2.3 1.2 0 1.6-.8 3-.8 1.4 0 1.8.8 3 .8 1.3 0 2.1-1.1 2.9-2.2.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.6-1-2.6-3.6zM14.1 5.8c.6-.8 1.1-1.9 1-3-.9 0-2.1.6-2.7 1.4-.6.7-1.1 1.8-1 2.9 1 .1 2.1-.5 2.7-1.3z"/></svg>`,
+  laptop: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>`,
 };
+
+function detectLineEnding(text: string): LineEnding {
+  let crlf = 0;
+  let lf = 0;
+  let cr = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 13) {
+      if (text.charCodeAt(i + 1) === 10) {
+        crlf++;
+        i++;
+      } else {
+        cr++;
+      }
+    } else if (ch === 10) {
+      lf++;
+    }
+  }
+  if (crlf > lf && crlf >= cr) return "crlf";
+  if (cr > lf && cr > crlf) return "cr";
+  return "lf";
+}
+
+function applyLineEnding(text: string, eol: LineEnding): string {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (eol === "crlf") return normalized.replace(/\n/g, "\r\n");
+  if (eol === "cr") return normalized.replace(/\n/g, "\r");
+  return normalized;
+}
+
+function writeToSession(s: TermSession, data: string) {
+  if (s.closed) return;
+  if (s.kind === "local") {
+    void invoke("local_shell_write", { sessionId: s.id, data });
+  } else {
+    void invoke("ssh_write", { sessionId: s.id, data });
+  }
+}
 
 const sessions = new Map<string, TermSession>();
 // Buffers early ssh-output chunks (e.g. PAM /etc/motd banners) arriving before xterm mounts.
@@ -246,11 +308,19 @@ function fitActiveSession() {
     try {
       s.fit.fit();
       if (!s.closed) {
-        void invoke("ssh_resize", {
-          sessionId: s.id,
-          cols: s.term.cols,
-          rows: s.term.rows,
-        });
+        if (s.kind === "local") {
+          void invoke("local_shell_resize", {
+            sessionId: s.id,
+            cols: s.term.cols,
+            rows: s.term.rows,
+          });
+        } else {
+          void invoke("ssh_resize", {
+            sessionId: s.id,
+            cols: s.term.cols,
+            rows: s.term.rows,
+          });
+        }
       }
     } catch {
       // Ignore layout fit errors while hidden
@@ -262,7 +332,11 @@ function closeContextMenu() {
   mountEl?.querySelector("#sftp-ctx-menu")?.remove();
 }
 
-function closeSubModal() {
+function closeSubModal(force = false) {
+  if (!force && activeEditorBeforeClose && !activeEditorBeforeClose()) {
+    return;
+  }
+  activeEditorBeforeClose = null;
   const host = mountEl?.querySelector<HTMLElement>("#term-sub-modal");
   if (host) {
     host.classList.add("hidden");
@@ -271,6 +345,7 @@ function closeSubModal() {
 }
 
 function showSubModal(html: string): HTMLElement | null {
+  activeEditorBeforeClose = null;
   const host = mountEl?.querySelector<HTMLElement>("#term-sub-modal");
   if (!host) return null;
   host.innerHTML = `<div class="modal-backdrop" id="term-sub-backdrop">${html}</div>`;
@@ -287,7 +362,7 @@ function showSubModal(html: string): HTMLElement | null {
 function sendPathToTerminal(s: TermSession, remotePath: string) {
   if (s.closed) return;
   const quoted = shellQuotePath(remotePath);
-  void invoke("ssh_write", { sessionId: s.id, data: `${quoted} ` });
+  writeToSession(s, `${quoted} `);
   s.term.focus();
   callbacks?.showToast(t("term.sftp_path_sent"));
 }
@@ -334,7 +409,7 @@ function openTerminalContextMenu(s: TermSession, x: number, y: number) {
         if (!s.closed) {
           try {
             const txt = await navigator.clipboard.readText();
-            if (txt) void invoke("ssh_write", { sessionId: s.id, data: txt });
+            if (txt) writeToSession(s, txt);
           } catch {
             // Ignore clipboard read error
           }
@@ -356,6 +431,7 @@ function openSftpBlankContextMenu(s: TermSession, x: number, y: number) {
   menu.className = "sftp-ctx-menu";
   menu.innerHTML = `
     <button class="sftp-ctx-item" data-bctx="refresh">${SFTP_ICONS.refresh}<span>${esc(t("term.sftp_refresh"))}</span></button>
+    <button class="sftp-ctx-item" data-bctx="new-file">${SFTP_ICONS.filePlus}<span>${esc(t("term.sftp_new_file"))}</span></button>
     <button class="sftp-ctx-item" data-bctx="mkdir">${SFTP_ICONS.mkdir}<span>${esc(t("term.sftp_mkdir"))}</span></button>
     <button class="sftp-ctx-item" data-bctx="upload">${SFTP_ICONS.upload}<span>${esc(t("term.sftp_upload"))}</span></button>
     <div class="sftp-ctx-sep"></div>
@@ -370,6 +446,8 @@ function openSftpBlankContextMenu(s: TermSession, x: number, y: number) {
       closeContextMenu();
       if (act === "refresh") {
         await loadSftpDir(s.id, s.cwd);
+      } else if (act === "new-file") {
+        await promptCreateNewFile(s, s.cwd);
       } else if (act === "mkdir") {
         const name = window.prompt(t("term.sftp_mkdir_prompt"));
         if (!name || !name.trim()) return;
@@ -397,8 +475,25 @@ function openContextMenu(s: TermSession, entry: SftpEntry, x: number, y: number)
   const menu = document.createElement("div");
   menu.id = "sftp-ctx-menu";
   menu.className = "sftp-ctx-menu";
-  menu.innerHTML = `
-    <button class="sftp-ctx-item" data-ctx="open">${entry.isDir ? SFTP_ICONS.folder : SFTP_ICONS.file}<span>${esc(t("term.ctx_open"))}</span></button>
+  menu.innerHTML = entry.isDir
+    ? `
+    <button class="sftp-ctx-item" data-ctx="open">${SFTP_ICONS.folder}<span>${esc(t("term.ctx_open"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="new-file">${SFTP_ICONS.filePlus}<span>${esc(t("term.sftp_new_file"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="download">${SFTP_ICONS.download}<span>${esc(t("term.ctx_download"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item danger" data-ctx="delete">${SFTP_ICONS.trash}<span>${esc(t("term.ctx_delete"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="rename">${SFTP_ICONS.rename}<span>${esc(t("term.ctx_rename"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-ctx="copy-path">${SFTP_ICONS.copy}<span>${esc(t("term.ctx_copy_path"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="copy-term">${SFTP_ICONS.terminal}<span>${esc(t("term.ctx_copy_to_term"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-ctx="props">${SFTP_ICONS.info}<span>${esc(t("term.ctx_properties"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="perms">${SFTP_ICONS.sliders}<span>${esc(t("term.ctx_permissions"))}</span></button>
+  `
+    : `
+    <button class="sftp-ctx-item" data-ctx="open">${SFTP_ICONS.eye}<span>${esc(t("term.ctx_preview"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="edit-builtin">${SFTP_ICONS.edit}<span>${esc(t("term.ctx_edit_builtin"))}</span></button>
+    <button class="sftp-ctx-item" data-ctx="edit-external">${SFTP_ICONS.externalLink}<span>${esc(t("term.ctx_edit_external"))}</span></button>
     <button class="sftp-ctx-item" data-ctx="download">${SFTP_ICONS.download}<span>${esc(t("term.ctx_download"))}</span></button>
     <div class="sftp-ctx-sep"></div>
     <button class="sftp-ctx-item danger" data-ctx="delete">${SFTP_ICONS.trash}<span>${esc(t("term.ctx_delete"))}</span></button>
@@ -418,6 +513,12 @@ function openContextMenu(s: TermSession, entry: SftpEntry, x: number, y: number)
       closeContextMenu();
       if (act === "open") {
         await openSftpEntry(s, entry);
+      } else if (act === "new-file") {
+        await promptCreateNewFile(s, entry.path);
+      } else if (act === "edit-builtin") {
+        await openBuiltinEditor(s, entry.path, entry.name);
+      } else if (act === "edit-external") {
+        await openExternalEditor(s, entry.path);
       } else if (act === "download") {
         await downloadRemoteEntry(s, entry);
       } else if (act === "delete") {
@@ -477,18 +578,301 @@ async function openSftpEntry(s: TermSession, entry: SftpEntry) {
           <pre class="preview-pre">${esc(content)}</pre>
         </div>
         <div class="modal-footer">
+          <button class="btn" id="preview-ext">${SFTP_ICONS.externalLink}<span>${esc(t("term.editor_open_external"))}</span></button>
+          <button class="btn" id="preview-edit">${SFTP_ICONS.edit}<span>${esc(t("term.editor_btn_edit"))}</span></button>
           <button class="btn" id="preview-dl">${esc(t("term.ctx_download"))}</button>
           <button class="btn btn-primary" data-sub-close>${esc(t("term.btn_close"))}</button>
         </div>
       </div>
     `);
+    mountEl?.querySelector("#preview-ext")?.addEventListener("click", () => {
+      closeSubModal(true);
+      void openExternalEditor(s, entry.path);
+    });
+    mountEl?.querySelector("#preview-edit")?.addEventListener("click", () => {
+      closeSubModal(true);
+      void openBuiltinEditor(s, entry.path, entry.name, content);
+    });
     mountEl?.querySelector("#preview-dl")?.addEventListener("click", () => {
-      closeSubModal();
+      closeSubModal(true);
       void downloadRemoteEntry(s, entry);
     });
   } catch (err) {
     callbacks?.showToast(String(err), true);
   }
+}
+
+async function promptCreateNewFile(s: TermSession, targetDir: string) {
+  const name = window.prompt(t("term.sftp_new_file_prompt"));
+  if (!name || !name.trim()) return;
+  const cleanName = name.trim();
+  const remotePath = joinRemotePath(targetDir, cleanName);
+  try {
+    const exists = await invoke<boolean>("sftp_exists", {
+      sessionId: s.id,
+      path: remotePath,
+    });
+    if (exists && !window.confirm(t("term.sftp_new_file_exists_confirm", { name: cleanName }))) {
+      return;
+    }
+    await invoke("sftp_write_text", {
+      sessionId: s.id,
+      path: remotePath,
+      content: "",
+    });
+    if (targetDir === s.cwd) {
+      await loadSftpDir(s.id, s.cwd);
+    }
+    await openBuiltinEditor(s, remotePath, cleanName, "");
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+}
+
+async function openBuiltinEditor(
+  s: TermSession,
+  remotePath: string,
+  filename: string,
+  initialContent?: string
+) {
+  let content = initialContent;
+  if (content === undefined) {
+    try {
+      content = await invoke<string>("sftp_read_text", {
+        sessionId: s.id,
+        path: remotePath,
+      });
+    } catch (err) {
+      callbacks?.showToast(String(err), true);
+      return;
+    }
+  }
+
+  let eol: LineEnding = detectLineEnding(content);
+  const initialNormalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let savedNormalized = initialNormalized;
+  let savedEol: LineEnding = eol;
+  let dirty = false;
+
+  const host = showSubModal(`
+    <div class="modal-dialog editor-dialog">
+      <div class="modal-head editor-head">
+        <div class="editor-title-wrap">
+          <h3 class="modal-title"><span id="ed-dirty-dot" class="editor-dirty hidden">●</span> ${esc(filename)}</h3>
+          <p class="modal-sub mono">${esc(remotePath)}</p>
+        </div>
+        <div class="editor-head-actions">
+          <div class="eol-group" role="group" aria-label="Line endings">
+            <button type="button" class="eol-btn ${eol === "crlf" ? "active" : ""}" data-eol="crlf" title="Windows (CRLF)">${SFTP_ICONS.osWin}<span>CRLF</span></button>
+            <button type="button" class="eol-btn ${eol === "lf" ? "active" : ""}" data-eol="lf" title="Linux / Unix (LF)">${SFTP_ICONS.osLinux}<span>LF</span></button>
+            <button type="button" class="eol-btn ${eol === "cr" ? "active" : ""}" data-eol="cr" title="macOS Legacy (CR)">${SFTP_ICONS.osMac}<span>CR</span></button>
+          </div>
+          <button type="button" class="btn btn-sm" id="ed-open-ext" title="${esc(t("term.editor_open_external"))}">${SFTP_ICONS.externalLink}</button>
+          <button type="button" class="icon-btn" id="ed-close-x">×</button>
+        </div>
+      </div>
+      <div class="modal-body editor-body">
+        <textarea id="rt-editor-area" class="editor-textarea mono" spellcheck="false"></textarea>
+      </div>
+      <div class="modal-footer editor-footer">
+        <span class="editor-status mono" id="ed-status"></span>
+        <div class="toolbar" style="gap:8px">
+          <button type="button" class="btn" id="ed-cancel">${esc(t("term.btn_cancel"))}</button>
+          <button type="button" class="btn btn-primary" id="ed-save">${esc(t("term.editor_save"))}</button>
+        </div>
+      </div>
+    </div>
+  `);
+  if (!host) return;
+
+  const textarea = host.querySelector<HTMLTextAreaElement>("#rt-editor-area");
+  const dirtyDot = host.querySelector<HTMLElement>("#ed-dirty-dot");
+  const statusEl = host.querySelector<HTMLElement>("#ed-status");
+  if (!textarea) return;
+  textarea.value = initialNormalized;
+
+  const updateStatus = () => {
+    dirty = textarea.value !== savedNormalized || eol !== savedEol;
+    dirtyDot?.classList.toggle("hidden", !dirty);
+    const lines = textarea.value.length === 0 ? 1 : textarea.value.split("\n").length;
+    const eolLabel = eol === "crlf" ? "CRLF (Win)" : eol === "cr" ? "CR (Mac)" : "LF (Linux)";
+    if (statusEl) {
+      statusEl.textContent = t("term.editor_status", {
+        lines: String(lines),
+        chars: String(textarea.value.length),
+        eol: eolLabel,
+      });
+    }
+  };
+  updateStatus();
+
+  activeEditorBeforeClose = () => {
+    if (!dirty) return true;
+    return window.confirm(t("term.editor_unsaved_confirm"));
+  };
+
+  const doSave = async () => {
+    const out = applyLineEnding(textarea.value, eol);
+    try {
+      await invoke("sftp_write_text", {
+        sessionId: s.id,
+        path: remotePath,
+        content: out,
+      });
+      savedNormalized = textarea.value;
+      savedEol = eol;
+      updateStatus();
+      callbacks?.showToast(t("term.editor_saved", { name: filename }));
+      await loadSftpDir(s.id, s.cwd);
+    } catch (err) {
+      callbacks?.showToast(String(err), true);
+    }
+  };
+
+  host.querySelectorAll<HTMLButtonElement>("[data-eol]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      eol = (btn.dataset.eol as LineEnding) || "lf";
+      host.querySelectorAll("[data-eol]").forEach((b) => b.classList.toggle("active", b === btn));
+      updateStatus();
+    });
+  });
+
+  textarea.addEventListener("input", updateStatus);
+  textarea.addEventListener("keydown", (ev) => {
+    const mod = isMac ? ev.metaKey : ev.ctrlKey;
+    if (mod && ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      void doSave();
+      return;
+    }
+    if (ev.key === "Tab") {
+      ev.preventDefault();
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      textarea.value = textarea.value.slice(0, start) + "  " + textarea.value.slice(end);
+      textarea.selectionStart = textarea.selectionEnd = start + 2;
+      updateStatus();
+    }
+  });
+
+  host.querySelector("#ed-save")?.addEventListener("click", () => void doSave());
+  host.querySelector("#ed-cancel")?.addEventListener("click", () => closeSubModal());
+  host.querySelector("#ed-close-x")?.addEventListener("click", () => closeSubModal());
+  host.querySelector("#ed-open-ext")?.addEventListener("click", () => {
+    if (!dirty || window.confirm(t("term.editor_unsaved_confirm"))) {
+      closeSubModal(true);
+      void openExternalEditor(s, remotePath);
+    }
+  });
+  textarea.focus();
+}
+
+async function openExternalEditor(s: TermSession, remotePath: string) {
+  const cfg = callbacks?.getExternalEditorConfig() ?? { preset: "system", path: "" };
+  try {
+    const info = await invoke<SftpExternalWatchInfo>("sftp_open_external_edit", {
+      sessionId: s.id,
+      remotePath,
+      editorPreset: cfg.preset,
+      editorPath: cfg.path,
+    });
+    callbacks?.showToast(t("term.ext_edit_opened", { name: info.filename }));
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+}
+
+async function uploadExtWatch(ev: SftpExternalModifiedEvent) {
+  try {
+    await invoke("sftp_upload_external_edit", {
+      sessionId: ev.sessionId,
+      watchId: ev.watchId,
+      remotePath: ev.remotePath,
+      tempPath: ev.tempPath,
+    });
+    callbacks?.showToast(t("term.ext_edit_uploaded", { name: ev.filename }));
+    const s = sessions.get(ev.sessionId);
+    if (s && s.cwd === parentDir(ev.remotePath)) {
+      void loadSftpDir(s.id, s.cwd);
+    }
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+}
+
+function processExtModifiedQueue() {
+  if (extPromptOpen || extModifiedQueue.length === 0) return;
+  const ev = extModifiedQueue.shift()!;
+  if (autosaveWatches.has(ev.watchId) || autosaveSessions.has(ev.sessionId)) {
+    void uploadExtWatch(ev).finally(() => processExtModifiedQueue());
+    return;
+  }
+
+  extPromptOpen = true;
+  const finish = () => {
+    extPromptOpen = false;
+    closeSubModal(true);
+    processExtModifiedQueue();
+  };
+
+  const host = showSubModal(`
+    <div class="modal-dialog" style="width:min(540px,calc(100vw - 32px))">
+      <div class="modal-head">
+        <h3 class="modal-title">${esc(t("term.ext_mod_title"))}</h3>
+        <button class="icon-btn" id="extm-no-x">×</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;font-size:13px;line-height:1.55">${esc(t("term.ext_mod_desc", { name: ev.filename, host: ev.host }))}</p>
+        <p class="mono" style="margin:8px 0 0;font-size:11.5px;color:var(--text-muted);word-break:break-all">${esc(ev.remotePath)}</p>
+      </div>
+      <div class="modal-footer ext-confirm-actions">
+        <button class="btn btn-primary btn-sm" id="extm-yes">${esc(t("term.ext_mod_yes"))}</button>
+        <button class="btn btn-sm" id="extm-yes-all">${esc(t("term.ext_mod_yes_all"))}</button>
+        <button class="btn btn-sm" id="extm-autosave">${esc(t("term.ext_mod_autosave"))}</button>
+        <button class="btn btn-sm" id="extm-no">${esc(t("term.ext_mod_no"))}</button>
+        <button class="btn btn-sm" id="extm-cancel">${esc(t("term.ext_mod_cancel"))}</button>
+      </div>
+    </div>
+  `);
+  if (!host) {
+    extPromptOpen = false;
+    return;
+  }
+
+  host.querySelector("#extm-yes")?.addEventListener("click", async () => {
+    await uploadExtWatch(ev);
+    finish();
+  });
+  host.querySelector("#extm-yes-all")?.addEventListener("click", async () => {
+    await uploadExtWatch(ev);
+    const sameSession = extModifiedQueue.filter((x) => x.sessionId === ev.sessionId);
+    for (let i = extModifiedQueue.length - 1; i >= 0; i--) {
+      if (extModifiedQueue[i].sessionId === ev.sessionId) {
+        extModifiedQueue.splice(i, 1);
+      }
+    }
+    for (const item of sameSession) {
+      await uploadExtWatch(item);
+    }
+    finish();
+  });
+  host.querySelector("#extm-autosave")?.addEventListener("click", async () => {
+    autosaveWatches.add(ev.watchId);
+    await uploadExtWatch(ev);
+    finish();
+  });
+  host.querySelector("#extm-no")?.addEventListener("click", () => finish());
+  host.querySelector("#extm-no-x")?.addEventListener("click", () => finish());
+  host.querySelector("#extm-cancel")?.addEventListener("click", async () => {
+    autosaveWatches.delete(ev.watchId);
+    try {
+      await invoke("sftp_stop_external_watch", { watchId: ev.watchId });
+    } catch {
+      // Ignore cleanup error
+    }
+    callbacks?.showToast(t("term.ext_mod_cancelled"));
+    finish();
+  });
 }
 
 async function showPropertiesModal(s: TermSession, entry: SftpEntry) {
@@ -663,8 +1047,8 @@ function renderTabs() {
   const sessionTabsHtml = Array.from(sessions.values())
     .map(
       (s) => `
-      <div class="term-tab ${s.id === activeId ? "active" : ""}" data-term-tab="${esc(s.id)}" title="${esc(`${s.username}@${s.host}:${s.port}`)}">
-        <span class="term-tab-dot ${s.closed ? "closed" : "open"}"></span>
+      <div class="term-tab ${s.id === activeId ? "active" : ""}" data-term-tab="${esc(s.id)}" title="${esc(s.kind === "local" ? s.label : `${s.username}@${s.host}:${s.port}`)}">
+        <span class="term-tab-dot ${s.closed ? "closed" : s.kind === "local" ? "local" : "open"}"></span>
         <span class="term-tab-label">${esc(s.label)}</span>
         <button class="term-tab-close" data-term-close="${esc(s.id)}" aria-label="Close">×</button>
       </div>`
@@ -694,19 +1078,24 @@ function renderTabs() {
 }
 
 function renderToolbar() {
+  const btnLocal = mountEl?.querySelector<HTMLButtonElement>("#term-btn-local");
   const btnNew = mountEl?.querySelector<HTMLElement>("#term-btn-new");
   const btnSftp = mountEl?.querySelector<HTMLElement>("#term-btn-sftp");
   const btnTun = mountEl?.querySelector<HTMLButtonElement>("#term-btn-tunnels");
   const activeSession = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
+  const isSsh = !!activeSession && activeSession.kind === "ssh";
+  if (btnLocal) {
+    btnLocal.innerHTML = `${SFTP_ICONS.laptop}<span>${esc(t("term.local_shell_btn"))}</span>`;
+  }
   if (btnNew) btnNew.textContent = t("term.new_session");
   if (btnSftp) {
     btnSftp.textContent = t("term.toggle_sftp");
-    btnSftp.classList.toggle("active", sftpVisible && !!activeSession);
-    (btnSftp as HTMLButtonElement).disabled = !activeSession;
+    btnSftp.classList.toggle("active", sftpVisible && isSsh);
+    (btnSftp as HTMLButtonElement).disabled = !isSsh;
   }
   if (btnTun) {
     btnTun.innerHTML = `${SFTP_ICONS.tunnel}<span>${esc(t("term.tunnels_btn"))}</span>`;
-    btnTun.disabled = !activeSession || activeSession.closed;
+    btnTun.disabled = !isSsh || activeSession.closed;
   }
 }
 
@@ -714,8 +1103,9 @@ function renderSftp() {
   const sftpWrap = mountEl?.querySelector<HTMLElement>("#term-sftp-pane");
   if (!sftpWrap) return;
   const s = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
-  sftpWrap.classList.toggle("hidden", !sftpVisible || !s);
-  if (!s || !sftpVisible) return;
+  const showSftp = sftpVisible && !!s && s.kind === "ssh";
+  sftpWrap.classList.toggle("hidden", !showSftp);
+  if (!s || !showSftp) return;
 
   if (!s.sftpReady) {
     sftpWrap.innerHTML = `<div class="sftp-empty">${esc(t("term.sftp_unavailable"))}</div>`;
@@ -749,6 +1139,7 @@ function renderSftp() {
       <button class="sftp-tool-btn" id="sftp-up" title="${esc(t("term.sftp_up"))}">${SFTP_ICONS.up}</button>
       <button class="sftp-tool-btn" id="sftp-home" title="${esc(t("term.sftp_home"))}">${SFTP_ICONS.home}</button>
       <button class="sftp-tool-btn" id="sftp-refresh" title="${esc(t("term.sftp_refresh"))}">${SFTP_ICONS.refresh}</button>
+      <button class="sftp-tool-btn" id="sftp-new-file" title="${esc(t("term.sftp_new_file"))}">${SFTP_ICONS.filePlus}</button>
       <button class="sftp-tool-btn" id="sftp-mkdir" title="${esc(t("term.sftp_mkdir"))}">${SFTP_ICONS.mkdir}</button>
       <button class="sftp-tool-btn" id="sftp-upload" title="${esc(t("term.sftp_upload"))}">${SFTP_ICONS.upload}</button>
       <button class="sftp-tool-btn" id="sftp-download" title="${esc(t("term.sftp_download"))}">${SFTP_ICONS.download}</button>
@@ -777,6 +1168,7 @@ function renderSftp() {
   pathInput?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") void loadSftpDir(s.id, pathInput.value.trim() || "/");
   });
+  sftpWrap.querySelector("#sftp-new-file")?.addEventListener("click", () => void promptCreateNewFile(s, s.cwd));
   sftpWrap.querySelector("#sftp-mkdir")?.addEventListener("click", async () => {
     const name = window.prompt(t("term.sftp_mkdir_prompt"));
     if (!name || !name.trim()) return;
@@ -906,7 +1298,7 @@ function renderMonitor() {
   const bar = mountEl?.querySelector<HTMLElement>("#term-monitor-bar");
   if (!bar) return;
   const s = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
-  if (!s) {
+  if (!s || s.kind === "local") {
     bar.classList.add("hidden");
     return;
   }
@@ -1162,6 +1554,7 @@ function renderHomePane() {
         <input id="home-search-input" type="text" value="${esc(homeSearch)}" placeholder="${esc(t("term.home_search"))}" />
       </div>
       <div class="toolbar">
+        <button class="btn btn-sm" id="home-local-shell">${SFTP_ICONS.laptop}<span>${esc(t("term.local_shell_btn"))}</span></button>
         <button class="btn btn-sm" id="home-add-custom">${SFTP_ICONS.plus}<span>${esc(t("term.home_add_host"))}</span></button>
         <button class="btn btn-sm btn-primary" id="home-new-ssh">${SFTP_ICONS.terminal}<span>${esc(t("term.new_session"))}</span></button>
       </div>
@@ -1219,6 +1612,11 @@ function renderHomePane() {
   pane.querySelector<HTMLSelectElement>("#home-sort-select")?.addEventListener("change", (ev) => {
     homeSort = (ev.target as HTMLSelectElement).value as "online" | "recent" | "name";
     renderHomePane();
+  });
+  pane.querySelector("#home-local-shell")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    void openLocalShellMenu(rect.left, rect.bottom + 4);
   });
   pane.querySelector("#home-new-ssh")?.addEventListener("click", () => {
     void openTerminalConnectModal();
@@ -1936,6 +2334,173 @@ function renderConnectModal() {
   });
 }
 
+async function ensureLocalProfiles(): Promise<LocalShellProfile[]> {
+  if (localProfiles.length === 0) {
+    try {
+      localProfiles = await invoke<LocalShellProfile[]>("list_local_shell_profiles");
+    } catch {
+      localProfiles = [];
+    }
+  }
+  return localProfiles;
+}
+
+async function openLocalShellMenu(x: number, y: number) {
+  closeContextMenu();
+  const profiles = await ensureLocalProfiles();
+  if (profiles.length === 0) {
+    callbacks?.showToast(t("term.local_shell_none"), true);
+    return;
+  }
+  if (profiles.length === 1) {
+    await startLocalShell(profiles[0].id);
+    return;
+  }
+  const menu = document.createElement("div");
+  menu.id = "sftp-ctx-menu";
+  menu.className = "sftp-ctx-menu local-shell-menu";
+  menu.innerHTML = profiles
+    .map(
+      (p) =>
+        `<button class="sftp-ctx-item" data-local-profile="${esc(p.id)}">${p.kind === "wsl" ? SFTP_ICONS.osLinux : p.kind === "powershell" || p.kind === "pwsh" ? SFTP_ICONS.osWin : SFTP_ICONS.terminal}<span>${esc(p.label)}</span></button>`
+    )
+    .join("");
+  placeContextMenu(menu, x, y);
+  menu.querySelectorAll<HTMLElement>("[data-local-profile]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = btn.dataset.localProfile;
+      closeContextMenu();
+      if (pid) void startLocalShell(pid);
+    });
+  });
+}
+
+async function startLocalShell(profileId?: string) {
+  try {
+    const res = await invoke<LocalShellStartResponse>("local_shell_start", {
+      req: {
+        profileId: profileId ?? null,
+        cols: 100,
+        rows: 30,
+      },
+    });
+    createLocalSessionPane(res);
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+}
+
+function attachTermCommonBehavior(session: TermSession) {
+  session.term.onData((data) => {
+    writeToSession(session, data);
+  });
+
+  // Smart cross-platform copy/paste shortcuts matching native terminal behavior.
+  session.term.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== "keydown") return true;
+    const key = ev.key.toLowerCase();
+    const mod = isMac ? ev.metaKey : ev.ctrlKey;
+
+    if (mod && key === "c") {
+      if (ev.shiftKey || isMac) {
+        if (session.term.hasSelection()) {
+          void navigator.clipboard.writeText(session.term.getSelection());
+          session.term.clearSelection();
+          callbacks?.showToast(t("msg.copied_text"));
+        }
+        return false;
+      }
+      // Smart Ctrl+C on Win/Linux: copy when text selected, send SIGINT otherwise.
+      if (session.term.hasSelection()) {
+        void navigator.clipboard.writeText(session.term.getSelection());
+        session.term.clearSelection();
+        callbacks?.showToast(t("msg.copied_text"));
+        return false;
+      }
+      return true;
+    }
+
+    if (mod && key === "v") {
+      ev.preventDefault();
+      if (!session.closed) {
+        void navigator.clipboard.readText().then((txt) => {
+          if (txt) writeToSession(session, txt);
+        });
+      }
+      return false;
+    }
+
+    return true;
+  });
+
+  session.paneEl.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openTerminalContextMenu(session, ev.clientX, ev.clientY);
+  });
+
+  sessions.set(session.id, session);
+
+  // Flush any buffered output emitted before session registration.
+  const buffered = earlyOutputQueue.get(session.id);
+  if (buffered && buffered.length > 0) {
+    for (const chunkB64 of buffered) {
+      session.term.write(base64ToBytes(chunkB64));
+    }
+    earlyOutputQueue.delete(session.id);
+  }
+
+  notifyCount();
+  switchToSession(session.id);
+}
+
+function createLocalSessionPane(res: LocalShellStartResponse) {
+  const panesEl = mountEl?.querySelector<HTMLElement>("#term-panes");
+  if (!panesEl) return;
+
+  const paneEl = document.createElement("div");
+  paneEl.className = "term-pane";
+  panesEl.appendChild(paneEl);
+
+  const term = new Terminal({
+    cursorBlink: true,
+    fontSize: callbacks?.getTerminalFontSize() || 13,
+    fontFamily: "'Cascadia Code', Consolas, 'JetBrains Mono', monospace",
+    theme: {
+      background: "#0c0e12",
+      foreground: "#e4e4e7",
+      cursor: "#38bdf8",
+      selectionBackground: "rgba(56, 189, 248, 0.3)",
+    },
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(paneEl);
+
+  const session: TermSession = {
+    id: res.sessionId,
+    kind: "local",
+    label: res.label,
+    hostname: "localhost",
+    host: "localhost",
+    port: 0,
+    username: "",
+    closed: false,
+    sftpReady: false,
+    homeDir: "",
+    cwd: "",
+    entries: [],
+    selectedPath: null,
+    showHidden: false,
+    followCwd: false,
+    metrics: null,
+    term,
+    fit,
+    paneEl,
+  };
+  attachTermCommonBehavior(session);
+}
+
 function createSessionPane(res: SshConnectResponse, hostname: string) {
   const panesEl = mountEl?.querySelector<HTMLElement>("#term-panes");
   if (!panesEl) return;
@@ -1961,6 +2526,7 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
 
   const session: TermSession = {
     id: res.sessionId,
+    kind: "ssh",
     label: `${res.username}@${hostname || res.host}`,
     hostname,
     host: res.host,
@@ -1980,69 +2546,7 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
     paneEl,
   };
 
-  term.onData((data) => {
-    if (!session.closed) {
-      void invoke("ssh_write", { sessionId: session.id, data });
-    }
-  });
-
-  // Smart cross-platform copy/paste shortcuts matching native terminal behavior.
-  term.attachCustomKeyEventHandler((ev) => {
-    if (ev.type !== "keydown") return true;
-    const key = ev.key.toLowerCase();
-    const mod = isMac ? ev.metaKey : ev.ctrlKey;
-
-    if (mod && key === "c") {
-      if (ev.shiftKey || isMac) {
-        if (term.hasSelection()) {
-          void navigator.clipboard.writeText(term.getSelection());
-          term.clearSelection();
-          callbacks?.showToast(t("msg.copied_text"));
-        }
-        return false;
-      }
-      // Smart Ctrl+C on Win/Linux: copy when text selected, send SIGINT otherwise.
-      if (term.hasSelection()) {
-        void navigator.clipboard.writeText(term.getSelection());
-        term.clearSelection();
-        callbacks?.showToast(t("msg.copied_text"));
-        return false;
-      }
-      return true;
-    }
-
-    if (mod && key === "v") {
-      ev.preventDefault();
-      if (!session.closed) {
-        void navigator.clipboard.readText().then((txt) => {
-          if (txt) void invoke("ssh_write", { sessionId: session.id, data: txt });
-        });
-      }
-      return false;
-    }
-
-    return true;
-  });
-
-  paneEl.addEventListener("contextmenu", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    openTerminalContextMenu(session, ev.clientX, ev.clientY);
-  });
-
-  sessions.set(session.id, session);
-
-  // Flush any buffered MOTD / banner bytes emitted before session registration.
-  const buffered = earlyOutputQueue.get(session.id);
-  if (buffered && buffered.length > 0) {
-    for (const chunkB64 of buffered) {
-      term.write(base64ToBytes(chunkB64));
-    }
-    earlyOutputQueue.delete(session.id);
-  }
-
-  notifyCount();
-  switchToSession(session.id);
+  attachTermCommonBehavior(session);
 
   if (session.sftpReady) {
     void loadSftpDir(session.id, session.cwd);
@@ -2076,7 +2580,11 @@ async function closeSession(id: string) {
   s.paneEl.remove();
   s.term.dispose();
   if (!s.closed) {
-    void invoke("ssh_disconnect", { sessionId: id });
+    if (s.kind === "local") {
+      void invoke("local_shell_close", { sessionId: id });
+    } else {
+      void invoke("ssh_disconnect", { sessionId: id });
+    }
   }
   if (activeId === id) {
     activeId = Array.from(sessions.keys()).pop() ?? HOME_TAB_ID;
@@ -2169,6 +2677,7 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
         <div class="term-top-actions">
           <button class="btn btn-sm" id="term-btn-tunnels" style="display:inline-flex;align-items:center;gap:5px"></button>
           <button class="btn btn-sm" id="term-btn-sftp">${esc(t("term.toggle_sftp"))}</button>
+          <button class="btn btn-sm" id="term-btn-local" style="display:inline-flex;align-items:center;gap:5px"></button>
           <button class="btn btn-primary btn-sm" id="term-btn-new">${esc(t("term.new_session"))}</button>
         </div>
       </div>
@@ -2198,6 +2707,11 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     }
   });
 
+  mountEl.querySelector("#term-btn-local")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    void openLocalShellMenu(rect.left, rect.bottom + 4);
+  });
   mountEl.querySelector("#term-btn-new")?.addEventListener("click", () => {
     void openTerminalConnectModal();
   });
@@ -2253,6 +2767,41 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     s.metrics = ev.payload;
     if (activeId === s.id) renderMonitor();
   });
+
+  void listen<LocalShellOutputEvent>("local-shell-output", (ev) => {
+    const s = sessions.get(ev.payload.sessionId);
+    if (!s) {
+      const q = earlyOutputQueue.get(ev.payload.sessionId) ?? [];
+      q.push(ev.payload.dataB64);
+      earlyOutputQueue.set(ev.payload.sessionId, q);
+      return;
+    }
+    s.term.write(base64ToBytes(ev.payload.dataB64));
+  });
+
+  void listen<LocalShellClosedEvent>("local-shell-closed", (ev) => {
+    earlyOutputQueue.delete(ev.payload.sessionId);
+    const s = sessions.get(ev.payload.sessionId);
+    if (!s) return;
+    s.closed = true;
+    s.term.writeln(`\r\n\x1b[33m[${ev.payload.reason}]\x1b[0m`);
+    notifyCount();
+    renderTabs();
+  });
+
+  void listen<SftpExternalModifiedEvent>("sftp-external-modified", (ev) => {
+    const item = ev.payload;
+    if (autosaveWatches.has(item.watchId) || autosaveSessions.has(item.sessionId)) {
+      void uploadExtWatch(item);
+      return;
+    }
+    if (!extModifiedQueue.some((q) => q.watchId === item.watchId)) {
+      extModifiedQueue.push(item);
+    }
+    processExtModifiedQueue();
+  });
+
+  void ensureLocalProfiles();
 
   renderToolbar();
   renderTabs();

@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod i18n;
+mod local_shell;
 mod models;
 mod network;
 mod platform;
@@ -269,6 +270,7 @@ pub fn run() {
             ui_locale_hint: Mutex::new(None),
             cached_peers: Mutex::new(Vec::new()),
             ssh: ssh_workbench::SshManager::default(),
+            local_shell: local_shell::LocalShellManager::default(),
             vault: vault::VaultManager::default(),
         })
         .plugin(tauri_plugin_opener::init())
@@ -329,6 +331,7 @@ pub fn run() {
                         "exit_app" => {
                             let state = app.state::<AppState>();
                             state.exiting.store(true, Ordering::SeqCst);
+                            state.local_shell.close_all();
                             tauri::async_runtime::block_on(state.ssh.disconnect_all());
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.destroy();
@@ -441,6 +444,15 @@ pub fn run() {
             commands::sftp_stat,
             commands::sftp_chmod,
             commands::sftp_read_text,
+            commands::sftp_write_text,
+            commands::sftp_open_external_edit,
+            commands::sftp_upload_external_edit,
+            commands::sftp_stop_external_watch,
+            commands::list_local_shell_profiles,
+            commands::local_shell_start,
+            commands::local_shell_write,
+            commands::local_shell_resize,
+            commands::local_shell_close,
             commands::sftp_download_entry,
             commands::vault_get_snapshot,
             commands::vault_unlock,

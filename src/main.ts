@@ -1907,6 +1907,21 @@ function renderSettings(): string {
           <label for="set-rd-path">${escapeHtml(t("settings.custom_rustdesk_path"))}</label>
           <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
         </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="set-ext-editor">${escapeHtml(t("settings.external_editor"))}</label>
+            <select id="set-ext-editor">
+              <option value="system" ${(state.config.externalEditorPreset || "system") === "system" ? "selected" : ""}>${escapeHtml(t("settings.ext_editor.system"))}</option>
+              <option value="vscode" ${state.config.externalEditorPreset === "vscode" ? "selected" : ""}>VS Code</option>
+              <option value="notepadpp" ${state.config.externalEditorPreset === "notepadpp" ? "selected" : ""}>Notepad++</option>
+              <option value="custom" ${state.config.externalEditorPreset === "custom" ? "selected" : ""}>${escapeHtml(t("settings.ext_editor.custom"))}</option>
+            </select>
+          </div>
+          <div class="field ${(state.config.externalEditorPreset || "system") === "custom" ? "" : "hidden"}" id="set-ext-editor-path-wrap">
+            <label for="set-ext-editor-path">${escapeHtml(t("settings.ext_editor.custom_path"))}</label>
+            <input id="set-ext-editor-path" type="text" placeholder="${escapeHtml(t("settings.ext_editor.custom_placeholder"))}" value="${escapeHtml(state.config.externalEditorPath ?? "")}" />
+          </div>
+        </div>
         <label class="check-row">
           <input type="checkbox" id="set-auto-ssh-probe" ${state.config.autoSshDisplayProbe !== false ? "checked" : ""} />
           <span>${escapeHtml(t("settings.auto_ssh_display_probe"))}</span>
@@ -1948,7 +1963,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.4")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.5")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -2236,6 +2251,10 @@ function ensureLayoutShell() {
         refreshTerminalHome();
       },
       getTerminalFontSize: () => state.config.terminalFontSize || 13,
+      getExternalEditorConfig: () => ({
+        preset: state.config.externalEditorPreset || "system",
+        path: state.config.externalEditorPath || "",
+      }),
       isPeerHeadless: (hostname) => !!state.config.headlessPeers?.[hostname],
       togglePeerHeadless: (hostname) => {
         const next = {
@@ -2399,7 +2418,7 @@ function render(resetScroll = false) {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.4")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.5")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2628,6 +2647,18 @@ function bindEvents() {
   setRdPath?.addEventListener("change", async () => {
     await saveConfig({ ...state.config, customRustdeskPath: setRdPath.value.trim() }, true);
     await refreshAll(false);
+  });
+
+  const setExtEditor = document.getElementById("set-ext-editor") as HTMLSelectElement | null;
+  setExtEditor?.addEventListener("change", async () => {
+    const preset = setExtEditor.value || "system";
+    document.getElementById("set-ext-editor-path-wrap")?.classList.toggle("hidden", preset !== "custom");
+    await saveConfig({ ...state.config, externalEditorPreset: preset }, true);
+  });
+
+  const setExtEditorPath = document.getElementById("set-ext-editor-path") as HTMLInputElement | null;
+  setExtEditorPath?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, externalEditorPath: setExtEditorPath.value.trim() }, true);
   });
 
   const setAutoSshProbe = document.getElementById("set-auto-ssh-probe") as HTMLInputElement | null;

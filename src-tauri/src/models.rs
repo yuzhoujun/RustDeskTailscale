@@ -62,6 +62,10 @@ fn default_terminal_font_size() -> u16 {
     13
 }
 
+fn default_external_editor_preset() -> String {
+    "system".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -107,6 +111,10 @@ pub struct AppConfig {
     pub auto_ssh_display_probe: bool,
     #[serde(default)]
     pub vault_lock_policy: VaultLockPolicy,
+    #[serde(default = "default_external_editor_preset")]
+    pub external_editor_preset: String,
+    #[serde(default)]
+    pub external_editor_path: String,
 }
 
 impl Default for AppConfig {
@@ -133,6 +141,8 @@ impl Default for AppConfig {
             terminal_font_size: default_terminal_font_size(),
             auto_ssh_display_probe: true,
             vault_lock_policy: VaultLockPolicy::default(),
+            external_editor_preset: default_external_editor_preset(),
+            external_editor_path: String::new(),
         }
     }
 }
@@ -709,4 +719,71 @@ pub struct SaveDeviceKeyInput {
     pub key_path: String,
     #[serde(default)]
     pub passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpExternalWatchInfo {
+    pub watch_id: String,
+    pub session_id: String,
+    pub remote_path: String,
+    pub temp_path: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpExternalModifiedEvent {
+    pub watch_id: String,
+    pub session_id: String,
+    pub host: String,
+    pub remote_path: String,
+    pub temp_path: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalShellProfile {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalShellStartRequest {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub program: Option<String>,
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalShellStartResponse {
+    pub session_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalShellOutputEvent {
+    pub session_id: String,
+    pub data_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalShellClosedEvent {
+    pub session_id: String,
+    pub reason: String,
 }
