@@ -960,7 +960,6 @@ function renderHomePane() {
   const peers = callbacks?.getPeers() ?? [];
   const vault = callbacks?.getVault();
   const sessionsList = vault?.sessions ?? [];
-  const locked = Boolean(vault?.status.masterProtected && !vault?.status.unlocked);
 
   const matchQuery = (...parts: (string | undefined | null)[]) => {
     if (!q) return true;
@@ -1150,6 +1149,13 @@ function renderHomePane() {
       ? `<div class="sftp-empty" style="text-align:left;padding:12px 2px">${esc(t("term.home_custom_empty"))}</div>`
       : "";
 
+  const isSoftLocked = vault?.status.lockState === "softLocked";
+  const isHardLocked = Boolean(vault?.status.masterProtected && !vault?.status.canLaunchSaved);
+  const homeBannerHtml = isSoftLocked
+    ? `<div class="vault-banner ok" style="padding:8px 12px"><span>${esc(t("vault.home_soft_locked_hint"))}</span></div>`
+    : isHardLocked
+    ? `<div class="vault-banner warn" style="padding:8px 12px"><span>${esc(t("vault.locked_home_hint"))}</span></div>`
+    : "";
   pane.innerHTML = `
     <div class="home-header">
       <div class="home-search">
@@ -1183,11 +1189,7 @@ function renderHomePane() {
         <option value="name" ${homeSort === "name" ? "selected" : ""}>${esc(t("term.sort_name"))}</option>
       </select>
     </div>
-    ${
-      locked
-        ? `<div class="vault-banner warn"><span>${esc(t("vault.locked_home_hint"))}</span></div>`
-        : ""
-    }
+    ${homeBannerHtml}
     <div class="home-device-grid">${tsCardsHtml}${customHtml}${emptyHint}</div>
   `;
 
@@ -1300,6 +1302,55 @@ function renderHomePane() {
   });
 }
 
+function promptInlineUnlock(onUnlocked: () => void, onManual: () => void) {
+  let errMsg = "";
+  const draw = () => {
+    const host = showSubModal(`
+      <div class="modal-dialog" style="width:min(400px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <h3 class="modal-title">${esc(t("vault.unlock_title"))}</h3>
+          <button class="icon-btn" data-sub-close>×</button>
+        </div>
+        <form class="modal-body" id="inline-unlock-form">
+          <p class="panel-desc" style="margin:0">${esc(t("vault.inline_unlock_desc"))}</p>
+          <div class="eye-input-wrap">
+            <input id="inline-unlock-pwd" type="password" placeholder="${esc(t("vault.master_placeholder"))}" required autocomplete="current-password" />
+            <button type="button" class="icon-btn icon-btn-bordered" id="inline-unlock-eye">${SFTP_ICONS.eye}</button>
+          </div>
+          ${errMsg ? `<div class="badge badge-err">${esc(errMsg)}</div>` : ""}
+          <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+            <button type="button" class="btn" id="inline-unlock-manual">${esc(t("vault.btn_connect_manual"))}</button>
+            <button type="submit" class="btn btn-primary">${esc(t("vault.btn_unlock"))}</button>
+          </div>
+        </form>
+      </div>
+    `);
+    if (!host) return;
+    host.querySelector("#inline-unlock-eye")?.addEventListener("click", () => {
+      const inp = host.querySelector<HTMLInputElement>("#inline-unlock-pwd");
+      if (inp) inp.type = inp.type === "password" ? "text" : "password";
+    });
+    host.querySelector("#inline-unlock-manual")?.addEventListener("click", () => {
+      closeSubModal();
+      onManual();
+    });
+    host.querySelector<HTMLFormElement>("#inline-unlock-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pwd = host.querySelector<HTMLInputElement>("#inline-unlock-pwd")?.value ?? "";
+      try {
+        const snap = await invoke<VaultSnapshot>("vault_unlock", { masterPassword: pwd });
+        callbacks?.setVault(snap);
+        closeSubModal();
+        onUnlocked();
+      } catch (err) {
+        errMsg = String(err);
+        draw();
+      }
+    });
+  };
+  draw();
+}
+
 async function launchSavedSshSession(sess: SavedSession) {
   if (!sess.credentialId && !sess.deviceKeyId) {
     void openTerminalConnectModal({
@@ -1308,6 +1359,20 @@ async function launchSavedSshSession(sess: SavedSession) {
       port: sess.port,
       username: sess.username,
     });
+    return;
+  }
+  const vault = callbacks?.getVault();
+  if (vault?.status.masterProtected && !vault.status.canLaunchSaved) {
+    promptInlineUnlock(
+      () => void launchSavedSshSession(sess),
+      () =>
+        void openTerminalConnectModal({
+          hostname: sess.hostname || sess.label || sess.host,
+          ip: sess.host,
+          port: sess.port,
+          username: sess.username,
+        })
+    );
     return;
   }
   try {
@@ -1347,19 +1412,20 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   }
   const vault = callbacks?.getVault();
   const peers = callbacks?.getPeers() ?? [];
+  const vaultUnlocked = vault?.status.unlocked !== false;
   const creds = vault?.credentials ?? [];
   const dkeys = vault?.deviceKeys ?? [];
   const isRdpInit = existing?.protocol === "rdp";
 
   const credOpts = [
-    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    `<option value="">${esc(vaultUnlocked ? t("vault.none_manual") : t("vault.status_locked"))}</option>`,
     ...creds.map(
       (c) =>
         `<option value="${esc(c.id)}" ${existing?.credentialId === c.id ? "selected" : ""}>${esc(c.nickname)} (${esc(c.username)})</option>`
     ),
   ].join("");
   const keyOpts = [
-    `<option value="">${esc(t("vault.none_manual"))}</option>`,
+    `<option value="">${esc(vaultUnlocked ? t("vault.none_manual") : t("vault.status_locked"))}</option>`,
     ...dkeys.map(
       (k) =>
         `<option value="${esc(k.id)}" ${existing?.deviceKeyId === k.id ? "selected" : ""}>${esc(k.nickname)} (${esc(k.username)}@${esc(k.host)})</option>`
@@ -1413,11 +1479,11 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
         </div>
         <div class="field">
           <label>${esc(t("vault.saved_cred"))}</label>
-          <select id="ch-cred">${credOpts}</select>
+          <select id="ch-cred" ${vaultUnlocked ? "" : "disabled"}>${credOpts}</select>
         </div>
         <div class="field ${isRdpInit ? "hidden" : ""}" id="ch-key-wrap">
           <label>${esc(t("vault.saved_key"))}</label>
-          <select id="ch-key">${keyOpts}</select>
+          <select id="ch-key" ${vaultUnlocked ? "" : "disabled"}>${keyOpts}</select>
         </div>
         <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
           <button type="button" class="btn" data-sub-close>${esc(t("term.btn_cancel"))}</button>
@@ -1448,8 +1514,14 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
     const label = (host.querySelector<HTMLInputElement>("#ch-label")?.value ?? "").trim();
     const username = (host.querySelector<HTMLInputElement>("#ch-user")?.value ?? "").trim();
     const linkedHost = host.querySelector<HTMLSelectElement>("#ch-link")?.value || null;
-    const credentialId = host.querySelector<HTMLSelectElement>("#ch-cred")?.value || null;
-    const deviceKeyId = protocol === "ssh" ? host.querySelector<HTMLSelectElement>("#ch-key")?.value || null : null;
+    const credentialId = vaultUnlocked
+      ? host.querySelector<HTMLSelectElement>("#ch-cred")?.value || null
+      : existing?.credentialId ?? null;
+    const deviceKeyId = vaultUnlocked
+      ? protocol === "ssh"
+        ? host.querySelector<HTMLSelectElement>("#ch-key")?.value || null
+        : null
+      : existing?.deviceKeyId ?? null;
     try {
       const snap = await invoke<VaultSnapshot>("vault_save_session", {
         session: {
@@ -1681,9 +1753,9 @@ function renderConnectModal() {
             <input type="checkbox" id="ssh-save-session" checked />
             <span>${esc(t("term.save_to_home"))}</span>
           </label>
-          <label class="check-row" style="font-size:12.5px">
-            <input type="checkbox" id="ssh-save-secret" checked />
-            <span>${esc(t("term.save_secret_to_vault"))}</span>
+          <label class="check-row" style="font-size:12.5px;${vault?.status.unlocked === false ? "opacity:0.6" : ""}">
+            <input type="checkbox" id="ssh-save-secret" ${vault?.status.unlocked === false ? "disabled" : "checked"} />
+            <span>${esc(vault?.status.unlocked === false ? t("term.save_secret_locked_hint") : t("term.save_secret_to_vault"))}</span>
           </label>
           ${connectError ? `<div class="badge badge-err" style="white-space:normal;padding:7px 10px">${esc(connectError)}</div>` : ""}
           <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">

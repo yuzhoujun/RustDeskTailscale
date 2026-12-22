@@ -27,6 +27,7 @@ import type {
   RuntimeInfo,
   RustDeskDeployOptions,
   ServerConfigAction,
+  SshDisplayProbeResult,
   SshDisplayStateEvent,
   SystemHealthResult,
   TailscaleStatus,
@@ -44,12 +45,15 @@ const DEFAULT_LOCK_POLICY: VaultLockPolicy = {
   lockOnHide: true,
   lockOnBlur: false,
   lockOnClose: false,
+  allowLaunchWhileLocked: false,
 };
 
 const EMPTY_VAULT: VaultSnapshot = {
   status: {
     masterProtected: false,
     unlocked: true,
+    lockState: "unlocked",
+    canLaunchSaved: true,
     hasCredentials: false,
     credentialCount: 0,
     deviceKeyCount: 0,
@@ -148,6 +152,7 @@ const state: UiState = {
     sidebarCollapsed: false,
     headlessPeers: {},
     terminalFontSize: 13,
+    autoSshDisplayProbe: true,
   },
   locales: [],
   autostart: false,
@@ -420,6 +425,62 @@ async function probeOnlinePeers(peers: PeerInfo[]) {
     })
   );
   if (state.tab === "dashboard") {
+    render();
+  }
+  if (state.config.autoSshDisplayProbe) {
+    void autoProbeDisplaysViaSsh(online);
+  }
+}
+
+const sshDisplayProbedHosts = new Set<string>();
+
+async function autoProbeDisplaysViaSsh(peers: PeerInfo[]) {
+  let changed = false;
+  await Promise.all(
+    peers.map(async (p) => {
+      if (!p.online || !state.probeMap[p.tailscaleIp]?.sshOpen) return;
+      if (sshDisplayProbedHosts.has(p.hostname)) return;
+
+      const savedSsh = state.vault.sessions.find(
+        (s) =>
+          s.protocol === "ssh" &&
+          (s.host === p.tailscaleIp || s.hostname === p.hostname || s.linkedHost === p.hostname)
+      );
+      const username = savedSsh?.username || state.config.peerSshUsers?.[p.hostname] || "";
+      if (!username) return;
+
+      const port = savedSsh?.port || state.config.peerSshPorts?.[p.hostname] || 22;
+      sshDisplayProbedHosts.add(p.hostname);
+
+      try {
+        const res = await invoke<SshDisplayProbeResult>("probe_peer_display_via_ssh", {
+          req: {
+            host: p.tailscaleIp,
+            port,
+            username,
+            osHint: p.os || null,
+            keyPath: null,
+            credentialId: state.vault.status.canLaunchSaved ? savedSsh?.credentialId ?? null : null,
+            deviceKeyId: state.vault.status.canLaunchSaved ? savedSsh?.deviceKeyId ?? null : null,
+          },
+        });
+        if (res.state === "headless" || res.state === "connected") {
+          const isHeadless = res.state === "headless";
+          if (state.config.headlessPeers?.[p.hostname] !== isHeadless) {
+            state.config.headlessPeers = {
+              ...(state.config.headlessPeers ?? {}),
+              [p.hostname]: isHeadless,
+            };
+            await saveConfig(state.config);
+            changed = true;
+          }
+        }
+      } catch {
+        // Silent fallback — keep existing logic untouched if SSH probe fails
+      }
+    })
+  );
+  if (changed && state.tab === "dashboard") {
     render();
   }
 }
@@ -1622,6 +1683,10 @@ function renderLockPolicyCard(): string {
             </label>
           </div>
         </div>
+        <label class="check-row">
+          <input type="checkbox" id="vp-allow-launch" ${p.allowLaunchWhileLocked ? "checked" : ""} />
+          <span>${escapeHtml(t("vault.allow_launch_while_locked"))}</span>
+        </label>
         <div class="toolbar">
           <button type="submit" class="btn btn-sm btn-primary">${escapeHtml(t("term.btn_save"))}</button>
         </div>
@@ -1633,14 +1698,23 @@ function renderLockPolicyCard(): string {
 function renderVaultSection(): string {
   const v = state.vault;
   const locked = v.status.masterProtected && !v.status.unlocked;
+  const isSoftLocked = v.status.lockState === "softLocked";
 
   const banner = v.status.masterProtected
-    ? `<div class="vault-banner ok">
-         <span style="display:inline-flex;align-items:center;gap:8px">${ICONS.shield}<span>${escapeHtml(locked ? t("vault.status_locked") : t("vault.status_protected"))}</span></span>
+    ? `<div class="vault-banner ${isSoftLocked ? "warn" : "ok"}">
+         <span style="display:inline-flex;align-items:center;gap:8px">${ICONS.shield}<span>${escapeHtml(
+           isSoftLocked
+             ? t("vault.status_soft_locked")
+             : locked
+             ? t("vault.status_locked")
+             : t("vault.status_protected")
+         )}</span></span>
          <div class="toolbar" style="gap:6px">
            ${
              locked
-               ? ""
+               ? isSoftLocked
+                 ? `<button class="btn btn-sm" data-vault-action="hard-lock">${escapeHtml(t("vault.btn_hard_lock"))}</button>`
+                 : ""
                : `<button class="btn btn-sm" data-vault-action="lock">${escapeHtml(t("vault.btn_lock"))}</button>
                   <button class="btn btn-sm" data-vault-action="open-change-master">${escapeHtml(t("vault.btn_change_master"))}</button>
                   <button class="btn btn-sm" data-vault-action="open-disable-master">${escapeHtml(t("vault.btn_disable_master"))}</button>`
@@ -1833,6 +1907,10 @@ function renderSettings(): string {
           <label for="set-rd-path">${escapeHtml(t("settings.custom_rustdesk_path"))}</label>
           <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
         </div>
+        <label class="check-row">
+          <input type="checkbox" id="set-auto-ssh-probe" ${state.config.autoSshDisplayProbe !== false ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.auto_ssh_display_probe"))}</span>
+        </label>
       </div>
       <div class="service-cards-grid">
         ${renderOpenSshCard()}
@@ -2552,6 +2630,15 @@ function bindEvents() {
     await refreshAll(false);
   });
 
+  const setAutoSshProbe = document.getElementById("set-auto-ssh-probe") as HTMLInputElement | null;
+  setAutoSshProbe?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, autoSshDisplayProbe: setAutoSshProbe.checked }, true);
+    if (setAutoSshProbe.checked && state.overview?.tailscale.peers) {
+      sshDisplayProbedHosts.clear();
+      void autoProbeDisplaysViaSsh(state.overview.tailscale.peers);
+    }
+  });
+
   const setAutostart = document.getElementById("set-autostart") as HTMLInputElement | null;
   setAutostart?.addEventListener("change", async () => {
     const enabled = setAutostart.checked;
@@ -2719,6 +2806,7 @@ function bindEvents() {
     const lockOnHide = (document.getElementById("vp-on-hide") as HTMLInputElement | null)?.checked ?? false;
     const lockOnBlur = (document.getElementById("vp-on-blur") as HTMLInputElement | null)?.checked ?? false;
     const lockOnClose = (document.getElementById("vp-on-close") as HTMLInputElement | null)?.checked ?? false;
+    const allowLaunchWhileLocked = (document.getElementById("vp-allow-launch") as HTMLInputElement | null)?.checked ?? false;
     if (mode === "timeout" && (!Number.isInteger(timeoutMinutes) || timeoutMinutes < 1 || timeoutMinutes > 43200)) {
       showToast(t("vault.err_timeout_range"), true);
       return;
@@ -2729,7 +2817,14 @@ function bindEvents() {
     }
     try {
       state.vault = await invoke<VaultSnapshot>("vault_set_lock_policy", {
-        policy: { mode, timeoutMinutes: Math.max(1, Math.min(43200, timeoutMinutes || 60)), lockOnHide, lockOnBlur, lockOnClose },
+        policy: {
+          mode,
+          timeoutMinutes: Math.max(1, Math.min(43200, timeoutMinutes || 60)),
+          lockOnHide,
+          lockOnBlur,
+          lockOnClose,
+          allowLaunchWhileLocked,
+        },
       });
       showToast(t("msg.saved"));
       render();
@@ -2783,6 +2878,18 @@ function bindEvents() {
       } else if (act === "lock") {
         try {
           state.vault = await invoke<VaultSnapshot>("vault_lock");
+          showToast(
+            state.vault.status.lockState === "softLocked"
+              ? t("vault.status_soft_locked")
+              : t("vault.status_locked")
+          );
+          render();
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      } else if (act === "hard-lock") {
+        try {
+          state.vault = await invoke<VaultSnapshot>("vault_hard_lock");
           showToast(t("vault.status_locked"));
           render();
         } catch (err) {
@@ -3037,6 +3144,7 @@ function bindEvents() {
       }
       if (action === "refresh") {
         bootPollAttempts = 0;
+        sshDisplayProbedHosts.clear();
         await refreshAll({ pingPeers: true });
         return;
       }

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 const VAULT_VERSION: u32 = 1;
 const MAX_LOCK_TIMEOUT_MINUTES: u32 = 43_200; // 30 days
 const VAULT_FILE: &str = "vault.enc";
+const SESSIONS_FILE: &str = "sessions.json";
 const MACHINE_KEY_FILE: &str = ".vault-machine-key";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +71,7 @@ struct VaultPayload {
 
 struct UnlockedState {
     master_protected: bool,
+    ui_locked: bool,
     salt: [u8; 16],
     derived_key: [u8; 32],
     lock_policy: VaultLockPolicy,
@@ -92,6 +94,7 @@ pub fn validate_lock_policy(policy: &VaultLockPolicy) -> Result<VaultLockPolicy,
             lock_on_hide: policy.lock_on_hide,
             lock_on_blur: policy.lock_on_blur,
             lock_on_close: policy.lock_on_close,
+            allow_launch_while_locked: policy.allow_launch_while_locked,
         })
     } else if mode == "trigger" {
         if !(policy.lock_on_hide || policy.lock_on_blur || policy.lock_on_close) {
@@ -103,6 +106,7 @@ pub fn validate_lock_policy(policy: &VaultLockPolicy) -> Result<VaultLockPolicy,
             lock_on_hide: policy.lock_on_hide,
             lock_on_blur: policy.lock_on_blur,
             lock_on_close: policy.lock_on_close,
+            allow_launch_while_locked: policy.allow_launch_while_locked,
         })
     } else {
         Err("Invalid auto-lock mode. Use 'timeout' or 'trigger'.".to_string())
@@ -219,6 +223,24 @@ impl VaultManager {
         self.base_dir().join(VAULT_FILE)
     }
 
+    fn sessions_path(&self) -> PathBuf {
+        self.base_dir().join(SESSIONS_FILE)
+    }
+
+    fn load_sessions_file(&self) -> Vec<SavedSession> {
+        let path = self.sessions_path();
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<SavedSession>>(&raw).unwrap_or_default()
+    }
+
+    fn write_sessions_file(&self, sessions: &[SavedSession]) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(sessions)
+            .map_err(|e| format!("Failed to serialize sessions: {}", e))?;
+        write_secure_file(&self.sessions_path(), json.as_bytes())
+    }
+
     fn machine_key_path(&self) -> PathBuf {
         self.base_dir().join(MACHINE_KEY_FILE)
     }
@@ -263,26 +285,47 @@ impl VaultManager {
     }
 
     fn check_timeout_locked(guard: &mut Option<UnlockedState>) {
-        let should_lock = if let Some(ref st) = *guard {
-            st.master_protected
+        enum Action {
+            None,
+            SoftLock,
+            HardLock,
+        }
+        let act = if let Some(ref st) = *guard {
+            if st.master_protected
+                && !st.ui_locked
                 && st.lock_policy.mode == "timeout"
                 && st.lock_policy.timeout_minutes > 0
                 && st.last_activity.elapsed()
                     >= Duration::from_secs(st.lock_policy.timeout_minutes as u64 * 60)
+            {
+                if st.lock_policy.allow_launch_while_locked {
+                    Action::SoftLock
+                } else {
+                    Action::HardLock
+                }
+            } else {
+                Action::None
+            }
         } else {
-            false
+            Action::None
         };
-        if should_lock {
-            *guard = None;
+        match act {
+            Action::SoftLock => {
+                if let Some(ref mut st) = *guard {
+                    st.ui_locked = true;
+                }
+            }
+            Action::HardLock => {
+                *guard = None;
+            }
+            Action::None => {}
         }
     }
 
-    fn ensure_unlocked_state(&self, guard: &mut Option<UnlockedState>) -> Result<(), String> {
+    /// Requires vault to be present in memory (allows both `unlocked` and `softLocked`).
+    fn ensure_loaded_state(&self, guard: &mut Option<UnlockedState>) -> Result<(), String> {
         Self::check_timeout_locked(guard);
         if guard.is_some() {
-            if let Some(ref mut st) = *guard {
-                st.last_activity = Instant::now();
-            }
             return Ok(());
         }
         match self.read_envelope()? {
@@ -292,6 +335,7 @@ impl VaultManager {
                 let derived = derive_key(&machine_key, &salt)?;
                 *guard = Some(UnlockedState {
                     master_protected: false,
+                    ui_locked: false,
                     salt,
                     derived_key: derived,
                     lock_policy: VaultLockPolicy::default(),
@@ -315,8 +359,12 @@ impl VaultManager {
                 let machine_key = self.load_or_create_machine_key()?;
                 let derived = derive_key(&machine_key, &salt)?;
                 let payload = decrypt_payload(&derived, &env)?;
+                if !self.sessions_path().exists() && !payload.sessions.is_empty() {
+                    let _ = self.write_sessions_file(&payload.sessions);
+                }
                 *guard = Some(UnlockedState {
                     master_protected: false,
+                    ui_locked: false,
                     salt,
                     derived_key: derived,
                     lock_policy: env.lock_policy,
@@ -326,6 +374,18 @@ impl VaultManager {
                 Ok(())
             }
         }
+    }
+
+    /// Requires vault to be fully UI-unlocked (rejects both `softLocked` and `hardLocked`).
+    fn ensure_unlocked_state(&self, guard: &mut Option<UnlockedState>) -> Result<(), String> {
+        self.ensure_loaded_state(guard)?;
+        if let Some(ref mut st) = *guard {
+            if st.ui_locked {
+                return Err("Vault is locked. Unlock to modify saved credentials.".to_string());
+            }
+            st.last_activity = Instant::now();
+        }
+        Ok(())
     }
 
     fn persist_locked(&self, st: &UnlockedState) -> Result<(), String> {
@@ -360,10 +420,33 @@ impl VaultManager {
         st.lock_policy = valid;
         st.last_activity = Instant::now();
         self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        Ok(self.build_snapshot(st))
     }
 
-    fn build_snapshot(unlocked: &UnlockedState) -> VaultSnapshot {
+    fn build_snapshot(&self, unlocked: &UnlockedState) -> VaultSnapshot {
+        let mut sessions = self.load_sessions_file();
+        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        if unlocked.ui_locked {
+            return VaultSnapshot {
+                status: VaultStatus {
+                    master_protected: unlocked.master_protected,
+                    unlocked: false,
+                    lock_state: "softLocked".to_string(),
+                    can_launch_saved: true,
+                    has_credentials: !unlocked.payload.credentials.is_empty()
+                        || !unlocked.payload.device_keys.is_empty(),
+                    credential_count: unlocked.payload.credentials.len(),
+                    device_key_count: unlocked.payload.device_keys.len(),
+                    session_count: sessions.len(),
+                    lock_policy: unlocked.lock_policy.clone(),
+                },
+                credentials: Vec::new(),
+                device_keys: Vec::new(),
+                sessions,
+            };
+        }
+
         let mut credentials: Vec<VaultCredentialSummary> = unlocked
             .payload
             .credentials
@@ -404,12 +487,11 @@ impl VaultManager {
                 .then_with(|| a.username.to_lowercase().cmp(&b.username.to_lowercase()))
         });
 
-        let mut sessions = unlocked.payload.sessions.clone();
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-
         let status = VaultStatus {
             master_protected: unlocked.master_protected,
             unlocked: true,
+            lock_state: "unlocked".to_string(),
+            can_launch_saved: true,
             has_credentials: !credentials.is_empty() || !device_keys.is_empty(),
             credential_count: credentials.len(),
             device_key_count: device_keys.len(),
@@ -429,26 +511,33 @@ impl VaultManager {
         let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
         Self::check_timeout_locked(&mut guard);
         if let Some(ref st) = *guard {
-            return Ok(Self::build_snapshot(st));
+            return Ok(self.build_snapshot(st));
         }
         match self.read_envelope()? {
-            Some(env) if env.master_protected => Ok(VaultSnapshot {
-                status: VaultStatus {
-                    master_protected: true,
-                    unlocked: false,
-                    has_credentials: true,
-                    credential_count: 0,
-                    device_key_count: 0,
-                    session_count: 0,
-                    lock_policy: env.lock_policy,
-                },
-                credentials: Vec::new(),
-                device_keys: Vec::new(),
-                sessions: Vec::new(),
-            }),
+            Some(env) if env.master_protected => {
+                let mut sessions = self.load_sessions_file();
+                sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                let session_count = sessions.len();
+                Ok(VaultSnapshot {
+                    status: VaultStatus {
+                        master_protected: true,
+                        unlocked: false,
+                        lock_state: "hardLocked".to_string(),
+                        can_launch_saved: false,
+                        has_credentials: true,
+                        credential_count: 0,
+                        device_key_count: 0,
+                        session_count,
+                        lock_policy: env.lock_policy,
+                    },
+                    credentials: Vec::new(),
+                    device_keys: Vec::new(),
+                    sessions,
+                })
+            }
             _ => {
                 self.ensure_unlocked_state(&mut guard)?;
-                Ok(Self::build_snapshot(guard.as_ref().unwrap()))
+                Ok(self.build_snapshot(guard.as_ref().unwrap()))
             }
         }
     }
@@ -463,7 +552,7 @@ impl VaultManager {
             .ok_or_else(|| "Vault has not been initialized yet.".to_string())?;
         if !env.master_protected {
             self.ensure_unlocked_state(&mut guard)?;
-            return Ok(Self::build_snapshot(guard.as_ref().unwrap()));
+            return Ok(self.build_snapshot(guard.as_ref().unwrap()));
         }
         let salt_vec = BASE64
             .decode(&env.salt_b64)
@@ -475,15 +564,19 @@ impl VaultManager {
         salt.copy_from_slice(&salt_vec);
         let derived = derive_key(master_password.as_bytes(), &salt)?;
         let payload = decrypt_payload(&derived, &env)?;
+        if !self.sessions_path().exists() && !payload.sessions.is_empty() {
+            let _ = self.write_sessions_file(&payload.sessions);
+        }
         let st = UnlockedState {
             master_protected: true,
+            ui_locked: false,
             salt,
             derived_key: derived,
             lock_policy: env.lock_policy,
             last_activity: Instant::now(),
             payload,
         };
-        let snap = Self::build_snapshot(&st);
+        let snap = self.build_snapshot(&st);
         *guard = Some(st);
         Ok(snap)
     }
@@ -504,20 +597,69 @@ impl VaultManager {
         if !is_master {
             return Err("Enable Master Password before locking the vault.".to_string());
         }
+        if policy.allow_launch_while_locked {
+            if let Some(ref mut st) = *guard {
+                st.ui_locked = true;
+                return Ok(self.build_snapshot(st));
+            }
+        }
         *guard = None;
+        let mut sessions = self.load_sessions_file();
+        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let session_count = sessions.len();
         Ok(VaultSnapshot {
             status: VaultStatus {
                 master_protected: true,
                 unlocked: false,
+                lock_state: "hardLocked".to_string(),
+                can_launch_saved: false,
                 has_credentials: true,
                 credential_count: 0,
                 device_key_count: 0,
-                session_count: 0,
+                session_count,
                 lock_policy: policy,
             },
             credentials: Vec::new(),
             device_keys: Vec::new(),
-            sessions: Vec::new(),
+            sessions,
+        })
+    }
+
+    pub fn hard_lock(&self) -> Result<VaultSnapshot, String> {
+        let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
+        let env_opt = self.read_envelope().ok().flatten();
+        let is_master = guard
+            .as_ref()
+            .map(|s| s.master_protected)
+            .or_else(|| env_opt.as_ref().map(|e| e.master_protected))
+            .unwrap_or(false);
+        let policy = guard
+            .as_ref()
+            .map(|s| s.lock_policy.clone())
+            .or_else(|| env_opt.map(|e| e.lock_policy))
+            .unwrap_or_default();
+        if !is_master {
+            return Err("Enable Master Password before locking the vault.".to_string());
+        }
+        *guard = None;
+        let mut sessions = self.load_sessions_file();
+        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let session_count = sessions.len();
+        Ok(VaultSnapshot {
+            status: VaultStatus {
+                master_protected: true,
+                unlocked: false,
+                lock_state: "hardLocked".to_string(),
+                can_launch_saved: false,
+                has_credentials: true,
+                credential_count: 0,
+                device_key_count: 0,
+                session_count,
+                lock_policy: policy,
+            },
+            credentials: Vec::new(),
+            device_keys: Vec::new(),
+            sessions,
         })
     }
 
@@ -540,7 +682,7 @@ impl VaultManager {
         st.salt = new_salt;
         st.derived_key = new_key;
         st.last_activity = Instant::now();
-        Ok(Self::build_snapshot(st))
+        Ok(self.build_snapshot(st))
     }
 
     pub fn change_master_password(
@@ -575,13 +717,14 @@ impl VaultManager {
         self.write_envelope(&new_env)?;
         let st = UnlockedState {
             master_protected: true,
+            ui_locked: false,
             salt: new_salt,
             derived_key: new_key,
             lock_policy: env.lock_policy,
             last_activity: Instant::now(),
             payload,
         };
-        let snap = Self::build_snapshot(&st);
+        let snap = self.build_snapshot(&st);
         *guard = Some(st);
         Ok(snap)
     }
@@ -593,7 +736,7 @@ impl VaultManager {
             .ok_or_else(|| "Vault is not initialized.".to_string())?;
         if !env.master_protected {
             self.ensure_unlocked_state(&mut guard)?;
-            return Ok(Self::build_snapshot(guard.as_ref().unwrap()));
+            return Ok(self.build_snapshot(guard.as_ref().unwrap()));
         }
         let salt_vec = BASE64
             .decode(&env.salt_b64)
@@ -613,13 +756,14 @@ impl VaultManager {
         self.write_envelope(&new_env)?;
         let st = UnlockedState {
             master_protected: false,
+            ui_locked: false,
             salt: new_salt,
             derived_key: new_key,
             lock_policy: env.lock_policy,
             last_activity: Instant::now(),
             payload,
         };
-        let snap = Self::build_snapshot(&st);
+        let snap = self.build_snapshot(&st);
         *guard = Some(st);
         Ok(snap)
     }
@@ -663,7 +807,7 @@ impl VaultManager {
         }
 
         self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        Ok(self.build_snapshot(st))
     }
 
     pub fn delete_credential(&self, id: &str) -> Result<VaultSnapshot, String> {
@@ -676,8 +820,19 @@ impl VaultManager {
                 s.credential_id = None;
             }
         }
+        let mut sessions = self.load_sessions_file();
+        let mut changed = false;
+        for s in &mut sessions {
+            if s.credential_id.as_deref() == Some(id) {
+                s.credential_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_sessions_file(&sessions)?;
+        }
         self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        Ok(self.build_snapshot(st))
     }
 
     pub fn save_device_key(&self, input: SaveDeviceKeyInput) -> Result<VaultSnapshot, String> {
@@ -728,7 +883,7 @@ impl VaultManager {
         }
 
         self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        Ok(self.build_snapshot(st))
     }
 
     pub fn delete_device_key(&self, id: &str) -> Result<VaultSnapshot, String> {
@@ -741,8 +896,19 @@ impl VaultManager {
                 s.device_key_id = None;
             }
         }
+        let mut sessions = self.load_sessions_file();
+        let mut changed = false;
+        for s in &mut sessions {
+            if s.device_key_id.as_deref() == Some(id) {
+                s.device_key_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_sessions_file(&sessions)?;
+        }
         self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        Ok(self.build_snapshot(st))
     }
 
     pub fn save_session(&self, mut session: SavedSession) -> Result<VaultSnapshot, String> {
@@ -760,17 +926,14 @@ impl VaultManager {
         }
         session.updated_at = Utc::now().timestamp();
 
-        let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
-        self.ensure_unlocked_state(&mut guard)?;
-        let st = guard.as_mut().unwrap();
-
+        let mut sessions = self.load_sessions_file();
         if !session.id.trim().is_empty() {
-            if let Some(existing) = st.payload.sessions.iter_mut().find(|s| s.id == session.id) {
+            if let Some(existing) = sessions.iter_mut().find(|s| s.id == session.id) {
                 *existing = session;
             } else {
-                st.payload.sessions.push(session);
+                sessions.push(session);
             }
-        } else if let Some(existing) = st.payload.sessions.iter_mut().find(|s| {
+        } else if let Some(existing) = sessions.iter_mut().find(|s| {
             s.host == session.host
                 && s.protocol == session.protocol
                 && s.port == session.port
@@ -780,26 +943,24 @@ impl VaultManager {
             *existing = session;
         } else {
             session.id = self.gen_id("sess");
-            st.payload.sessions.push(session);
+            sessions.push(session);
         }
-
-        self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        self.write_sessions_file(&sessions)?;
+        self.snapshot()
     }
 
     pub fn delete_session(&self, id: &str) -> Result<VaultSnapshot, String> {
-        let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
-        self.ensure_unlocked_state(&mut guard)?;
-        let st = guard.as_mut().unwrap();
-        st.payload.sessions.retain(|s| s.id != id);
-        self.persist_locked(st)?;
-        Ok(Self::build_snapshot(st))
+        let mut sessions = self.load_sessions_file();
+        sessions.retain(|s| s.id != id);
+        self.write_sessions_file(&sessions)?;
+        self.snapshot()
     }
 
     /// Backend-only resolver — never exposed as a Tauri command.
+    /// Permitted in both `unlocked` and `softLocked` states.
     pub fn resolve_credential(&self, id: &str) -> Result<(String, String), String> {
         let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
-        self.ensure_unlocked_state(&mut guard)?;
+        self.ensure_loaded_state(&mut guard)?;
         let st = guard.as_ref().unwrap();
         let rec = st
             .payload
@@ -811,9 +972,10 @@ impl VaultManager {
     }
 
     /// Backend-only resolver — never exposed as a Tauri command.
+    /// Permitted in both `unlocked` and `softLocked` states.
     pub fn resolve_device_key(&self, id: &str) -> Result<(String, Option<String>), String> {
         let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
-        self.ensure_unlocked_state(&mut guard)?;
+        self.ensure_loaded_state(&mut guard)?;
         let st = guard.as_ref().unwrap();
         let rec = st
             .payload
@@ -955,6 +1117,7 @@ mod tests {
             lock_on_hide: false,
             lock_on_blur: false,
             lock_on_close: false,
+            allow_launch_while_locked: false,
         })
         .is_err());
 
@@ -967,6 +1130,7 @@ mod tests {
                 lock_on_hide: true,
                 lock_on_blur: true,
                 lock_on_close: false,
+                allow_launch_while_locked: false,
             })
             .unwrap();
         assert_eq!(saved.status.lock_policy.mode, "trigger");
@@ -977,6 +1141,103 @@ mod tests {
         assert_eq!(loaded.mode, "trigger");
         assert!(loaded.lock_on_hide);
         assert!(loaded.lock_on_blur);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn soft_lock_allows_launch_blocks_writes_and_keeps_sessions_visible() {
+        let dir = temp_vault_dir("softlock");
+        let mgr = VaultManager::with_dir(dir.clone());
+        let snap = mgr
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "Demo".to_string(),
+                username: "alice".to_string(),
+                password: Some("Secret#1".to_string()),
+            })
+            .unwrap();
+        let cid = snap.credentials[0].id.clone();
+        mgr.save_session(SavedSession {
+            id: String::new(),
+            host: "100.64.0.10".to_string(),
+            hostname: "demo-server".to_string(),
+            protocol: "ssh".to_string(),
+            port: 22,
+            username: "alice".to_string(),
+            label: "alice@demo-server".to_string(),
+            auth_type: "password".to_string(),
+            credential_id: Some(cid.clone()),
+            device_key_id: None,
+            is_custom_host: false,
+            linked_host: None,
+            updated_at: 0,
+        })
+        .unwrap();
+        mgr.enable_master_password("Master#2026").unwrap();
+        mgr.set_lock_policy(VaultLockPolicy {
+            mode: "timeout".to_string(),
+            timeout_minutes: 60,
+            lock_on_hide: true,
+            lock_on_blur: false,
+            lock_on_close: false,
+            allow_launch_while_locked: true,
+        })
+        .unwrap();
+
+        let soft = mgr.lock().unwrap();
+        assert_eq!(soft.status.lock_state, "softLocked");
+        assert!(!soft.status.unlocked);
+        assert!(soft.status.can_launch_saved);
+        assert_eq!(soft.sessions.len(), 1);
+        assert!(soft.credentials.is_empty());
+
+        // Launch resolver works while soft-locked
+        let (u, p) = mgr.resolve_credential(&cid).unwrap();
+        assert_eq!(u, "alice");
+        assert_eq!(p, "Secret#1");
+
+        // Secret management writes are blocked while soft-locked
+        assert!(mgr
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "Blocked".to_string(),
+                username: "bob".to_string(),
+                password: Some("Blocked#2".to_string()),
+            })
+            .is_err());
+
+        // Non-secret session history remains writable while locked
+        let with_new = mgr
+            .save_session(SavedSession {
+                id: String::new(),
+                host: "10.0.0.2".to_string(),
+                hostname: "lan".to_string(),
+                protocol: "ssh".to_string(),
+                port: 22,
+                username: "bob".to_string(),
+                label: "bob@lan".to_string(),
+                auth_type: "auto".to_string(),
+                credential_id: None,
+                device_key_id: None,
+                is_custom_host: true,
+                linked_host: None,
+                updated_at: 0,
+            })
+            .unwrap();
+        assert_eq!(with_new.sessions.len(), 2);
+
+        // Full unlock restores management access
+        let unlocked = mgr.unlock("Master#2026").unwrap();
+        assert_eq!(unlocked.status.lock_state, "unlocked");
+        assert_eq!(unlocked.credentials.len(), 1);
+
+        // Hard lock clears memory key while keeping sessions.json visible
+        let hard = mgr.hard_lock().unwrap();
+        assert_eq!(hard.status.lock_state, "hardLocked");
+        assert!(!hard.status.can_launch_saved);
+        assert_eq!(hard.sessions.len(), 2);
+        assert!(mgr.resolve_credential(&cid).is_err());
 
         let _ = fs::remove_dir_all(dir);
     }

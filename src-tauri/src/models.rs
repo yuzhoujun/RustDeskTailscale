@@ -103,6 +103,8 @@ pub struct AppConfig {
     pub headless_peers: HashMap<String, bool>,
     #[serde(default = "default_terminal_font_size")]
     pub terminal_font_size: u16,
+    #[serde(default = "default_true")]
+    pub auto_ssh_display_probe: bool,
     #[serde(default)]
     pub vault_lock_policy: VaultLockPolicy,
 }
@@ -129,6 +131,7 @@ impl Default for AppConfig {
             sidebar_collapsed: false,
             headless_peers: HashMap::new(),
             terminal_font_size: default_terminal_font_size(),
+            auto_ssh_display_probe: true,
             vault_lock_policy: VaultLockPolicy::default(),
         }
     }
@@ -547,6 +550,8 @@ pub struct VaultLockPolicy {
     pub lock_on_blur: bool,
     #[serde(default)]
     pub lock_on_close: bool,
+    #[serde(default)]
+    pub allow_launch_while_locked: bool,
 }
 
 impl Default for VaultLockPolicy {
@@ -557,6 +562,7 @@ impl Default for VaultLockPolicy {
             lock_on_hide: true,
             lock_on_blur: false,
             lock_on_close: false,
+            allow_launch_while_locked: false,
         }
     }
 }
@@ -568,6 +574,30 @@ pub struct SshDisplayStateEvent {
     pub host: String,
     pub label: Option<String>,
     pub headless: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDisplayProbeRequest {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default)]
+    pub os_hint: Option<String>,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub device_key_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDisplayProbeResult {
+    pub state: String,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -586,6 +616,10 @@ pub struct SshTunnelInfo {
 pub struct VaultStatus {
     pub master_protected: bool,
     pub unlocked: bool,
+    #[serde(default)]
+    pub lock_state: String,
+    #[serde(default)]
+    pub can_launch_saved: bool,
     pub has_credentials: bool,
     pub credential_count: usize,
     pub device_key_count: usize,

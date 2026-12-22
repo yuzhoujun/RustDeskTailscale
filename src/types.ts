@@ -32,6 +32,7 @@ export interface AppConfig {
   sidebarCollapsed: boolean;
   headlessPeers: Record<string, boolean>;
   terminalFontSize: number;
+  autoSshDisplayProbe: boolean;
   vaultLockPolicy?: VaultLockPolicy;
 }
 
@@ -335,6 +336,7 @@ export interface VaultLockPolicy {
   lockOnHide: boolean;
   lockOnBlur: boolean;
   lockOnClose: boolean;
+  allowLaunchWhileLocked: boolean;
 }
 
 export interface SshDisplayStateEvent {
@@ -356,11 +358,18 @@ export interface SshTunnelInfo {
 export interface VaultStatus {
   masterProtected: boolean;
   unlocked: boolean;
+  lockState: "unlocked" | "softLocked" | "hardLocked" | string;
+  canLaunchSaved: boolean;
   hasCredentials: boolean;
   credentialCount: number;
   deviceKeyCount: number;
   sessionCount: number;
   lockPolicy: VaultLockPolicy;
+}
+
+export interface SshDisplayProbeResult {
+  state: "connected" | "headless" | "unknown" | string;
+  detail?: string | null;
 }
 
 export interface VaultCredentialSummary {

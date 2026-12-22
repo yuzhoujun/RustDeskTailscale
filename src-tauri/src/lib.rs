@@ -445,6 +445,8 @@ pub fn run() {
             commands::vault_get_snapshot,
             commands::vault_unlock,
             commands::vault_lock,
+            commands::vault_hard_lock,
+            commands::probe_peer_display_via_ssh,
             commands::vault_enable_master,
             commands::vault_change_master,
             commands::vault_disable_master,

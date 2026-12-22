@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Cross-Platform Auto SSH Display Probe**: Added **Auto SSH probe target display state (Linux / Windows / macOS)** checkbox in **Settings → Environment** (default on). Silently probes SSH-reachable peers using saved credentials or local keys (Linux `/sys/class/drm`, macOS `system_profiler`, Windows WMI/PowerShell `-EncodedCommand`); skips non-SSH or auth-failed peers cleanly without disrupting normal behavior.
+- **Two-Tier Vault & Launch-Only Soft-Lock**: Separated non-secret session history (`sessions.json`) from encrypted secrets (`vault.enc`) so Home history always stays visible and editable even while locked (and new connections never lose history; new passwords/keys are explicitly not saved until unlocked). Added **Allow Terminal Home to launch saved sessions while locked** toggle under Master Password policy (`softLocked` keeps launch-only resolver active in Rust while blocking secret management/writes; **Full Lock** clears RAM completely). Hard-locked saved sessions prompt an inline **Unlock & Connect** dialog when clicked.
+
 ## [0.6.0-alpha.4] - 2026-12-22
 
 ### Added

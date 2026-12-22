@@ -5,8 +5,8 @@ use crate::models::{
     LocaleSummary, OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus,
     RdpServerStatus, RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput,
     SavedSession, SftpEntryDetails, SftpListResult, SshConfigHint, SshConnectRequest,
-    SshConnectResponse, SshTunnelInfo, SystemHealthResult, TailscaleStatus, UpdateCheckResult,
-    VaultLockPolicy, VaultSnapshot,
+    SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
+    SystemHealthResult, TailscaleStatus, UpdateCheckResult, VaultLockPolicy, VaultSnapshot,
 };
 use crate::network;
 use crate::platform;
@@ -646,6 +646,40 @@ pub fn vault_unlock(
 #[tauri::command]
 pub fn vault_lock(state: State<'_, AppState>) -> Result<VaultSnapshot, String> {
     state.vault.lock()
+}
+
+#[tauri::command]
+pub fn vault_hard_lock(state: State<'_, AppState>) -> Result<VaultSnapshot, String> {
+    state.vault.hard_lock()
+}
+
+#[tauri::command]
+pub async fn probe_peer_display_via_ssh(
+    state: State<'_, AppState>,
+    req: SshDisplayProbeRequest,
+) -> Result<SshDisplayProbeResult, String> {
+    let mut username = req.username.trim().to_string();
+    let mut resolved_pass: Option<String> = None;
+    let mut resolved_key: Option<(String, Option<String>)> = None;
+    if let Some(cid) = req.credential_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Ok((u, p)) = state.vault.resolve_credential(cid) {
+            if username.is_empty() {
+                username = u;
+            }
+            resolved_pass = Some(p);
+        }
+    }
+    if let Some(kid) = req.device_key_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Ok(pair) = state.vault.resolve_device_key(kid) {
+            resolved_key = Some(pair);
+        }
+    }
+    let mut effective_req = req;
+    effective_req.username = username;
+    Ok(state
+        .ssh
+        .probe_display_once(effective_req, resolved_pass, resolved_key)
+        .await)
 }
 
 #[tauri::command]

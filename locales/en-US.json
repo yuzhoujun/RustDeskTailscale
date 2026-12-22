@@ -438,5 +438,13 @@
   "term.link_peer_label": "Group Under Tailscale Device (optional)",
   "term.link_peer_none": "Standalone Host",
   "term.passphrase_hint": "Only needed if the key file itself is encrypted",
-  "term.save_secret_to_vault": "Save password / key to encrypted Vault for 1-click login"
+  "term.save_secret_to_vault": "Save password / key to encrypted Vault for 1-click login",
+  "term.save_secret_locked_hint": "Vault is locked — unlock to save new passwords / keys (session history still saves)",
+  "settings.auto_ssh_display_probe": "Auto SSH probe target display state (Linux / Windows / macOS)",
+  "vault.allow_launch_while_locked": "Allow Terminal Home to launch saved sessions while locked (Launch-Only Soft Lock)",
+  "vault.status_soft_locked": "Soft-locked: saved sessions can launch in 1 click; unlock to view or modify credentials.",
+  "vault.home_soft_locked_hint": "Vault is soft-locked — history & 1-click launch stay active; unlock in Settings to manage or save new secrets.",
+  "vault.btn_hard_lock": "Full Lock (Clear RAM)",
+  "vault.inline_unlock_desc": "Enter your Master Password to unlock this saved credential and connect.",
+  "vault.btn_connect_manual": "Connect Manually"
 }

@@ -438,5 +438,13 @@
   "term.link_peer_label": "归并到已有 Tailscale 设备（可选）",
   "term.link_peer_none": "作为独立主机",
   "term.passphrase_hint": "仅当私钥文件本身设置了加密口令时填写，通常留空",
-  "term.save_secret_to_vault": "成功连接后自动将密码 / 私钥加密保存到凭证库（下次一键直连）"
+  "term.save_secret_to_vault": "成功连接后自动将密码 / 私钥加密保存到凭证库（下次一键直连）",
+  "term.save_secret_locked_hint": "凭证库已锁定 — 解锁后才能保存新密码/私钥（会话历史仍正常保存）",
+  "settings.auto_ssh_display_probe": "自动通过 SSH 探测目标设备显示器状态（支持 Linux / Windows / macOS）",
+  "vault.allow_launch_while_locked": "锁定后仍允许在终端主页一键打开已保存会话（仅启动软锁定）",
+  "vault.status_soft_locked": "已软锁定：可一键启动历史会话；解锁后才能查看或修改凭证。",
+  "vault.home_soft_locked_hint": "凭证库处于软锁定 — 历史列表与一键连接可用；如需保存新密码或管理凭证请先解锁。",
+  "vault.btn_hard_lock": "彻底锁定（清空内存密钥）",
+  "vault.inline_unlock_desc": "输入总密码以解锁该会话绑定的加密凭证并立即连接。",
+  "vault.btn_connect_manual": "改用手动连接"
 }

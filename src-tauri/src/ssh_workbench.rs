@@ -1,7 +1,7 @@
 use crate::models::{
     SftpEntry, SftpEntryDetails, SftpListResult, SshClosedEvent, SshConfigHint, SshConnectRequest,
-    SshConnectResponse, SshDiskMetric, SshDisplayStateEvent, SshMetricsEvent, SshOutputEvent,
-    SshTunnelInfo,
+    SshConnectResponse, SshDiskMetric, SshDisplayProbeRequest, SshDisplayProbeResult,
+    SshDisplayStateEvent, SshMetricsEvent, SshOutputEvent, SshTunnelInfo,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -20,7 +20,82 @@ use tokio::sync::{mpsc, Mutex};
 
 const MONITOR_SCRIPT: &str = r#"sh -c 'echo "HOST:$(hostname 2>/dev/null)"; head -n 1 /proc/stat 2>/dev/null | sed "s/^/CPU:/"; grep -E "^(MemTotal|MemAvailable):" /proc/meminfo 2>/dev/null | sed "s/^/MEM:/"; cat /proc/net/dev 2>/dev/null | awk -F: "NR>2 && \$1 !~ /lo/{split(\$2,a,\" \"); rx+=a[1]; tx+=a[9]} END{printf \"NET:%0.0f %0.0f\n\", rx, tx}"; cut -d" " -f1 /proc/uptime 2>/dev/null | sed "s/^/UP:/"; who 2>/dev/null | awk "{c[\$1]++} END{for(u in c){printf \"%s%s \", u, (c[u]>1?\" (x\"c[u]\")\":\"\")}}" | sed "s/^/USR:/"; echo ""; df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk "NR>1 && \$1 ~ /^\//{print \"DSK:\" \$6 \" \" \$5}"'"#;
 
-const DRM_CHECK_SCRIPT: &str = r#"sh -c 'if ls /sys/class/drm/*/status >/dev/null 2>&1; then if grep -q "^connected$" /sys/class/drm/*/status 2>/dev/null; then echo "DRM:CONNECTED"; else echo "DRM:HEADLESS"; fi; else echo "DRM:UNKNOWN"; fi'"#;
+const POSIX_DISPLAY_CHECK_SCRIPT: &str = r#"sh -c 'OS=$(uname -s 2>/dev/null); if [ "$OS" = "Darwin" ]; then if system_profiler SPDisplaysDataType 2>/dev/null | grep -qiE "Resolution:|Online: Yes"; then echo "DRM:CONNECTED"; else echo "DRM:HEADLESS"; fi; elif ls /sys/class/drm/*/status >/dev/null 2>&1; then if grep -q "^connected$" /sys/class/drm/*/status 2>/dev/null; then echo "DRM:CONNECTED"; else echo "DRM:HEADLESS"; fi; else echo "DRM:UNKNOWN"; fi'"#;
+
+const WINDOWS_DISPLAY_PS_SCRIPT: &str = r#"$m = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue; if ($m) { 'DRM:CONNECTED' } else { $v = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.CurrentHorizontalResolution -gt 0 }; if ($v) { 'DRM:CONNECTED' } else { 'DRM:HEADLESS' } }"#;
+
+fn build_windows_display_cmd() -> String {
+    let utf16_bytes: Vec<u8> = WINDOWS_DISPLAY_PS_SCRIPT
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    format!("powershell -NoProfile -NonInteractive -EncodedCommand {}", BASE64.encode(utf16_bytes))
+}
+
+async fn exec_short(handle: &Arc<Handle<WorkbenchHandler>>, cmd: &str, timeout_secs: u64) -> Option<String> {
+    let mut ch = handle.channel_open_session().await.ok()?;
+    ch.exec(true, cmd).await.ok()?;
+    let mut buf = Vec::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        while let Some(msg) = ch.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => buf.extend_from_slice(&data),
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    if read_res.is_ok() && !buf.is_empty() {
+        Some(String::from_utf8_lossy(&buf).to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_display_probe_marker(output: &str) -> Option<bool> {
+    if output.contains("DRM:HEADLESS") {
+        Some(true)
+    } else if output.contains("DRM:CONNECTED") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+async fn probe_remote_display_over_handle(
+    handle: &Arc<Handle<WorkbenchHandler>>,
+    os_hint: Option<&str>,
+) -> Option<bool> {
+    let is_win = os_hint
+        .map(|s| s.to_ascii_lowercase().contains("win"))
+        .unwrap_or(false);
+    if is_win {
+        let win_cmd = build_windows_display_cmd();
+        if let Some(out) = exec_short(handle, &win_cmd, 5).await {
+            if let Some(state) = parse_display_probe_marker(&out) {
+                return Some(state);
+            }
+        }
+        return None;
+    }
+
+    if let Some(out) = exec_short(handle, POSIX_DISPLAY_CHECK_SCRIPT, 5).await {
+        if let Some(state) = parse_display_probe_marker(&out) {
+            return Some(state);
+        }
+        if out.contains("DRM:UNKNOWN") {
+            return None;
+        }
+    }
+
+    // Fallback: target might be Windows without an OS hint
+    let win_cmd = build_windows_display_cmd();
+    if let Some(out) = exec_short(handle, &win_cmd, 5).await {
+        return parse_display_probe_marker(&out);
+    }
+    None
+}
 
 struct WorkbenchHandler;
 
@@ -697,51 +772,23 @@ impl SshManager {
             );
         });
 
-        // Spawn one-shot Linux DRM display presence check (detects headless hosts lacking a monitor/dummy plug).
+        // Spawn one-shot cross-platform display presence check (Linux DRM / macOS system_profiler / Windows WMI).
         let app_drm = app.clone();
         let sid_drm = session_id.clone();
         let host_drm = host.clone();
         let label_drm = req.label.clone();
         let handle_drm = handle.clone();
         tokio::spawn(async move {
-            if let Ok(mut ch) = handle_drm.channel_open_session().await {
-                if ch.exec(true, DRM_CHECK_SCRIPT).await.is_ok() {
-                    let mut buf = Vec::new();
-                    let read_res = tokio::time::timeout(Duration::from_secs(4), async {
-                        while let Some(msg) = ch.wait().await {
-                            match msg {
-                                ChannelMsg::Data { data } => buf.extend_from_slice(&data),
-                                ChannelMsg::Eof | ChannelMsg::Close => break,
-                                _ => {}
-                            }
-                        }
-                    })
-                    .await;
-                    if read_res.is_ok() && !buf.is_empty() {
-                        let out = String::from_utf8_lossy(&buf);
-                        if out.contains("DRM:HEADLESS") {
-                            let _ = app_drm.emit(
-                                "ssh-display-state",
-                                SshDisplayStateEvent {
-                                    session_id: sid_drm,
-                                    host: host_drm,
-                                    label: label_drm,
-                                    headless: true,
-                                },
-                            );
-                        } else if out.contains("DRM:CONNECTED") {
-                            let _ = app_drm.emit(
-                                "ssh-display-state",
-                                SshDisplayStateEvent {
-                                    session_id: sid_drm,
-                                    host: host_drm,
-                                    label: label_drm,
-                                    headless: false,
-                                },
-                            );
-                        }
-                    }
-                }
+            if let Some(headless) = probe_remote_display_over_handle(&handle_drm, None).await {
+                let _ = app_drm.emit(
+                    "ssh-display-state",
+                    SshDisplayStateEvent {
+                        session_id: sid_drm,
+                        host: host_drm,
+                        label: label_drm,
+                        headless,
+                    },
+                );
             }
         });
 
@@ -794,6 +841,119 @@ impl SshManager {
             sftp_ready,
             initial_cwd,
         })
+    }
+
+    /// Short-lived silent SSH probe that inspects display presence on Linux, macOS, or Windows.
+    pub async fn probe_display_once(
+        &self,
+        req: SshDisplayProbeRequest,
+        resolved_pass: Option<String>,
+        resolved_key: Option<(String, Option<String>)>,
+    ) -> SshDisplayProbeResult {
+        let host = req.host.trim().to_string();
+        let username = req.username.trim().to_string();
+        if host.is_empty() || username.is_empty() || req.port == 0 {
+            return SshDisplayProbeResult {
+                state: "unknown".to_string(),
+                detail: Some("Missing SSH host or username.".to_string()),
+            };
+        }
+
+        let cfg = client::Config::default();
+        let addr = (host.as_str(), req.port);
+        let Ok(Ok(mut handle)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            client::connect(Arc::new(cfg), addr, WorkbenchHandler),
+        )
+        .await
+        else {
+            return SshDisplayProbeResult {
+                state: "unknown".to_string(),
+                detail: Some("SSH connect failed or timed out.".to_string()),
+            };
+        };
+
+        let mut authenticated = false;
+        let mut key_candidates: Vec<(PathBuf, Option<String>)> = Vec::new();
+        if let Some((kp, pp)) = resolved_key {
+            let p = expand_tilde(&kp);
+            if p.is_file() {
+                key_candidates.push((p, pp));
+            }
+        }
+        if let Some(ref kp) = req.key_path {
+            let p = expand_tilde(kp);
+            if p.is_file() && !key_candidates.iter().any(|(x, _)| x == &p) {
+                key_candidates.push((p, None));
+            }
+        }
+        for kp in list_local_ssh_keys() {
+            let p = PathBuf::from(kp);
+            if p.is_file() && !key_candidates.iter().any(|(x, _)| x == &p) {
+                key_candidates.push((p, None));
+            }
+        }
+
+        for (key_path, pp) in key_candidates {
+            let pass_opt = pp.as_deref().filter(|s| !s.is_empty());
+            if let Ok(key) = load_secret_key(&key_path, pass_opt) {
+                let alg = if key.algorithm().is_rsa() {
+                    handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+                } else {
+                    None
+                };
+                let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), alg);
+                if let Ok(res) = handle.authenticate_publickey(&username, key_with_alg).await {
+                    if res.success() {
+                        authenticated = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !authenticated {
+            if let Some(ref pwd) = resolved_pass {
+                if !pwd.is_empty() {
+                    if let Ok(res) = handle.authenticate_password(&username, pwd).await {
+                        if res.success() {
+                            authenticated = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !authenticated {
+            let _ = handle
+                .disconnect(russh::Disconnect::ByApplication, "probe-auth-failed", "en")
+                .await;
+            return SshDisplayProbeResult {
+                state: "unknown".to_string(),
+                detail: Some("Silent SSH auth unavailable.".to_string()),
+            };
+        }
+
+        let handle = Arc::new(handle);
+        let probed = probe_remote_display_over_handle(&handle, req.os_hint.as_deref()).await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "probe-done", "en")
+            .await;
+
+        match probed {
+            Some(true) => SshDisplayProbeResult {
+                state: "headless".to_string(),
+                detail: None,
+            },
+            Some(false) => SshDisplayProbeResult {
+                state: "connected".to_string(),
+                detail: None,
+            },
+            None => SshDisplayProbeResult {
+                state: "unknown".to_string(),
+                detail: None,
+            },
+        }
     }
 
     async fn get_entry(&self, session_id: &str) -> Result<Arc<SshSessionEntry>, String> {
