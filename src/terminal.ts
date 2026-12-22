@@ -40,6 +40,7 @@ interface WorkbenchCallbacks {
   setVault: (snap: VaultSnapshot) => void;
   getTerminalFontSize: () => number;
   getExternalEditorConfig: () => { preset: string; path: string };
+  getRdpQuality: () => string;
   openVaultSettings: () => void;
   isPeerHeadless: (hostname: string) => boolean;
   togglePeerHeadless: (hostname: string) => void;
@@ -50,7 +51,8 @@ interface WorkbenchCallbacks {
     port: number,
     credentialId?: string | null,
     username?: string | null,
-    password?: string | null
+    password?: string | null,
+    quality?: string | null
   ) => void;
   getPeerPorts: (hostname: string) => { rustdesk: number; rdp: number; ssh: number };
   getPeerProbe: (ip: string) => PeerProbeResult | undefined;
@@ -121,6 +123,7 @@ let pendingPrefill: {
   username: string;
   label: string;
   startupShell: string;
+  rdpQuality: string;
   targetOs: string;
   authType: "auto" | "key" | "password";
   keyPath: string;
@@ -139,6 +142,7 @@ let pendingPrefill: {
   username: "",
   label: "",
   startupShell: "default",
+  rdpQuality: "smooth",
   targetOs: "",
   authType: "auto",
   keyPath: "",
@@ -3108,9 +3112,19 @@ function renderConnectModal() {
       `
     : isRdp
     ? `
-        <div class="field">
-          <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
-          <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 3389))}" />
+        <div class="form-grid">
+          <div class="field">
+            <label for="ssh-label">${esc(t("term.session_label_optional"))}</label>
+            <input id="ssh-label" type="text" value="${esc(pendingPrefill.label)}" placeholder="${esc(formatAutoLabel(pendingPrefill.username, pendingPrefill.host || "host", pendingPrefill.hostname, pendingPrefill.port, 3389))}" />
+          </div>
+          <div class="field">
+            <label for="rdp-quality">${esc(t("settings.rdp_quality"))}</label>
+            <select id="rdp-quality">
+              <option value="smooth" ${(pendingPrefill.rdpQuality || "smooth") === "smooth" ? "selected" : ""}>${esc(t("settings.rdp_quality.smooth"))}</option>
+              <option value="low_bw" ${pendingPrefill.rdpQuality === "low_bw" ? "selected" : ""}>${esc(t("settings.rdp_quality.low_bw"))}</option>
+              <option value="quality" ${pendingPrefill.rdpQuality === "quality" ? "selected" : ""}>${esc(t("settings.rdp_quality.quality"))}</option>
+            </select>
+          </div>
         </div>
         <div class="field">
           <div class="label-action-row">
@@ -3545,12 +3559,18 @@ function renderConnectModal() {
       }
       closeModal();
       renderHomePane();
+      const rdpQuality =
+        modal.querySelector<HTMLSelectElement>("#rdp-quality")?.value ||
+        pendingPrefill.rdpQuality ||
+        "smooth";
+      pendingPrefill.rdpQuality = rdpQuality;
       callbacks?.onConnectRdp(
         host,
         port,
         credentialId,
         credentialId ? null : username || null,
-        credentialId ? null : password || null
+        credentialId ? null : password || null,
+        rdpQuality
       );
       return;
     }
@@ -4399,6 +4419,7 @@ export async function openTerminalConnectModal(prefill?: {
     username: effectiveUser,
     label: prefill?.label ?? "",
     startupShell: "default",
+    rdpQuality: callbacks?.getRdpQuality() || "smooth",
     targetOs,
     authType: "auto",
     // Only prefill a ~/.ssh/config key whose User matches effectiveUser (or is unpinned).

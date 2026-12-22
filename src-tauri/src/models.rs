@@ -66,6 +66,10 @@ fn default_external_editor_preset() -> String {
     "system".to_string()
 }
 
+fn default_rdp_quality() -> String {
+    "smooth".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -117,6 +121,8 @@ pub struct AppConfig {
     pub external_editor_preset: String,
     #[serde(default)]
     pub external_editor_path: String,
+    #[serde(default = "default_rdp_quality")]
+    pub rdp_quality: String,
 }
 
 impl Default for AppConfig {
@@ -146,6 +152,7 @@ impl Default for AppConfig {
             vault_lock_policy: VaultLockPolicy::default(),
             external_editor_preset: default_external_editor_preset(),
             external_editor_path: String::new(),
+            rdp_quality: default_rdp_quality(),
         }
     }
 }

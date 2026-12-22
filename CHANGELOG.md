@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.2] - 2026-12-22
+
+### Added
+- **RDP Visual / Smoothness Profiles (`Smooth` / `Ultra-Light` / `High Quality`)**: Generates optimized `.rdp` launch configs on Windows/macOS (without storing passwords; Windows credentials continue using `cmdkey`) and matching `xfreerdp` flags on Linux. Configurable globally in **Settings → Environment** and overridable per connection inside the RDP Connect modal.
+- **Tailscale Tunnel Pre-Warming for RDP**: Automatically triggers a non-blocking `tailscale ping --c 1 --timeout 1s` when launching RDP against a Tailscale IP so idle relays wake and switch to P2P faster.
+
+### Changed
+- **Added `tailscale.exe` / `tailscale` to Proxy Bypass Rules**: Prevents `tailscale netcheck` and `tailscale ping` CLI probes from being captured by Clash/Mihomo TUN interfaces.
+- **Smart UPnP Diagnostics Hint**: Suppresses false "enable router UPnP" warnings when a local proxy TUN gateway masks router UPnP discovery (showing an accurate informational note instead) or when `IPv6 + Cone NAT` is already optimal.
+
 ## [0.6.0-beta.1] - 2026-12-22
 
 ### Added

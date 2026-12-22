@@ -193,9 +193,14 @@ pub async fn get_network_diagnostics(
 
 #[tauri::command]
 pub async fn get_tailscale_netcheck() -> Result<NetcheckReport, String> {
-    tauri::async_runtime::spawn_blocking(tailscale::run_netcheck)
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(|| {
+        let proxy_running = network::detect_proxy_clients()
+            .iter()
+            .any(|c| c.status == "running");
+        tailscale::run_netcheck(proxy_running)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -487,6 +492,7 @@ pub fn connect_rdp_peer(
     credential_id: Option<String>,
     username: Option<String>,
     password: Option<String>,
+    quality: Option<String>,
 ) -> ActionResult {
     if port == 0 {
         return ActionResult::err("Invalid RDP port.", None);
@@ -501,8 +507,15 @@ pub fn connect_rdp_peer(
     } else {
         None
     };
+    let eff_quality = quality
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| config::load_config().rdp_quality);
+    tailscale::warm_peer_tunnel_async(ip.clone());
     let cred_ref = resolved.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
-    platform::connect_rdp_target(&ip, port, cred_ref)
+    platform::connect_rdp_target(&ip, port, cred_ref, &eff_quality)
 }
 
 #[tauri::command]

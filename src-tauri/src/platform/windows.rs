@@ -1140,9 +1140,15 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
+pub fn connect_rdp_target(
+    ip: &str,
+    port: u16,
+    cred: Option<(&str, &str)>,
+    quality: &str,
+) -> ActionResult {
     let host = ip.trim();
     let target = format!("{}:{}", host, port);
+    let user_opt = cred.map(|(u, _)| u).filter(|u| !u.trim().is_empty());
     if let Some((user, pass)) = cred {
         if !user.trim().is_empty() && !pass.is_empty() {
             let mut cmdkey = Command::new("cmdkey.exe");
@@ -1155,10 +1161,13 @@ pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> Ac
             let _ = cmdkey.output();
         }
     }
-    match Command::new("mstsc.exe")
-        .arg(format!("/v:{}", target))
-        .spawn()
-    {
+    let spawn_res = match super::write_temp_rdp_file(host, port, user_opt, quality) {
+        Ok(rdp_path) => Command::new("mstsc.exe").arg(rdp_path).spawn(),
+        Err(_) => Command::new("mstsc.exe")
+            .arg(format!("/v:{}", target))
+            .spawn(),
+    };
+    match spawn_res {
         Ok(_) => ActionResult::ok(format!("Launched RDP to {}", target), None),
         Err(e) => ActionResult::err("Failed to launch mstsc.exe.", Some(e.to_string())),
     }

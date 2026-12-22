@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-beta.1",
+    "version": "0.6.0-beta.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -541,5 +541,10 @@
   "diag.tip.enable_upnp": "路由器未开启 UPnP / NAT-PMP：在家用路由器上开启 UPnP 可加速 Tailscale 建立 P2P 直连。",
   "diag.tip.p2p_optimal": "当前网络条件良好（UDP + IPv6 + 锥形 NAT），适合高成功率 P2P 直连。",
   "diag.include_custom_hosts": "同时将已保存的自定义公网主机 IP 加入直连规则",
-  "settings.ext_editor.none_detected": "未检测到常见第三方编辑器（可使用系统默认或自定义路径）。"
+  "settings.ext_editor.none_detected": "未检测到常见第三方编辑器（可使用系统默认或自定义路径）。",
+  "diag.tip.upnp_masked_by_proxy": "检测到本地代理 TUN 虚拟网关处于默认路由最前，UPnP 探针未直达路由器（属正常现象；已具备 UDP + IPv6 / 锥形 NAT 时不影响 P2P）。",
+  "settings.rdp_quality": "RDP 虚拟屏流畅度模式",
+  "settings.rdp_quality.smooth": "流畅优先（推荐：24 位色，关闭壁纸与动画）",
+  "settings.rdp_quality.low_bw": "极速省流（16 位色，适合高延迟 / 公网中转）",
+  "settings.rdp_quality.quality": "画质优先（32 位色，保留字体平滑与桌面特效）"
 }

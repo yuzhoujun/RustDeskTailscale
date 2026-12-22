@@ -169,6 +169,7 @@ const state: UiState = {
     headlessPeers: {},
     terminalFontSize: 13,
     autoSshDisplayProbe: true,
+    rdpQuality: "smooth",
   },
   locales: [],
   autostart: false,
@@ -2182,6 +2183,14 @@ function renderSettings(): string {
             <input id="set-ext-editor-path" type="text" placeholder="${escapeHtml(t("settings.ext_editor.custom_placeholder"))}" value="${escapeHtml(state.config.externalEditorPath ?? "")}" />
           </div>
         </div>
+        <div class="field">
+          <label for="set-rdp-quality">${escapeHtml(t("settings.rdp_quality"))}</label>
+          <select id="set-rdp-quality">
+            <option value="smooth" ${(state.config.rdpQuality || "smooth") === "smooth" ? "selected" : ""}>${escapeHtml(t("settings.rdp_quality.smooth"))}</option>
+            <option value="low_bw" ${state.config.rdpQuality === "low_bw" ? "selected" : ""}>${escapeHtml(t("settings.rdp_quality.low_bw"))}</option>
+            <option value="quality" ${state.config.rdpQuality === "quality" ? "selected" : ""}>${escapeHtml(t("settings.rdp_quality.quality"))}</option>
+          </select>
+        </div>
         <label class="check-row">
           <input type="checkbox" id="set-auto-ssh-probe" ${state.config.autoSshDisplayProbe !== false ? "checked" : ""} />
           <span>${escapeHtml(t("settings.auto_ssh_display_probe"))}</span>
@@ -2529,6 +2538,7 @@ function ensureLayoutShell() {
         preset: state.config.externalEditorPreset || "system",
         path: state.config.externalEditorPath || "",
       }),
+      getRdpQuality: () => state.config.rdpQuality || "smooth",
       openVaultSettings: () => {
         state.tab = "settings";
         state.settingsSection = "vault";
@@ -2559,8 +2569,8 @@ function ensureLayoutShell() {
           );
         })();
       },
-      onConnectRdp: (ip, port, credentialId, username, password) => {
-        void launchRdp(ip, port, credentialId, username, password);
+      onConnectRdp: (ip, port, credentialId, username, password, quality) => {
+        void launchRdp(ip, port, credentialId, username, password, quality);
       },
       getPeerPorts: (hostname) => ({
         rustdesk: state.config.peerPorts[hostname] ?? state.config.defaultPort,
@@ -2589,7 +2599,8 @@ async function launchRdp(
   port: number,
   credentialId?: string | null,
   username?: string | null,
-  password?: string | null
+  password?: string | null,
+  quality?: string | null
 ) {
   const res = await invoke<ActionResult>("connect_rdp_peer", {
     ip,
@@ -2597,6 +2608,7 @@ async function launchRdp(
     credentialId: credentialId ?? null,
     username: username ?? null,
     password: password ?? null,
+    quality: quality ?? state.config.rdpQuality ?? "smooth",
   });
   showToast(
     res.success
@@ -2697,7 +2709,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.1")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.2")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3022,6 +3034,11 @@ function bindEvents() {
   diagIncludeCustom?.addEventListener("change", () => {
     state.diagIncludeCustomHosts = diagIncludeCustom.checked;
     void refreshDiagnostics(false);
+  });
+
+  const setRdpQuality = document.getElementById("set-rdp-quality") as HTMLSelectElement | null;
+  setRdpQuality?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, rdpQuality: setRdpQuality.value || "smooth" }, true);
   });
 
   const setExtEditor = document.getElementById("set-ext-editor") as HTMLSelectElement | null;
@@ -3997,6 +4014,7 @@ async function bootstrap() {
     peerAliases: cfg.peerAliases ?? {},
     headlessPeers: cfg.headlessPeers ?? {},
     terminalFontSize: cfg.terminalFontSize || 13,
+    rdpQuality: cfg.rdpQuality || "smooth",
   };
   state.sidebarCollapsed = !!cfg.sidebarCollapsed;
   state.locales = locales;

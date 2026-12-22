@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-beta.1",
+    "version": "0.6.0-beta.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -541,5 +541,10 @@
   "diag.tip.enable_upnp": "Router UPnP / NAT-PMP is off: enabling UPnP on your home router helps Tailscale punch through NAT faster.",
   "diag.tip.p2p_optimal": "Network conditions are P2P-ready (UDP + IPv6 + Cone NAT).",
   "diag.include_custom_hosts": "Also bypass saved custom NET host IPs (DIRECT)",
-  "settings.ext_editor.none_detected": "No supported third-party editors detected (use System Default or Custom)."
+  "settings.ext_editor.none_detected": "No supported third-party editors detected (use System Default or Custom).",
+  "diag.tip.upnp_masked_by_proxy": "Local proxy TUN virtual gateway is active, so UPnP probe did not reach your router (normal — P2P is unaffected if UDP + IPv6 / Cone NAT are active).",
+  "settings.rdp_quality": "RDP Visual / Smoothness Mode",
+  "settings.rdp_quality.smooth": "Smooth (Recommended — 24-bit, no animations/wallpaper)",
+  "settings.rdp_quality.low_bw": "Ultra-Light (16-bit, lowest bandwidth for FRP/high latency)",
+  "settings.rdp_quality.quality": "High Quality (32-bit, font smoothing & composition)"
 }

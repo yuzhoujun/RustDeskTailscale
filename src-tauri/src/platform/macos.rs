@@ -239,15 +239,26 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
-    let target = format!("{}:{}", ip.trim(), port);
-    let url = match cred {
-        Some((user, _)) if !user.trim().is_empty() => {
-            format!("rdp://full%20address=s:{}&username=s:{}", target, user.trim())
+pub fn connect_rdp_target(
+    ip: &str,
+    port: u16,
+    cred: Option<(&str, &str)>,
+    quality: &str,
+) -> ActionResult {
+    let host = ip.trim();
+    let target = format!("{}:{}", host, port);
+    let user_opt = cred.map(|(u, _)| u).filter(|u| !u.trim().is_empty());
+    let spawn_res = match super::write_temp_rdp_file(host, port, user_opt, quality) {
+        Ok(rdp_path) => Command::new("open").arg(rdp_path).spawn(),
+        Err(_) => {
+            let url = match user_opt {
+                Some(user) => format!("rdp://full%20address=s:{}&username=s:{}", target, user.trim()),
+                None => format!("rdp://full%20address=s:{}", target),
+            };
+            Command::new("open").arg(url).spawn()
         }
-        _ => format!("rdp://full%20address=s:{}", target),
     };
-    match Command::new("open").arg(url).spawn() {
+    match spawn_res {
         Ok(_) => ActionResult::ok(format!("Launched RDP to {}", target), None),
         Err(e) => ActionResult::err(
             "Failed to open RDP client.",

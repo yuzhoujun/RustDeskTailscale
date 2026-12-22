@@ -390,7 +390,43 @@ fn derp_region_code(id: u32) -> &'static str {
     }
 }
 
-pub fn parse_netcheck_json(raw: &str) -> Result<crate::models::NetcheckReport, String> {
+pub fn is_tailscale_ip(ip: &str) -> bool {
+    let trimmed = ip.trim();
+    if trimmed.to_ascii_lowercase().starts_with("fd7a:115c:a1e0:") {
+        return true;
+    }
+    let mut parts = trimmed.split('.');
+    let (Some(a), Some(b), Some(_), Some(_), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    matches!((a.parse::<u8>(), b.parse::<u8>()), (Ok(100), Ok(64..=127)))
+}
+
+pub fn warm_peer_tunnel_async(ip: String) {
+    if !is_tailscale_ip(&ip) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Some(bin) = platform::find_tailscale_binary() else {
+            return;
+        };
+        let mut cmd = Command::new(bin);
+        cmd.args(["ping", "--c", "1", "--timeout", "1s", &ip]);
+        configure_hidden_command(&mut cmd);
+        let _ = cmd.output();
+    });
+}
+
+pub fn parse_netcheck_json(
+    raw: &str,
+    proxy_running: bool,
+) -> Result<crate::models::NetcheckReport, String> {
     let start = raw
         .find('{')
         .ok_or_else(|| "No JSON object in tailscale netcheck output.".to_string())?;
@@ -440,11 +476,18 @@ pub fn parse_netcheck_json(raw: &str) -> Result<crate::models::NetcheckReport, S
     if !ipv6 {
         tip_codes.push("enable_ipv6".to_string());
     }
+    let cone_with_v6 = ipv6 && mapping_varies_by_dest_ip == Some(false);
     if !upnp && !pmp && !pcp {
-        tip_codes.push("enable_upnp".to_string());
+        if proxy_running {
+            tip_codes.push("upnp_masked_by_proxy".to_string());
+        } else if !cone_with_v6 {
+            tip_codes.push("enable_upnp".to_string());
+        }
     }
-    if tip_codes.is_empty() {
-        tip_codes.push("p2p_optimal".to_string());
+    if tip_codes.is_empty()
+        || (udp && cone_with_v6 && tip_codes.len() == 1 && tip_codes[0] == "upnp_masked_by_proxy")
+    {
+        tip_codes.insert(0, "p2p_optimal".to_string());
     }
 
     Ok(crate::models::NetcheckReport {
@@ -465,7 +508,7 @@ pub fn parse_netcheck_json(raw: &str) -> Result<crate::models::NetcheckReport, S
     })
 }
 
-pub fn run_netcheck() -> crate::models::NetcheckReport {
+pub fn run_netcheck(proxy_running: bool) -> crate::models::NetcheckReport {
     let empty = |err: String| crate::models::NetcheckReport {
         available: false,
         udp: false,
@@ -492,7 +535,7 @@ pub fn run_netcheck() -> crate::models::NetcheckReport {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             if stdout.contains('{') {
-                parse_netcheck_json(&stdout).unwrap_or_else(empty)
+                parse_netcheck_json(&stdout, proxy_running).unwrap_or_else(empty)
             } else {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 empty(if stderr.is_empty() {
@@ -613,7 +656,7 @@ Warning: sample stderr notice
   "CaptivePortal": false
 }
 "#;
-        let rep = parse_netcheck_json(raw).unwrap();
+        let rep = parse_netcheck_json(raw, true).unwrap();
         assert!(rep.available);
         assert!(rep.udp);
         assert!(rep.ipv4);
@@ -622,6 +665,21 @@ Warning: sample stderr notice
         assert_eq!(rep.preferred_derp_id, Some(20));
         assert_eq!(rep.preferred_derp_code.as_deref(), Some("hkg"));
         assert_eq!(rep.preferred_derp_ms, Some(118.9));
-        assert!(rep.tip_codes.contains(&"enable_upnp".to_string()));
+        assert!(rep.tip_codes.contains(&"p2p_optimal".to_string()));
+        assert!(rep.tip_codes.contains(&"upnp_masked_by_proxy".to_string()));
+
+        let raw_v4_only = r#"{
+          "UDP": true,
+          "IPv6": false,
+          "IPv4": true,
+          "MappingVariesByDestIP": false,
+          "UPnP": false,
+          "PMP": false,
+          "PCP": false,
+          "CaptivePortal": false
+        }"#;
+        let rep2 = parse_netcheck_json(raw_v4_only, false).unwrap();
+        assert!(rep2.tip_codes.contains(&"enable_ipv6".to_string()));
+        assert!(rep2.tip_codes.contains(&"enable_upnp".to_string()));
     }
 }

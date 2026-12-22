@@ -76,8 +76,85 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     imp::connect_rustdesk_target(target)
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
-    imp::connect_rdp_target(ip, port, cred)
+pub fn build_rdp_file_content(target: &str, username: Option<&str>, quality: &str) -> String {
+    let mut lines = vec![
+        format!("full address:s:{}", target),
+        "compression:i:1".to_string(),
+        "bitmapcachepersistenable:i:1".to_string(),
+        "autoreconnection enabled:i:1".to_string(),
+        "smart sizing:i:1".to_string(),
+        "dynamic resolution:i:1".to_string(),
+    ];
+    if let Some(u) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("username:s:{}", u));
+    }
+    match quality.trim().to_ascii_lowercase().as_str() {
+        "low_bw" => {
+            lines.extend([
+                "session bpp:i:16".to_string(),
+                "connection type:i:1".to_string(),
+                "disable wallpaper:i:1".to_string(),
+                "allow font smoothing:i:0".to_string(),
+                "allow desktop composition:i:0".to_string(),
+                "disable full window drag:i:1".to_string(),
+                "disable menu anims:i:1".to_string(),
+                "disable themes:i:1".to_string(),
+            ]);
+        }
+        "quality" => {
+            lines.extend([
+                "session bpp:i:32".to_string(),
+                "connection type:i:6".to_string(),
+                "disable wallpaper:i:0".to_string(),
+                "allow font smoothing:i:1".to_string(),
+                "allow desktop composition:i:1".to_string(),
+                "disable full window drag:i:0".to_string(),
+                "disable menu anims:i:0".to_string(),
+                "disable themes:i:0".to_string(),
+            ]);
+        }
+        _ => {
+            lines.extend([
+                "session bpp:i:24".to_string(),
+                "connection type:i:2".to_string(),
+                "disable wallpaper:i:1".to_string(),
+                "allow font smoothing:i:1".to_string(),
+                "allow desktop composition:i:0".to_string(),
+                "disable full window drag:i:1".to_string(),
+                "disable menu anims:i:1".to_string(),
+                "disable themes:i:1".to_string(),
+            ]);
+        }
+    }
+    format!("{}\r\n", lines.join("\r\n"))
+}
+
+pub fn write_temp_rdp_file(
+    host: &str,
+    port: u16,
+    username: Option<&str>,
+    quality: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("RustDeskTailscale");
+    std::fs::create_dir_all(&dir)?;
+    let safe_host: String = host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("rdp_{}_{}.rdp", safe_host, port));
+    let target = format!("{}:{}", host.trim(), port);
+    let content = build_rdp_file_content(&target, username, quality);
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
+pub fn connect_rdp_target(
+    ip: &str,
+    port: u16,
+    cred: Option<(&str, &str)>,
+    quality: &str,
+) -> ActionResult {
+    imp::connect_rdp_target(ip, port, cred, quality)
 }
 
 pub fn get_openssh_status() -> OpenSshStatus {
@@ -115,4 +192,27 @@ pub fn is_system_tray_available() -> bool {
 #[cfg(target_os = "linux")]
 pub fn install_local_deb_package(deb_path: &std::path::Path) -> ActionResult {
     imp::install_local_deb_package(deb_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_rdp_profiles_without_passwords() {
+        let smooth = build_rdp_file_content("100.64.0.10:3389", Some("alice"), "smooth");
+        assert!(smooth.contains("full address:s:100.64.0.10:3389\r\n"));
+        assert!(smooth.contains("username:s:alice\r\n"));
+        assert!(smooth.contains("session bpp:i:24\r\n"));
+        assert!(smooth.contains("disable wallpaper:i:1\r\n"));
+        assert!(!smooth.to_lowercase().contains("password"));
+
+        let low = build_rdp_file_content("198.51.100.10:7033", None, "low_bw");
+        assert!(low.contains("session bpp:i:16\r\n"));
+        assert!(low.contains("allow font smoothing:i:0\r\n"));
+
+        let hi = build_rdp_file_content("100.64.0.10:3389", None, "quality");
+        assert!(hi.contains("session bpp:i:32\r\n"));
+        assert!(hi.contains("allow desktop composition:i:1\r\n"));
+    }
 }

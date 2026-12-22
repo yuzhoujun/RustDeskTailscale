@@ -37,6 +37,7 @@ export interface AppConfig {
   vaultLockPolicy?: VaultLockPolicy;
   externalEditorPreset?: string;
   externalEditorPath?: string;
+  rdpQuality?: "smooth" | "low_bw" | "quality" | string;
 }
 
 export interface PeerInfo {

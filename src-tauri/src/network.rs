@@ -193,6 +193,7 @@ fn bypass_process_names() -> Vec<&'static str> {
     {
         vec![
             "tailscaled.exe",
+            "tailscale.exe",
             "tailscale-ipn.exe",
             "RustDesk.exe",
             "rustdesk.exe",
@@ -205,6 +206,7 @@ fn bypass_process_names() -> Vec<&'static str> {
     {
         vec![
             "tailscaled",
+            "tailscale",
             "rustdesk",
             "rustdesk-tailscale",
             "xfreerdp",
@@ -549,6 +551,9 @@ mod tests {
             assert!(snippets
                 .yaml_snippet
                 .contains("AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,UDP)),DIRECT"));
+            assert!(snippets
+                .yaml_snippet
+                .contains("PROCESS-NAME,tailscale.exe,DIRECT"));
             assert!(snippets.yaml_snippet.contains("PROCESS-NAME,mstsc.exe,DIRECT"));
             assert!(snippets.yaml_snippet.contains("PROCESS-NAME,ssh.exe,DIRECT"));
         }

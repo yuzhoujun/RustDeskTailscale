@@ -693,7 +693,12 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
-pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> ActionResult {
+pub fn connect_rdp_target(
+    ip: &str,
+    port: u16,
+    cred: Option<(&str, &str)>,
+    quality: &str,
+) -> ActionResult {
     let target = format!("{}:{}", ip.trim(), port);
     for bin in ["xfreerdp3", "xfreerdp", "wlfreerdp"] {
         if let Some(path) = find_in_path(bin) {
@@ -704,6 +709,35 @@ pub fn connect_rdp_target(ip: &str, port: u16, cred: Option<(&str, &str)>) -> Ac
                 "+clipboard",
                 "/cert:ignore",
             ]);
+            match quality.trim().to_ascii_lowercase().as_str() {
+                "low_bw" => {
+                    cmd.args([
+                        "/bpp:16",
+                        "+compression",
+                        "+bitmap-cache",
+                        "-wallpaper",
+                        "-themes",
+                        "-window-drag",
+                        "-menu-anims",
+                        "-fonts",
+                    ]);
+                }
+                "quality" => {
+                    cmd.args(["/bpp:32", "+compression", "+bitmap-cache", "+fonts", "/network:lan"]);
+                }
+                _ => {
+                    cmd.args([
+                        "/bpp:24",
+                        "+compression",
+                        "+bitmap-cache",
+                        "-wallpaper",
+                        "-themes",
+                        "-window-drag",
+                        "-menu-anims",
+                        "+fonts",
+                    ]);
+                }
+            }
             if let Some((user, pass)) = cred {
                 if !user.trim().is_empty() {
                     cmd.arg(format!("/u:{}", user.trim()));
