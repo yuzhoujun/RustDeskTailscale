@@ -72,6 +72,10 @@ pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResul
     imp::install_rustdesk(app, cfg)
 }
 
+pub fn install_virtual_display_driver() -> ActionResult {
+    imp::install_virtual_display_driver()
+}
+
 pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
     imp::deploy_rustdesk_config(opts)
 }

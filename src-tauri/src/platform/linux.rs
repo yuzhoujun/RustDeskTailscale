@@ -242,7 +242,18 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         allow_remote_config_modification: parsed.allow_remote_config_modification,
         verification_method: parsed.verification_method,
         has_permanent_password: user_has_password || root_has_password,
+        enable_privacy_mode: parsed.enable_privacy_mode,
+        privacy_mode_impl: parsed.privacy_mode_impl,
+        virtual_display_driver_installed: false,
+        virtual_display_inf_available: false,
     }
+}
+
+pub fn install_virtual_display_driver() -> ActionResult {
+    ActionResult::err(
+        "RustDesk virtual display driver installation is Windows-only.",
+        None,
+    )
 }
 
 pub fn get_firewall_status(port: u16) -> FirewallStatus {

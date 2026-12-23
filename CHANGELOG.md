@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-23
+
+### Added
+- **RustDesk Privacy Mode 3-Way Toggle (`Setup Wizard → Step 3`)**: Added `Off` / `RustDesk Overlay` (`privacy_mode_impl_exclude_from_capture`) / `Pure Black` (`privacy_mode_impl_virtual_display`) configuration on Windows, `Off` / `Native Pure Black` on macOS, and an informational note on Linux.
+- **One-Click Official Virtual Display Driver Install (Windows)**: Detects whether RustDesk's bundled WHQL-signed `usbmmIdd.inf` driver is registered in DriverStore (`virtual_display_driver_installed`), displays a ready/missing badge under **Pure Black**, adds a 1-click **Install Virtual Display Driver** button (`pnputil.exe /add-driver ... /install`), and auto-installs inside the same elevated prompt when applying **Pure Black**.
+
+### Changed
+- **Frontend Chunk Splitting**: Split `@xterm/*` into its own `xterm` rollup chunk in `vite.config.ts` to eliminate Vite's >500 kB bundle warning.
+- **Locale Version Sync & Parity Test**: Synced `locales/en-US.json` and `locales/zh-CN.json` `_meta.version` to `0.6.1`, updated `i18n.rs` default version fallback to `env!("CARGO_PKG_VERSION")`, added `builtin_packs_match_package_version` unit test, and updated `locales/README.md` folder button path.
+
+### Removed
+- **Obsolete `legacy/` Directory**: Removed archived .NET 4.8 WinForms / PowerShell prototype files (`legacy/`) and updated the project structure tree in `README.md`.
+
 ## [0.6.0] - 2026-12-23
 
 First full cross-platform stable release consolidating `v0.6.0-alpha.1` through `v0.6.0-beta.12`.

@@ -97,7 +97,6 @@ RustDeskTailscale/
 │   ├── icons/                # Original SVG / PNG / ICO brand icons
 │   ├── windows/              # NSIS installer hooks & optional companion uninstaller
 │   └── src/                  # Rust backend (tailscale, rustdesk_toml, network, updater, platform/)
-├── legacy/                   # Archived .NET 4.8 WinForms & PowerShell prototypes
 ├── CHANGELOG.md              # Keep a Changelog 1.1.0 + SemVer 2.0.0
 └── THIRD_PARTY_NOTICES.md    # Third-party license & signature notice
 ```

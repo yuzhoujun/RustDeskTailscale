@@ -27,4 +27,4 @@ External files with the same `_meta.code` override built-in translations. Any mi
    }
    ```
 3. Translate the key-value entries while keeping placeholder tokens such as `{ip}`, `{target}`, `{device}`, `{server}`, `{details}`, `{count}` intact.
-4. Test locally by dropping the file into the external `locales/` folder via **Settings -> Open External Locales Folder**, then submit a Pull Request!
+4. Test locally by dropping the file into the external `locales/` folder via **Settings → General → Language (folder icon)**, then submit a Pull Request!

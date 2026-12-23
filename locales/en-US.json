@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-beta.9",
+    "version": "0.6.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -698,5 +698,16 @@
   "settings.updates.companions_label": "Companion Components",
   "settings.updates.companion_up_to_date": "Up to date",
   "settings.updates.companion_not_installed": "Not installed",
-  "settings.updates.companion_update_link": "Update v{version} →"
+  "settings.updates.companion_update_link": "Update v{version} →",
+  "wizard.step3.privacy_label": "Privacy Mode (Host Screen Blank)",
+  "wizard.step3.privacy_off": "Disabled (default)",
+  "wizard.step3.privacy_overlay": "RustDesk Overlay (Native, no driver)",
+  "wizard.step3.privacy_black": "Pure Black (VirtualDisplay)",
+  "wizard.step3.privacy_mac_on": "Enabled (macOS Native Pure Black)",
+  "wizard.step3.privacy_linux_unsupported": "RustDesk does not support native Privacy Mode on Linux.",
+  "wizard.step3.vdd_ready": "Virtual Display Driver Ready",
+  "wizard.step3.vdd_missing": "Driver Not Installed",
+  "wizard.step3.vdd_btn_install": "Install Virtual Display Driver",
+  "wizard.step3.vdd_hint": "Pre-registers RustDesk's official WHQL-signed usbmmIdd.inf via pnputil; no ghost monitor appears when idle.",
+  "msg.vdd_installing": "Installing RustDesk virtual display driver..."
 }

@@ -162,6 +162,10 @@ export interface RustDeskStatus {
   allowRemoteConfigModification: boolean;
   verificationMethod: string | null;
   hasPermanentPassword: boolean;
+  enablePrivacyMode: boolean;
+  privacyModeImpl: string | null;
+  virtualDisplayDriverInstalled: boolean;
+  virtualDisplayInfAvailable: boolean;
 }
 
 export interface FirewallStatus {
@@ -216,6 +220,8 @@ export interface RustDeskDeployOptions {
   allowRemoteConfigModification?: boolean | null;
   verificationMethod?: string | null;
   permanentPassword?: string | null;
+  enablePrivacyMode?: boolean | null;
+  privacyModeImpl?: string | null;
 }
 
 export interface ActionResult {

@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-beta.9",
+    "version": "0.6.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -698,5 +698,16 @@
   "settings.updates.companions_label": "关联组件版本",
   "settings.updates.companion_up_to_date": "最新",
   "settings.updates.companion_not_installed": "未安装",
-  "settings.updates.companion_update_link": "可更新 v{version} →"
+  "settings.updates.companion_update_link": "可更新 v{version} →",
+  "wizard.step3.privacy_label": "隐私屏模式（被控端防窥）",
+  "wizard.step3.privacy_off": "关闭（默认）",
+  "wizard.step3.privacy_overlay": "RD 提示图（Win10/11 原生免驱动）",
+  "wizard.step3.privacy_black": "纯黑息屏（VirtualDisplay 虚拟显示驱动）",
+  "wizard.step3.privacy_mac_on": "开启（macOS 原生 Gamma 纯黑）",
+  "wizard.step3.privacy_linux_unsupported": "RustDesk 官方暂不支持 Linux 原生隐私屏。",
+  "wizard.step3.vdd_ready": "虚拟显示驱动已就绪",
+  "wizard.step3.vdd_missing": "未安装虚拟显示驱动",
+  "wizard.step3.vdd_btn_install": "一键安装虚拟显示驱动",
+  "wizard.step3.vdd_hint": "通过系统 pnputil 预装 RustDesk 官方自带的 WHQL 签名驱动（usbmmIdd.inf），平时不会产生幽灵假屏。",
+  "msg.vdd_installing": "正在安装 RustDesk 虚拟显示驱动..."
 }

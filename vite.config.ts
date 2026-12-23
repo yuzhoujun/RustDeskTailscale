@@ -4,6 +4,15 @@ const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/@xterm/")) return "xterm";
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

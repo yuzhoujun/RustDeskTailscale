@@ -334,6 +334,61 @@ pub fn detect_rustdesk_version(binary_path: Option<&str>) -> Option<String> {
     }
 }
 
+pub fn find_virtual_display_inf(binary_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(bin) = binary_path {
+        if let Some(parent) = Path::new(bin).parent() {
+            let cand = parent.join("usbmmidd_v2").join("usbmmIdd.inf");
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    let default_cand = PathBuf::from(r"C:\Program Files\RustDesk\usbmmidd_v2\usbmmIdd.inf");
+    if default_cand.exists() {
+        Some(default_cand)
+    } else {
+        None
+    }
+}
+
+pub fn is_virtual_display_driver_installed() -> bool {
+    let repo = Path::new(r"C:\Windows\System32\DriverStore\FileRepository");
+    let Ok(entries) = fs::read_dir(repo) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .to_lowercase()
+            .starts_with("usbmmidd.inf_")
+    })
+}
+
+pub fn install_virtual_display_driver() -> ActionResult {
+    let Some(inf_path) = find_virtual_display_inf(find_rustdesk_binary().as_deref()) else {
+        return ActionResult::err(
+            "RustDesk virtual display driver (usbmmidd_v2\\usbmmIdd.inf) not found. Install or update RustDesk first.",
+            None,
+        );
+    };
+    let inf_esc = inf_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$inf = '{inf}'
+$out = & pnputil.exe /add-driver $inf /install 2>&1 | Out-String
+$code = $LASTEXITCODE
+if ($code -ne 0 -and $code -ne 259 -and $code -ne 3010) {{
+    Write-Result $false "Failed to install virtual display driver (pnputil exit $code)." $out
+    exit 1
+}}
+Write-Result $true 'RustDesk virtual display driver installed (WHQL signed).' $out
+"#,
+        inf = inf_esc
+    );
+    run_elevated_powershell(&script)
+}
+
 pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
     let binary_path = find_rustdesk_binary();
     let installed = binary_path.is_some();
@@ -385,6 +440,8 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
     };
 
     let version = detect_rustdesk_version(binary_path.as_deref());
+    let virtual_display_inf_available = find_virtual_display_inf(binary_path.as_deref()).is_some();
+    let virtual_display_driver_installed = is_virtual_display_driver_installed();
     RustDeskStatus {
         installed,
         binary_path,
@@ -399,6 +456,10 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         allow_remote_config_modification: parsed.allow_remote_config_modification,
         verification_method: parsed.verification_method,
         has_permanent_password,
+        enable_privacy_mode: parsed.enable_privacy_mode,
+        privacy_mode_impl: parsed.privacy_mode_impl,
+        virtual_display_driver_installed,
+        virtual_display_inf_available,
     }
 }
 
@@ -1179,6 +1240,14 @@ if ({disable_broad}) {{
     $fwDetails += "Disabled $disabledCount broad RustDesk inbound rule(s)."
 }}
 
+$vddInf = '{vdd_inf}'
+if ($vddInf -and (Test-Path -LiteralPath $vddInf)) {{
+    $vddOut = & pnputil.exe /add-driver $vddInf /install 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 259 -or $LASTEXITCODE -eq 3010) {{
+        $fwDetails += 'Virtual display driver installed.'
+    }}
+}}
+
 $svc = Get-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
 if ($svc) {{
     Restart-Service -Name 'RustDesk' -Force
@@ -1200,6 +1269,16 @@ Write-Result $true 'RustDesk configuration deployed successfully.' ($fwDetails -
         fw_tcp = FW_RULE_TCP,
         fw_udp = FW_RULE_UDP,
         port = opts.direct_port,
+        vdd_inf = if opts.enable_privacy_mode == Some(true)
+            && opts.privacy_mode_impl.as_deref() == Some("privacy_mode_impl_virtual_display")
+            && !is_virtual_display_driver_installed()
+        {
+            find_virtual_display_inf(if rd_bin.is_empty() { None } else { Some(&rd_bin) })
+                .map(|p| p.to_string_lossy().replace('\'', "''"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        },
     );
 
     let res = run_elevated_powershell(&script);

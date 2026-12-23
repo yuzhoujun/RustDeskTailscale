@@ -414,6 +414,13 @@ pub async fn install_rustdesk(app: AppHandle) -> Result<ActionResult, String> {
 }
 
 #[tauri::command]
+pub async fn install_rustdesk_virtual_display_driver() -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(platform::install_virtual_display_driver)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn deploy_rustdesk_config(opts: RustDeskDeployOptions) -> Result<ActionResult, String> {
     tauri::async_runtime::spawn_blocking(move || platform::deploy_rustdesk_config(&opts))
         .await

@@ -8,6 +8,8 @@ pub struct ParsedRustDeskToml {
     pub server_config: RustDeskServerConfig,
     pub allow_remote_config_modification: bool,
     pub verification_method: Option<String>,
+    pub enable_privacy_mode: bool,
+    pub privacy_mode_impl: Option<String>,
 }
 
 fn get_option_str(doc: &DocumentMut, key: &str) -> Option<String> {
@@ -58,6 +60,12 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
         Some("Y") | Some("y") | Some("true") | Some("1")
     );
     let verification_method = get_option_str(&doc, "verification-method");
+    let enable_privacy_str = get_option_str(&doc, "enable-privacy-mode");
+    let enable_privacy_mode = matches!(
+        enable_privacy_str.as_deref(),
+        Some("Y") | Some("y") | Some("true") | Some("1")
+    );
+    let privacy_mode_impl = get_option_str(&doc, "privacy-mode-impl-key");
 
     ParsedRustDeskToml {
         direct_ip_enabled,
@@ -72,6 +80,8 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
         },
         allow_remote_config_modification,
         verification_method,
+        enable_privacy_mode,
+        privacy_mode_impl,
     }
 }
 
@@ -167,6 +177,18 @@ pub fn patch_toml(existing: &str, opts: &RustDeskDeployOptions) -> Result<String
             }
         }
 
+        if let Some(enable_pm) = opts.enable_privacy_mode {
+            options.insert("enable-privacy-mode", value(if enable_pm { "Y" } else { "N" }));
+            if enable_pm {
+                if let Some(ref impl_key) = opts.privacy_mode_impl {
+                    let trimmed = impl_key.trim();
+                    if !trimmed.is_empty() {
+                        options.insert("privacy-mode-impl-key", value(trimmed));
+                    }
+                }
+            }
+        }
+
         match &opts.server_config_action {
             ServerConfigAction::Preserve => {}
             ServerConfigAction::Update(input) => {
@@ -225,6 +247,8 @@ direct-access-port = '21118'
             allow_remote_config_modification: None,
             verification_method: None,
             permanent_password: None,
+            enable_privacy_mode: None,
+            privacy_mode_impl: None,
         };
         let updated = patch_toml(SAMPLE_TOML, &opts).unwrap();
         assert!(updated.contains("# User RustDesk Config"));
@@ -265,6 +289,8 @@ direct-access-port = '21118'
             allow_remote_config_modification: None,
             verification_method: None,
             permanent_password: None,
+            enable_privacy_mode: None,
+            privacy_mode_impl: None,
         };
         let updated = patch_toml("", &opts_update).unwrap();
         let parsed = inspect_toml(&updated);
@@ -283,6 +309,8 @@ direct-access-port = '21118'
             allow_remote_config_modification: None,
             verification_method: None,
             permanent_password: None,
+            enable_privacy_mode: None,
+            privacy_mode_impl: None,
         };
         let cleared = patch_toml(&updated, &opts_clear).unwrap();
         let parsed_cleared = inspect_toml(&cleared);
@@ -302,6 +330,8 @@ direct-access-port = '21118'
             allow_remote_config_modification: Some(true),
             verification_method: Some("use-both-passwords".to_string()),
             permanent_password: None,
+            enable_privacy_mode: None,
+            privacy_mode_impl: None,
         };
         let updated = patch_toml(SAMPLE_TOML, &opts).unwrap();
         let parsed = inspect_toml(&updated);
@@ -321,6 +351,50 @@ direct-access-port = '21118'
         assert!(!has_permanent_password("password = ''\n"));
         assert!(!has_permanent_password("enc_id = 'abc'\n"));
         assert!(has_permanent_password("password = 'encrypted-blob'\n"));
+    }
+
+    #[test]
+    fn patches_privacy_mode_off_overlay_and_virtual_display() {
+        let base = RustDeskDeployOptions {
+            enable_direct_ip: true,
+            direct_port: 21118,
+            apply_tailscale_firewall: false,
+            disable_broad_firewall_rules: false,
+            server_config_action: ServerConfigAction::Preserve,
+            allow_remote_config_modification: None,
+            verification_method: None,
+            permanent_password: None,
+            enable_privacy_mode: Some(true),
+            privacy_mode_impl: Some("privacy_mode_impl_exclude_from_capture".to_string()),
+        };
+        let overlay = patch_toml(SAMPLE_TOML, &base).unwrap();
+        let parsed_overlay = inspect_toml(&overlay);
+        assert!(parsed_overlay.enable_privacy_mode);
+        assert_eq!(
+            parsed_overlay.privacy_mode_impl.as_deref(),
+            Some("privacy_mode_impl_exclude_from_capture")
+        );
+
+        let vdd = RustDeskDeployOptions {
+            enable_privacy_mode: Some(true),
+            privacy_mode_impl: Some("privacy_mode_impl_virtual_display".to_string()),
+            ..base.clone()
+        };
+        let black = patch_toml(&overlay, &vdd).unwrap();
+        let parsed_black = inspect_toml(&black);
+        assert!(parsed_black.enable_privacy_mode);
+        assert_eq!(
+            parsed_black.privacy_mode_impl.as_deref(),
+            Some("privacy_mode_impl_virtual_display")
+        );
+
+        let off = RustDeskDeployOptions {
+            enable_privacy_mode: Some(false),
+            privacy_mode_impl: None,
+            ..base
+        };
+        let disabled = patch_toml(&black, &off).unwrap();
+        assert!(!inspect_toml(&disabled).enable_privacy_mode);
     }
 
     #[test]

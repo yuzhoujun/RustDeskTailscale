@@ -135,6 +135,7 @@ interface UiState {
   wizardAllowRemoteCfg: boolean;
   wizardVerificationMethod: string;
   wizardPermanentPassword: string;
+  wizardPrivacyMode: "off" | "overlay" | "black";
   wizardInitializedFromEnv: boolean;
   settingsSection: SettingsSection;
   vault: VaultSnapshot;
@@ -240,6 +241,7 @@ const state: UiState = {
   wizardAllowRemoteCfg: false,
   wizardVerificationMethod: "",
   wizardPermanentPassword: "",
+  wizardPrivacyMode: "off",
   wizardInitializedFromEnv: false,
   settingsSection: "general",
   vault: EMPTY_VAULT,
@@ -678,6 +680,16 @@ function syncWizardDefaults(env: EnvOverview) {
     state.wizardVerificationMethod = "";
   }
   state.wizardPermanentPassword = "";
+  if (!env.rustdesk.enablePrivacyMode) {
+    state.wizardPrivacyMode = "off";
+  } else if (
+    env.os === "macos" ||
+    env.rustdesk.privacyModeImpl === "privacy_mode_impl_virtual_display"
+  ) {
+    state.wizardPrivacyMode = "black";
+  } else {
+    state.wizardPrivacyMode = "overlay";
+  }
 }
 
 function isTailscaleIpAddr(host: string): boolean {
@@ -1813,6 +1825,55 @@ function renderWizard(env: EnvOverview): string {
           </label>
           <button class="btn btn-sm" data-action="open-rd" ${!env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_open_rustdesk"))}</button>
         </div>
+        ${
+          env.os === "windows"
+            ? `<div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+                <div class="form-grid" style="align-items:end">
+                  <div class="field">
+                    <label for="wiz-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
+                    <select id="wiz-privacy-mode">
+                      <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
+                      <option value="overlay" ${state.wizardPrivacyMode === "overlay" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_overlay"))}</option>
+                      <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_black"))}</option>
+                    </select>
+                  </div>
+                  ${
+                    state.wizardPrivacyMode === "black"
+                      ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:2px">
+                          <span class="badge ${env.rustdesk.virtualDisplayDriverInstalled ? "badge-ok" : "badge-warn"}">${escapeHtml(
+                            env.rustdesk.virtualDisplayDriverInstalled
+                              ? t("wizard.step3.vdd_ready")
+                              : t("wizard.step3.vdd_missing")
+                          )}</span>
+                          ${
+                            !env.rustdesk.virtualDisplayDriverInstalled
+                              ? `<button type="button" class="btn btn-sm btn-primary" data-action="install-vdd" ${
+                                  state.busy || !env.rustdesk.virtualDisplayInfAvailable ? "disabled" : ""
+                                }>${btnContent(state.activeAction === "install-vdd", t("wizard.step3.vdd_btn_install"))}</button>`
+                              : ""
+                          }
+                        </div>`
+                      : ""
+                  }
+                </div>
+                ${
+                  state.wizardPrivacyMode === "black"
+                    ? `<div class="card-sub" style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("wizard.step3.vdd_hint"))}</div>`
+                    : ""
+                }
+              </div>`
+            : env.os === "macos"
+            ? `<div style="padding-top:6px;border-top:1px solid var(--border)">
+                <div class="field" style="max-width:300px">
+                  <label for="wiz-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
+                  <select id="wiz-privacy-mode">
+                    <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
+                    <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_mac_on"))}</option>
+                  </select>
+                </div>
+              </div>`
+            : `<div style="padding-top:6px;border-top:1px solid var(--border);font-size:12px;color:var(--text-muted)">${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}</div>`
+        }
       </div>
 
       <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
@@ -3084,7 +3145,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.1")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3820,7 +3881,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.1")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -5026,6 +5087,12 @@ function bindEvents() {
   wizVerify?.addEventListener("change", () => (state.wizardVerificationMethod = wizVerify.value));
   const wizAllowCfg = document.getElementById("wiz-allow-remote-cfg") as HTMLInputElement | null;
   wizAllowCfg?.addEventListener("change", () => (state.wizardAllowRemoteCfg = wizAllowCfg.checked));
+  const wizPrivacy = document.getElementById("wiz-privacy-mode") as HTMLSelectElement | null;
+  wizPrivacy?.addEventListener("change", () => {
+    const val = wizPrivacy.value;
+    state.wizardPrivacyMode = val === "overlay" || val === "black" ? val : "off";
+    render();
+  });
 
   const guideBackdrop = document.getElementById("guide-modal-backdrop");
   guideBackdrop?.addEventListener("click", (e) => {
@@ -5328,6 +5395,23 @@ function bindEvents() {
         }
         return;
       }
+      if (action === "install-vdd") {
+        state.busy = true;
+        state.activeAction = "install-vdd";
+        render();
+        showToast(t("msg.vdd_installing"));
+        try {
+          const res = await invoke<ActionResult>("install_rustdesk_virtual_display_driver");
+          await handleActionResult(res);
+        } catch (err) {
+          showToast(String(err), true);
+        } finally {
+          state.busy = false;
+          state.activeAction = null;
+          render();
+        }
+        return;
+      }
       if (action === "restart-rustdesk") {
         state.busy = true;
         state.activeAction = "restart-rustdesk";
@@ -5379,6 +5463,13 @@ function bindEvents() {
           allowRemoteConfigModification: state.wizardAllowRemoteCfg,
           verificationMethod: state.wizardVerificationMethod || null,
           permanentPassword: pwdRaw.length > 0 ? pwdRaw : null,
+          enablePrivacyMode: state.wizardPrivacyMode !== "off",
+          privacyModeImpl:
+            state.wizardPrivacyMode === "overlay"
+              ? "privacy_mode_impl_exclude_from_capture"
+              : state.wizardPrivacyMode === "black" && state.overview?.os === "windows"
+              ? "privacy_mode_impl_virtual_display"
+              : null,
         };
 
         state.busy = true;

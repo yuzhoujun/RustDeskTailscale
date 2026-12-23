@@ -431,6 +431,7 @@ pub fn run() {
             commands::start_tailscale_login,
             commands::set_tailscale_unattended,
             commands::install_rustdesk,
+            commands::install_rustdesk_virtual_display_driver,
             commands::deploy_rustdesk_config,
             commands::restart_rustdesk_service,
             commands::connect_peer,

@@ -317,6 +317,10 @@ pub struct RustDeskStatus {
     pub allow_remote_config_modification: bool,
     pub verification_method: Option<String>,
     pub has_permanent_password: bool,
+    pub enable_privacy_mode: bool,
+    pub privacy_mode_impl: Option<String>,
+    pub virtual_display_driver_installed: bool,
+    pub virtual_display_inf_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -389,6 +393,10 @@ pub struct RustDeskDeployOptions {
     pub verification_method: Option<String>,
     #[serde(default)]
     pub permanent_password: Option<String>,
+    #[serde(default)]
+    pub enable_privacy_mode: Option<bool>,
+    #[serde(default)]
+    pub privacy_mode_impl: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

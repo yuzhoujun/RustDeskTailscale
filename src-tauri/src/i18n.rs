@@ -22,7 +22,7 @@ Drop `<locale>.json` files (e.g. `ja-JP.json`, `ko-KR.json`) into this folder to
     "name": "Japanese",
     "nativeName": "日本語",
     "shortCode": "日",
-    "version": "0.3.0",
+    "version": "0.6.1",
     "author": "Community"
   },
   "nav.dashboard": "ダッシュボード"
@@ -98,7 +98,7 @@ fn parse_locale_json(raw: &str, fallback_code: &str, source: &str) -> Result<Loc
     let native_name = str_field("nativeName", &name);
     let raw_short = str_field("shortCode", &native_name);
     let short_code = truncate_short_code(&raw_short);
-    let version = str_field("version", "0.3.0");
+    let version = str_field("version", env!("CARGO_PKG_VERSION"));
     let author = str_field("author", "Community");
 
     let mut messages = HashMap::new();
@@ -275,6 +275,14 @@ mod tests {
         assert_eq!(pack.messages.get("nav.settings").unwrap(), "Settings");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn builtin_packs_match_package_version() {
+        let en = parse_locale_json(BUILTIN_EN_US, "en-US", "built-in").unwrap();
+        let zh = parse_locale_json(BUILTIN_ZH_CN, "zh-CN", "built-in").unwrap();
+        assert_eq!(en.meta.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(zh.meta.version, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
