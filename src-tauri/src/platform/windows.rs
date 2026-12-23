@@ -939,16 +939,40 @@ pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResul
                 .unwrap_or("")
                 .to_lowercase();
             let path_escaped = installer_path.to_string_lossy().replace('\'', "''");
+            let log_escaped = std::env::temp_dir()
+                .join("rustdesk-msi-install.log")
+                .to_string_lossy()
+                .replace('\'', "''");
             let install_cmd = if ext == "msi" {
                 format!(
-                    "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i','{p}','/qn','/norestart') -Wait -PassThru",
-                    p = path_escaped
+                    r#"$msiLog = '{log}'
+Remove-Item -Path $msiLog -Force -ErrorAction SilentlyContinue
+$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$file`"", '/qn', '/norestart', '/L*v', "`"$msiLog`"") -Wait -PassThru
+$exitCode = $p.ExitCode
+if ($exitCode -ne 0 -and $exitCode -ne 3010) {{
+    $logTail = ''
+    if (Test-Path -LiteralPath $msiLog) {{
+        $logTail = (Get-Content -LiteralPath $msiLog -ErrorAction SilentlyContinue | Select-String -Pattern 'Error |Return value 3|MainEngineThread is returning' | Select-Object -Last 8 | ForEach-Object {{ $_.Line }}) -join "`n"
+    }}
+    Remove-Item -Path $msiLog -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+    Start-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+    Write-Result $false "RustDesk MSI installer exited with code $exitCode." $logTail
+    exit 1
+}}
+Remove-Item -Path $msiLog -Force -ErrorAction SilentlyContinue"#,
+                    log = log_escaped
                 )
             } else {
-                format!(
-                    "$p = Start-Process -FilePath '{p}' -ArgumentList @('--silent-install') -Wait -PassThru",
-                    p = path_escaped
-                )
+                r#"$p = Start-Process -FilePath $file -ArgumentList @('--silent-install') -Wait -PassThru
+Start-Sleep -Seconds 2
+$exitCode = $p.ExitCode
+if ($exitCode -ne 0 -and $exitCode -ne 3010) {
+    Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+    Start-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+    Write-Result $false "RustDesk installer exited with code $exitCode." $null
+    exit 1
+}"#.to_string()
             };
             let script = format!(
                 r#"
@@ -959,12 +983,16 @@ if ($sig.Status -ne 'Valid') {{
     Write-Result $false "Installer digital signature check failed ($($sig.Status)). Aborted." $null
     exit 1
 }}
+Stop-Service -Name 'RustDesk' -Force -ErrorAction SilentlyContinue
+Get-Process -Name 'RustDesk' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+for ($i = 0; $i -lt 10; $i++) {{
+    if (-not (Get-Process -Name 'RustDesk' -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 500
+}}
 {install_cmd}
 Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
-if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {{
-    Write-Result $false "RustDesk installer exited with code $($p.ExitCode)." $null
-    exit 1
-}}
+Start-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
 Write-Result $true 'Official RustDesk installed (signature verified).' "Signer: $($sig.SignerCertificate.Subject)"
 "#,
                 p = path_escaped,
@@ -1010,8 +1038,16 @@ if (-not $winget) {
     Write-Result $false 'Direct download failed and winget is not available.' $null
     exit 1
 }
-$out = & winget.exe install --id RustDesk.RustDesk -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0 -and $out -notmatch 'already installed') {
+$installedCheck = & winget.exe list --id RustDesk.RustDesk -e --accept-source-agreements 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $installedCheck -match 'RustDesk\.RustDesk') {
+    $out = & winget.exe upgrade --id RustDesk.RustDesk -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $out -notmatch 'No applicable update|already installed') {
+        $out = & winget.exe install --id RustDesk.RustDesk -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
+    }
+} else {
+    $out = & winget.exe install --id RustDesk.RustDesk -e --accept-source-agreements --accept-package-agreements 2>&1 | Out-String
+}
+if ($LASTEXITCODE -ne 0 -and $out -notmatch 'already installed|No applicable update') {
     Write-Result $false 'RustDesk installation via winget failed.' $out
     exit 1
 }

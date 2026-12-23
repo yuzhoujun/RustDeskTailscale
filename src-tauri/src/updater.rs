@@ -1480,6 +1480,23 @@ exec '{old}' >/dev/null 2>&1 &
     }
 }
 
+fn select_rustdesk_asset_from_list(
+    assets: &[Value],
+    preferred_exts: &[&str],
+) -> Option<(String, String)> {
+    for ext in preferred_exts {
+        for a in assets {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.ends_with(ext) && !name.contains("sciter") {
+                if let Some(url) = a.get("browser_download_url").and_then(|v| v.as_str()) {
+                    return Some((url.to_string(), name.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn resolve_rustdesk_asset(
     cfg: &AppConfig,
     preferred_exts: &[&str],
@@ -1494,21 +1511,11 @@ fn resolve_rustdesk_asset(
         if resp.status().is_success() {
             if let Ok(rel) = resp.json::<Value>() {
                 if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
-                    for ext in preferred_exts {
-                        for a in assets {
-                            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            if name.ends_with(ext) && !name.contains("sciter") {
-                                chosen_name = Some(name.to_string());
-                                chosen_url = a
-                                    .get("browser_download_url")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string());
-                                break;
-                            }
-                        }
-                        if chosen_url.is_some() {
-                            break;
-                        }
+                    if let Some((url, name)) =
+                        select_rustdesk_asset_from_list(assets, preferred_exts)
+                    {
+                        chosen_url = Some(url);
+                        chosen_name = Some(name);
                     }
                 }
             }
@@ -1559,12 +1566,29 @@ pub fn download_rustdesk_win_installer(
         },
     );
 
-    let (raw_url, name) = resolve_rustdesk_asset(cfg, &["x86_64.exe", "x86_64.msi"], "x86_64.exe")?;
-    let mirrored = resolve_best_mirror_url(&raw_url, cfg);
+    let (exts, fallback): (&[&str], &str) = if std::env::consts::ARCH == "aarch64" {
+        (&["aarch64.msi", "aarch64.exe"], "aarch64.msi")
+    } else {
+        (&["x86_64.msi", "x86_64.exe"], "x86_64.msi")
+    };
+    let (raw_url, name) = resolve_rustdesk_asset(cfg, exts, fallback)?;
     let dl_client = http_client(240)?;
     let dest = std::env::temp_dir().join(&name);
-    download_to_file_with_progress(app, "install-rd", &name, &dl_client, &mirrored, &dest)?;
-    Ok(dest)
+    let mut last_err = String::new();
+    for dl_url in build_mirror_candidates(&raw_url, cfg) {
+        match download_to_file_with_progress(app, "install-rd", &name, &dl_client, &dl_url, &dest) {
+            Ok(()) => return Ok(dest),
+            Err(e) => {
+                let _ = fs::remove_file(&dest);
+                last_err = e;
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "Failed to download RustDesk Windows installer.".to_string()
+    } else {
+        last_err
+    })
 }
 
 #[allow(dead_code)]
@@ -1592,11 +1616,23 @@ pub fn download_rustdesk_linux_deb(
         (&["x86_64.deb"], "x86_64.deb")
     };
     let (raw_url, name) = resolve_rustdesk_asset(cfg, exts, fallback)?;
-    let mirrored = resolve_best_mirror_url(&raw_url, cfg);
     let dl_client = http_client(240)?;
     let dest = std::env::temp_dir().join(&name);
-    download_to_file_with_progress(app, "install-rd", &name, &dl_client, &mirrored, &dest)?;
-    Ok(dest)
+    let mut last_err = String::new();
+    for dl_url in build_mirror_candidates(&raw_url, cfg) {
+        match download_to_file_with_progress(app, "install-rd", &name, &dl_client, &dl_url, &dest) {
+            Ok(()) => return Ok(dest),
+            Err(e) => {
+                let _ = fs::remove_file(&dest);
+                last_err = e;
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "Failed to download RustDesk Linux package.".to_string()
+    } else {
+        last_err
+    })
 }
 
 #[allow(dead_code)]
@@ -2030,6 +2066,23 @@ mod tests {
             "https://github.com/rustdesk/rustdesk/releases/latest",
         );
         assert!(!current.has_update);
+    }
+
+    #[test]
+    fn select_rustdesk_asset_prefers_msi_over_exe() {
+        let json: Value = serde_json::from_str(
+            r#"[
+              { "name": "rustdesk-1.5.5-x86-sciter.exe", "browser_download_url": "https://example.com/sciter.exe" },
+              { "name": "rustdesk-1.5.5-x86_64.exe", "browser_download_url": "https://example.com/x64.exe" },
+              { "name": "rustdesk-1.5.5-x86_64.msi", "browser_download_url": "https://example.com/x64.msi" }
+            ]"#,
+        )
+        .unwrap();
+        let assets = json.as_array().unwrap();
+        let (url, name) =
+            select_rustdesk_asset_from_list(assets, &["x86_64.msi", "x86_64.exe"]).unwrap();
+        assert_eq!(name, "rustdesk-1.5.5-x86_64.msi");
+        assert_eq!(url, "https://example.com/x64.msi");
     }
 
     #[test]

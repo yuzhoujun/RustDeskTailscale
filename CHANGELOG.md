@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.12] - 2026-12-23
+
+### Fixed
+- **Windows RustDesk In-Place Upgrade Failure**: Fixed upgrades failing with the PowerShell toast `"RustDesk 安装失败!"` on MSI-managed Windows installations:
+  - `download_rustdesk_win_installer` now prefers official `x86_64.msi` / `aarch64.msi` over `.exe`, and both Windows & Linux RustDesk downloaders now iterate through `build_mirror_candidates` with automatic fallback and cleanup.
+  - `platform::windows::install_rustdesk` now cleanly stops the `RustDesk` Windows service and exact-named `RustDesk` processes before running the verified installer (avoiding file locks without touching `rustdesk-tailscale`), logs MSI installs to extract error lines on failure, restarts the `RustDesk` service on both success and failure so remote access is never left stopped, and uses `winget upgrade` before falling back to `winget install`.
+
 ## [0.6.0-beta.11] - 2026-12-23
 
 ### Added
