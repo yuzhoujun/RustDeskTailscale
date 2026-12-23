@@ -62,6 +62,15 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
 - **Safe Windows Uninstall**
   - Manual uninstall offers optional removal of RustDesk / Tailscale (**both unchecked by default**); `/UPDATE` and silent upgrades bypass the prompt completely.
 
+### Windows OpenSSH Authentication Note (Key Pairing Recommended)
+
+- **Password login caveat**: On Windows—especially accounts using a **Microsoft Account + Windows Hello PIN**—your **Windows Hello PIN cannot be used as an SSH password**. Password-based SSH login requires a real local (or cached Microsoft account) password and explicit `PasswordAuthentication yes` configuration in `C:\ProgramData\ssh\sshd_config`.
+- **Policy**: To avoid weakening host security defaults, **RustDeskTailscale intentionally does not enable Windows SSH password login automatically**.
+- **Recommended — SSH Key Pairing**: Generate an Ed25519 key pair (`ssh-keygen -t ed25519`) and add your public key on the target Windows host:
+  - **Standard user**: `%USERPROFILE%\.ssh\authorized_keys`
+  - **Administrators group member**: `C:\ProgramData\ssh\administrators_authorized_keys` *(restrict ACLs to `SYSTEM` and `Administrators` only)*
+- Once paired, bind the private key under **Settings → Keys & Credentials** for one-click passwordless SSH & SFTP in the built-in Terminal Workbench.
+
 ---
 
 ## Documentation & Official Guides

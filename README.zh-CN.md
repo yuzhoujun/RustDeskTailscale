@@ -62,6 +62,15 @@
 - **安全卸载保护**
   - Windows 安装版在手动卸载时提供可选卸载 RustDesk / Tailscale（**默认均不勾选**），在版本原地更新（`/UPDATE`）或静默模式下自动跳过，绝不误删。
 
+### Windows OpenSSH 登录说明（推荐密钥配对）
+
+- **密码登录说明**：在 Windows 上（尤其是使用 **Microsoft 账号 + Windows Hello PIN** 的设备），**Windows Hello PIN 不能作为 SSH 登录密码**。如需使用 SSH 密码直连，必须由用户在目标机器上自行具备可用的系统本地密码（或已缓存的 Microsoft 账号密码），并在 `C:\ProgramData\ssh\sshd_config` 中手动确认开启 `PasswordAuthentication yes`。
+- **软件策略**：出于安全考虑，**本软件暂不自动修改 Windows 配置以开启 SSH 密码直连**。
+- **推荐方案 — 自行配对 SSH 密钥**：使用 `ssh-keygen -t ed25519` 生成密钥对，并将公钥写入目标 Windows 机器的对应位置：
+  - **普通用户**：`%USERPROFILE%\.ssh\authorized_keys`
+  - **Administrators 管理员组成员**：`C:\ProgramData\ssh\administrators_authorized_keys`（需用 `icacls` 仅保留 `SYSTEM` 与 `Administrators` 权限）
+- 配对完成后，在软件 **「设置 → 密钥与凭证」** 中绑定私钥，即可在内置终端工作台实现一键免密 SSH / SFTP 连接。
+
 ---
 
 ## 文档与官方参考
