@@ -239,6 +239,19 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     }
 }
 
+pub fn connect_rustdesk_file_transfer(target: &str) -> ActionResult {
+    let Some(bin) = find_rustdesk_binary() else {
+        return ActionResult::err("RustDesk is not installed.", None);
+    };
+    match Command::new(&bin).args(["--file-transfer", target]).spawn() {
+        Ok(_) => ActionResult::ok(format!("Launched RustDesk file transfer to {}", target), None),
+        Err(e) => ActionResult::err(
+            "Failed to launch RustDesk file transfer.",
+            Some(e.to_string()),
+        ),
+    }
+}
+
 pub fn connect_rdp_target(
     ip: &str,
     port: u16,

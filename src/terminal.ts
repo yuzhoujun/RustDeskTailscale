@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import type {
+  ActiveSshSessionSummary,
   LocalShellClosedEvent,
   LocalShellOutputEvent,
   LocalShellProfile,
@@ -62,6 +63,16 @@ interface WorkbenchCallbacks {
   getHostDisplayName: (key: string, fallback: string) => string;
   setHostAlias: (key: string, alias: string, original?: string) => void;
   openHostAliasModal: (key: string, original: string) => void;
+  onSshSessionsChanged?: () => void;
+  onOpenFileTransfer?: (target: {
+    host: string;
+    hostname: string;
+    port: number;
+    isTailscale: boolean;
+    sshOpen: boolean;
+    rustdeskOpen: boolean;
+    rustdeskPort: number;
+  }) => void;
 }
 
 const HOME_TAB_ID = "__home__";
@@ -107,6 +118,7 @@ let activeId: string | null = HOME_TAB_ID;
 let showConnectModal = false;
 let connecting = false;
 let connectError = "";
+let pendingOnConnected: ((sessionId: string) => void) | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let homeSearch = "";
 let homeSourceFilter: "all" | "tailscale" | "custom" = "all";
@@ -1992,6 +2004,7 @@ function renderHomePane() {
               <span>${esc(displayName)}</span>
               ${hasAlias ? `<span class="home-orig-name mono">${esc(p.hostname)}</span>` : ""}
               <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(p.hostname)}" data-home-edit-alias-orig="${esc(p.hostname)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
+              <button type="button" class="host-alias-btn" data-home-ft-ts="${esc(p.tailscaleIp)}" title="${esc(t("nav.transfer"))}">${SFTP_ICONS.tunnel}</button>
               ${headless ? `<span class="headless-chip">${esc(t("dashboard.headless_badge"))}</span>` : ""}
               ${tsPillHtml}
               ${netBadgesHtml}
@@ -2074,6 +2087,7 @@ function renderHomePane() {
               <span>${esc(displayName)}</span>
               ${hasAlias ? `<span class="home-orig-name mono">${esc(fallback)}</span>` : ""}
               <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(host)}" data-home-edit-alias-orig="${esc(fallback)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
+              <button type="button" class="host-alias-btn" data-home-ft-custom="${esc(host)}" title="${esc(t("nav.transfer"))}">${SFTP_ICONS.tunnel}</button>
               <span class="home-addr-pill mono">${chanIsTs ? "TS" : "NET"} ${esc(host)}${parts.length ? ` ${esc(parts.join(" / "))}` : ""}</span>
             </div>
             <span class="badge badge-muted" style="font-size:10.5px">${items.length}</span>
@@ -2184,6 +2198,44 @@ function renderHomePane() {
       const k = btn.dataset.homeEditAliasKey;
       const orig = btn.dataset.homeEditAliasOrig || k;
       if (k && orig) callbacks?.openHostAliasModal(k, orig);
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-ft-ts]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ip = btn.dataset.homeFtTs;
+      const peer = peers.find((x) => x.tailscaleIp === ip);
+      if (!peer) return;
+      const ports = callbacks?.getPeerPorts(peer.hostname) ?? { rustdesk: 21118, rdp: 3389, ssh: 22 };
+      const probe = callbacks?.getPeerProbe(peer.tailscaleIp);
+      callbacks?.onOpenFileTransfer?.({
+        host: peer.tailscaleIp,
+        hostname: peer.hostname,
+        port: ports.ssh,
+        isTailscale: true,
+        sshOpen: peer.online && probe?.sshOpen === true,
+        rustdeskOpen: peer.online && (probe ? probe.rustdeskOpen : true),
+        rustdeskPort: ports.rustdesk,
+      });
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-ft-custom]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ip = btn.dataset.homeFtCustom;
+      if (!ip) return;
+      const items = customMap.get(ip) ?? [];
+      const sshItem = items.find((i) => i.protocol === "ssh");
+      const rdItem = items.find((i) => i.protocol === "direct");
+      callbacks?.onOpenFileTransfer?.({
+        host: ip,
+        hostname: items[0]?.hostname || ip,
+        port: sshItem?.port ?? 22,
+        isTailscale: isTailscaleIp(ip),
+        sshOpen: Boolean(sshItem),
+        rustdeskOpen: Boolean(rdItem),
+        rustdeskPort: rdItem?.port ?? 21118,
+      });
     });
   });
   pane.querySelectorAll<HTMLElement>("[data-home-edit-sess]").forEach((btn) => {
@@ -3677,7 +3729,13 @@ function renderConnectModal() {
       showConnectModal = false;
       connectError = "";
       createSessionPane(res, ownership.hostname);
-      callbacks?.onOpenTerminalTab();
+      const afterFn = pendingOnConnected;
+      pendingOnConnected = null;
+      if (afterFn) {
+        afterFn(res.sessionId);
+      } else {
+        callbacks?.onOpenTerminalTab();
+      }
     } catch (err) {
       connectError = String(err);
     } finally {
@@ -4003,6 +4061,7 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
   };
 
   attachTermCommonBehavior(session);
+  callbacks?.onSshSessionsChanged?.();
 
   if (session.sftpReady) {
     void loadSftpDir(session.id, session.cwd);
@@ -4050,6 +4109,7 @@ async function closeSession(id: string) {
     activeId = Array.from(sessions.keys()).pop() ?? HOME_TAB_ID;
   }
   notifyCount();
+  callbacks?.onSshSessionsChanged?.();
   switchToSession(activeId ?? HOME_TAB_ID);
 }
 
@@ -4235,6 +4295,7 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     s.closed = true;
     s.term.writeln(`\r\n\x1b[33m[${ev.payload.reason}]\x1b[0m`);
     notifyCount();
+    callbacks?.onSshSessionsChanged?.();
     renderTabs();
     if (activeId === s.id) renderMonitor();
   });
@@ -4264,6 +4325,7 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     s.closed = true;
     s.term.writeln(`\r\n\x1b[33m[${ev.payload.reason}]\x1b[0m`);
     notifyCount();
+    callbacks?.onSshSessionsChanged?.();
     renderTabs();
   });
 
@@ -4318,6 +4380,25 @@ export function applyTerminalFontSize(size: number) {
   fitActiveSession();
 }
 
+export function getActiveSshSessions(): ActiveSshSessionSummary[] {
+  const out: ActiveSshSessionSummary[] = [];
+  sessions.forEach((s) => {
+    if (s.kind === "ssh" && !s.closed && s.sftpReady) {
+      out.push({
+        id: s.id,
+        label: s.label,
+        hostname: s.hostname,
+        host: s.host,
+        port: s.port,
+        username: s.username,
+        homeDir: s.homeDir,
+        cwd: s.cwd,
+      });
+    }
+  });
+  return out;
+}
+
 export async function openTerminalConnectModal(prefill?: {
   protocol?: "direct" | "rdp" | "ssh";
   hostname?: string;
@@ -4329,7 +4410,9 @@ export async function openTerminalConnectModal(prefill?: {
   deviceKeyId?: string;
   isCustomHost?: boolean;
   linkedHost?: string | null;
+  onConnected?: (sessionId: string) => void;
 }) {
+  pendingOnConnected = prefill?.onConnected ?? null;
   const protocol: "direct" | "rdp" | "ssh" =
     prefill?.protocol === "direct" ? "direct" : prefill?.protocol === "rdp" ? "rdp" : "ssh";
   const host = prefill?.ip ?? "";

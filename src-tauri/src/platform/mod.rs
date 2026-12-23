@@ -76,6 +76,10 @@ pub fn connect_rustdesk_target(target: &str) -> ActionResult {
     imp::connect_rustdesk_target(target)
 }
 
+pub fn connect_rustdesk_file_transfer(target: &str) -> ActionResult {
+    imp::connect_rustdesk_file_transfer(target)
+}
+
 pub fn build_rdp_file_content(target: &str, username: Option<&str>, quality: &str) -> String {
     let mut lines = vec![
         format!("full address:s:{}", target),

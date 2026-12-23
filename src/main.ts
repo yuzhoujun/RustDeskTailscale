@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import {
   applyTerminalFontSize,
+  getActiveSshSessions,
   initTerminalWorkbench,
   openRdpConnectModal,
   openTerminalConnectModal,
@@ -11,6 +12,13 @@ import {
   setTerminalVisible,
   updateTerminalLocale,
 } from "./terminal";
+import {
+  initFileTransferWorkbench,
+  openFileTransferForSession,
+  refreshFileTransferSessions,
+  setFileTransferVisible,
+  updateFileTransferLocale,
+} from "./transfer";
 import type {
   ActionResult,
   AppConfig,
@@ -39,7 +47,7 @@ import type {
   VaultSnapshot,
 } from "./types";
 
-type TabId = "dashboard" | "terminal" | "wizard" | "diagnostics" | "settings";
+type TabId = "dashboard" | "terminal" | "transfer" | "wizard" | "diagnostics" | "settings";
 type SettingsSection = "general" | "appearance" | "environment" | "vault" | "advanced" | "about";
 
 const DEFAULT_LOCK_POLICY: VaultLockPolicy = {
@@ -85,6 +93,7 @@ interface UiState {
   probeMap: Record<string, PeerProbeResult>;
   endpointProbeMap: Record<string, boolean>;
   activeSshCount: number;
+  activeTransferCount: number;
   updateResult: UpdateCheckResult | null;
   checkingUpdate: boolean;
   config: AppConfig;
@@ -145,6 +154,7 @@ const state: UiState = {
   probeMap: {},
   endpointProbeMap: {},
   activeSshCount: 0,
+  activeTransferCount: 0,
   updateResult: null,
   checkingUpdate: false,
   config: {
@@ -215,6 +225,7 @@ const state: UiState = {
 const ICONS = {
   dashboard: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
   terminal: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  transfer: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 2 21 6 17 10"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 22 3 18 7 14"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
   wizard: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6l2.1 2.1M5.6 18.4l2.1-2.1m8.6-8.6l2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg>`,
   network: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
   settings: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.86 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
@@ -257,7 +268,11 @@ function installNativeDesktopGuards() {
     e.preventDefault();
   });
 
-  document.addEventListener("dragstart", (e) => e.preventDefault());
+  document.addEventListener("dragstart", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-ft-draggable="true"]')) return;
+    e.preventDefault();
+  });
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.showOnboardingGuide) {
@@ -1218,6 +1233,7 @@ function renderDashboard(env: EnvOverview): string {
                     <button class="btn ${directCls} btn-sm" data-connect-idx="${idx}" ${rdReady ? "" : "disabled"} title="${escapeHtml(directTip)}">${escapeHtml(t("dashboard.btn.connect"))}</button>
                     <button class="btn ${rdpCls} btn-sm" data-rdp-idx="${idx}" ${rdpReady ? "" : "disabled"} title="RDP ${state.config.peerRdpPorts?.[p.hostname] ?? 3389}">${escapeHtml(t("dashboard.btn.rdp"))}</button>
                     <button class="btn ${sshBtnCls} btn-sm" data-ssh-idx="${idx}" ${sshDisabled ? "disabled" : ""} title="${escapeHtml(sshTip)}">${escapeHtml(t("dashboard.btn.terminal"))}</button>
+                    <button class="btn btn-sm" data-transfer-idx="${idx}" ${p.online && (sshKnownOpen || rdReady) ? "" : "disabled"} title="${escapeHtml(sshKnownOpen ? t("dashboard.btn.files_sftp_tip") : t("dashboard.btn.files_rd_tip"))}">${escapeHtml(t("dashboard.btn.files"))}</button>
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
                 </td>
@@ -2483,6 +2499,60 @@ function renderOnboardingModal(): string {
   `;
 }
 
+function openSmartFileTransfer(target: {
+  host: string;
+  hostname: string;
+  port: number;
+  isTailscale: boolean;
+  sshOpen: boolean;
+  rustdeskOpen: boolean;
+  rustdeskPort: number;
+}) {
+  if (target.sshOpen) {
+    const active = getActiveSshSessions().find(
+      (s) => s.host === target.host || s.hostname === target.hostname
+    );
+    if (active) {
+      state.tab = "transfer";
+      render(true);
+      openFileTransferForSession(active.id);
+      return;
+    }
+    void openTerminalConnectModal({
+      protocol: "ssh",
+      hostname: target.hostname,
+      ip: target.host,
+      port: target.port,
+      isCustomHost: !target.isTailscale,
+      onConnected: (sid) => {
+        state.tab = "transfer";
+        render(true);
+        openFileTransferForSession(sid);
+      },
+    });
+    return;
+  }
+  if (target.rustdeskOpen) {
+    void (async () => {
+      const res = await invoke<ActionResult>("connect_rustdesk_file_transfer", {
+        ip: target.host,
+        port: target.rustdeskPort,
+      });
+      showToast(
+        res.success
+          ? t("msg.rd_ft_launching", { target: `${target.host}:${target.rustdeskPort}` })
+          : res.details
+          ? `${res.message} (${res.details})`
+          : res.message,
+        !res.success
+      );
+    })();
+    return;
+  }
+  state.tab = "transfer";
+  render(true);
+}
+
 function ensureLayoutShell() {
   const root = document.getElementById("app");
   if (!root) return;
@@ -2492,11 +2562,13 @@ function ensureLayoutShell() {
       <aside class="sidebar" id="sidebar-mount"></aside>
       <main class="main" id="main-mount"></main>
       <section class="terminal-layer hidden" id="terminal-mount"></section>
+      <section class="terminal-layer hidden" id="transfer-mount"></section>
     </div>
     <div id="modal-mount"></div>
     <div id="term-modal-root"></div>
   `;
   const termMount = document.getElementById("terminal-mount");
+  const transferMount = document.getElementById("transfer-mount");
   const termModalRoot = document.getElementById("term-modal-root") ?? undefined;
   if (termMount) {
     initTerminalWorkbench(termMount, {
@@ -2590,6 +2662,60 @@ function ensureLayoutShell() {
       openHostAliasModal: (key, original) => {
         openHostAliasModal(key, original);
       },
+      onSshSessionsChanged: () => {
+        refreshFileTransferSessions();
+      },
+      onOpenFileTransfer: (target) => {
+        openSmartFileTransfer(target);
+      },
+    });
+  }
+  if (transferMount) {
+    initFileTransferWorkbench(transferMount, {
+      showToast,
+      getActiveSshSessions: () => getActiveSshSessions(),
+      getPeers: () => state.overview?.tailscale.peers ?? [],
+      getPeerPorts: (hostname) => ({
+        rustdesk: state.config.peerPorts[hostname] ?? state.config.defaultPort,
+        rdp: state.config.peerRdpPorts?.[hostname] ?? 3389,
+        ssh: state.config.peerSshPorts?.[hostname] ?? 22,
+      }),
+      getPeerProbe: (ip) => state.probeMap[ip],
+      getSavedSessions: () => state.vault.sessions,
+      getHostDisplayName: (key, fallback) => getHostDisplayName(key, fallback),
+      openConnectForTransfer: (prefill) => {
+        void openTerminalConnectModal({
+          protocol: "ssh",
+          hostname: prefill?.hostname,
+          ip: prefill?.ip,
+          port: prefill?.port,
+          isCustomHost: prefill?.isCustomHost,
+          onConnected: (sid) => {
+            state.tab = "transfer";
+            render(true);
+            openFileTransferForSession(sid);
+          },
+        });
+      },
+      openRustDeskTransfer: (ip, port) => {
+        void (async () => {
+          const res = await invoke<ActionResult>("connect_rustdesk_file_transfer", { ip, port });
+          showToast(
+            res.success
+              ? t("msg.rd_ft_launching", { target: `${ip}:${port}` })
+              : res.details
+              ? `${res.message} (${res.details})`
+              : res.message,
+            !res.success
+          );
+        })();
+      },
+      onActiveTransferCountChange: (count) => {
+        state.activeTransferCount = count;
+        const dot = document.getElementById("nav-ft-dot");
+        if (dot) dot.classList.toggle("hidden", count === 0);
+      },
+      getModalRoot: () => termModalRoot ?? null,
     });
   }
 }
@@ -2709,7 +2835,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.3")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.4")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -2717,6 +2843,7 @@ function renderSidebar() {
     <nav class="nav">
       <button class="nav-btn ${state.tab === "dashboard" ? "active" : ""}" data-nav="dashboard" title="${escapeHtml(t("nav.dashboard"))}">${ICONS.dashboard}<span class="nav-label">${escapeHtml(t("nav.dashboard"))}</span></button>
       <button class="nav-btn ${state.tab === "terminal" ? "active" : ""}" data-nav="terminal" title="${escapeHtml(t("nav.terminal"))}">${ICONS.terminal}<span class="nav-label">${escapeHtml(t("nav.terminal"))}</span><span id="nav-ssh-dot" class="nav-ssh-dot ${state.activeSshCount > 0 ? "" : "hidden"}"></span></button>
+      <button class="nav-btn ${state.tab === "transfer" ? "active" : ""}" data-nav="transfer" title="${escapeHtml(t("nav.transfer"))}">${ICONS.transfer}<span class="nav-label">${escapeHtml(t("nav.transfer"))}</span><span id="nav-ft-dot" class="nav-ssh-dot ${state.activeTransferCount > 0 ? "" : "hidden"}"></span></button>
       <button class="nav-btn ${state.tab === "wizard" ? "active" : ""}" data-nav="wizard" title="${escapeHtml(t("nav.wizard"))}">${ICONS.wizard}<span class="nav-label">${escapeHtml(t("nav.wizard"))}</span></button>
       <button class="nav-btn ${state.tab === "diagnostics" ? "active" : ""}" data-nav="diagnostics" title="${escapeHtml(t("nav.diagnostics"))}">${ICONS.network}<span class="nav-label">${escapeHtml(t("nav.diagnostics"))}</span></button>
       <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" data-nav="settings" title="${escapeHtml(t("nav.settings"))}">${ICONS.settings}<span class="nav-label">${escapeHtml(t("nav.settings"))}</span></button>
@@ -2776,11 +2903,14 @@ function render(resetScroll = false) {
   const env = state.overview;
 
   const isTerminal = state.tab === "terminal";
-  mainEl.classList.toggle("hidden", isTerminal);
+  const isTransfer = state.tab === "transfer";
+  const isFullLayer = isTerminal || isTransfer;
+  mainEl.classList.toggle("hidden", isFullLayer);
   setTerminalVisible(isTerminal);
+  setFileTransferVisible(isTransfer);
 
   let bodyHtml = "";
-  if (!isTerminal) {
+  if (!isFullLayer) {
     if (!env) {
       bodyHtml = `
         <div class="page-header">
@@ -2805,7 +2935,7 @@ function render(resetScroll = false) {
 
   renderSidebar();
 
-  if (!isTerminal) {
+  if (!isFullLayer) {
     mainEl.innerHTML = bodyHtml;
     mainEl.scrollTop = savedScroll;
   }
@@ -2816,6 +2946,7 @@ function render(resetScroll = false) {
     renderHostAliasModal();
 
   updateTerminalLocale();
+  updateFileTransferLocale();
   refreshTerminalHome();
   bindEvents();
 }
@@ -2962,6 +3093,27 @@ function bindEvents() {
         hostname: peer.hostname,
         ip: peer.tailscaleIp,
         port: state.config.peerSshPorts?.[peer.hostname] ?? 22,
+      });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-transfer-idx]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.transferIdx);
+      const peer = state.overview?.tailscale.peers[idx];
+      if (!peer) return;
+      const probe = state.probeMap[peer.tailscaleIp];
+      const rdPort = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
+      const sshPort = state.config.peerSshPorts?.[peer.hostname] ?? 22;
+      openSmartFileTransfer({
+        host: peer.tailscaleIp,
+        hostname: peer.hostname,
+        port: sshPort,
+        isTailscale: true,
+        sshOpen: peer.online && probe?.sshOpen === true,
+        rustdeskOpen: peer.online && (probe ? probe.rustdeskOpen : true),
+        rustdeskPort: rdPort,
       });
     });
   });

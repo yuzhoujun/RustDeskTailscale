@@ -2,14 +2,16 @@ use crate::config;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, DetectedEditor, EnvOverview, FirewallStatus,
-    LocalePack, LocaleSummary, LocalShellProfile, LocalShellStartRequest, LocalShellStartResponse,
-    NetcheckReport, OpenSshStatus, PeerInfo, PeerProbeResult, PingResult, PowerHealthStatus,
-    RdpServerStatus, RuntimeInfo, RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput,
-    SavedSession, SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint,
-    SshConnectRequest, SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult,
-    SshTunnelInfo, SystemHealthResult, TailscaleStatus, TcpEndpointTarget, UpdateCheckResult,
+    LocalePack, LocaleSummary, LocalFsListResult, LocalFsRoot, LocalShellProfile,
+    LocalShellStartRequest, LocalShellStartResponse, NetcheckReport, OpenSshStatus, PeerInfo,
+    PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus, RuntimeInfo,
+    RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
+    SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint, SshConnectRequest,
+    SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
+    SystemHealthResult, TailscaleStatus, TcpEndpointTarget, TransferRequest, UpdateCheckResult,
     VaultLockPolicy, VaultSnapshot,
 };
+use crate::local_fs;
 use crate::local_shell;
 use crate::network;
 use crate::platform;
@@ -951,6 +953,76 @@ pub async fn ssh_remove_tunnel(
     tunnel_id: String,
 ) -> Result<(), String> {
     state.ssh.remove_tunnel(&tunnel_id).await
+}
+
+#[tauri::command]
+pub fn connect_rustdesk_file_transfer(ip: String, port: u16) -> ActionResult {
+    let target = format!("{}:{}", ip.trim(), port);
+    platform::connect_rustdesk_file_transfer(&target)
+}
+
+#[tauri::command]
+pub fn local_fs_list_roots() -> Vec<LocalFsRoot> {
+    local_fs::list_roots()
+}
+
+#[tauri::command]
+pub fn local_fs_list_dir(path: Option<String>) -> Result<LocalFsListResult, String> {
+    local_fs::list_dir(path.as_deref())
+}
+
+#[tauri::command]
+pub fn local_fs_mkdir(path: String) -> Result<(), String> {
+    local_fs::mkdir(&path)
+}
+
+#[tauri::command]
+pub fn local_fs_delete(path: String, is_dir: bool) -> Result<(), String> {
+    local_fs::delete(&path, is_dir)
+}
+
+#[tauri::command]
+pub fn local_fs_rename(old_path: String, new_path: String) -> Result<(), String> {
+    local_fs::rename(&old_path, &new_path)
+}
+
+#[tauri::command]
+pub fn local_fs_exists(path: String) -> bool {
+    local_fs::exists(&path)
+}
+
+#[tauri::command]
+pub fn local_fs_open_folder(path: String) -> ActionResult {
+    let p = std::path::Path::new(path.trim());
+    let dir = if p.is_file() {
+        p.parent().unwrap_or(p)
+    } else {
+        p
+    };
+    platform::open_folder(dir)
+}
+
+#[tauri::command]
+pub async fn sftp_start_transfer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: TransferRequest,
+) -> Result<String, String> {
+    state.ssh.sftp_start_transfer(app, req).await
+}
+
+#[tauri::command]
+pub async fn sftp_pause_transfer(
+    state: State<'_, AppState>,
+    id: String,
+    paused: bool,
+) -> Result<(), String> {
+    state.ssh.sftp_pause_transfer(&id, paused).await
+}
+
+#[tauri::command]
+pub async fn sftp_cancel_transfer(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.ssh.sftp_cancel_transfer(&id).await
 }
 
 #[tauri::command]

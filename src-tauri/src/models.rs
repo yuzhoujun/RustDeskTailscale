@@ -851,3 +851,55 @@ pub struct LocalShellClosedEvent {
     pub session_id: String,
     pub reason: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFsRoot {
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFsEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFsListResult {
+    pub cwd: String,
+    pub parent: Option<String>,
+    pub entries: Vec<LocalFsEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferRequest {
+    pub session_id: String,
+    pub direction: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferProgressEvent {
+    pub id: String,
+    pub session_id: String,
+    pub direction: String,
+    pub filename: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub is_dir: bool,
+    pub transferred_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bps: f64,
+    pub status: String,
+    pub error: Option<String>,
+}

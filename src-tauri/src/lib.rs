@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod i18n;
+mod local_fs;
 mod local_shell;
 mod models;
 mod network;
@@ -427,6 +428,17 @@ pub fn run() {
             commands::deploy_rustdesk_config,
             commands::restart_rustdesk_service,
             commands::connect_peer,
+            commands::connect_rustdesk_file_transfer,
+            commands::local_fs_list_roots,
+            commands::local_fs_list_dir,
+            commands::local_fs_mkdir,
+            commands::local_fs_delete,
+            commands::local_fs_rename,
+            commands::local_fs_exists,
+            commands::local_fs_open_folder,
+            commands::sftp_start_transfer,
+            commands::sftp_pause_transfer,
+            commands::sftp_cancel_transfer,
             commands::connect_rdp_peer,
             commands::connect_rustdesk_id,
             commands::probe_peer_channels,

@@ -2,7 +2,7 @@ use crate::models::{
     SftpEntry, SftpEntryDetails, SftpExternalModifiedEvent, SftpExternalWatchInfo, SftpListResult,
     SshClosedEvent, SshConfigCandidate, SshConfigHint, SshConnectRequest, SshConnectResponse,
     SshDiskMetric, SshDisplayProbeRequest, SshDisplayProbeResult, SshDisplayStateEvent,
-    SshMetricsEvent, SshOutputEvent, SshTunnelInfo,
+    SshMetricsEvent, SshOutputEvent, SshTunnelInfo, TransferProgressEvent, TransferRequest,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 
 const MONITOR_SCRIPT: &str = r#"sh -c 'echo "HOST:$(hostname 2>/dev/null)"; head -n 1 /proc/stat 2>/dev/null | sed "s/^/CPU:/"; grep -E "^(MemTotal|MemAvailable):" /proc/meminfo 2>/dev/null | sed "s/^/MEM:/"; cat /proc/net/dev 2>/dev/null | awk -F: "NR>2 && \$1 !~ /lo/{split(\$2,a,\" \"); rx+=a[1]; tx+=a[9]} END{printf \"NET:%0.0f %0.0f\n\", rx, tx}"; cut -d" " -f1 /proc/uptime 2>/dev/null | sed "s/^/UP:/"; who 2>/dev/null | awk "{c[\$1]++} END{for(u in c){printf \"%s%s \", u, (c[u]>1?\" (x\"c[u]\")\":\"\")}}" | sed "s/^/USR:/"; echo ""; df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk "NR>1 && \$1 ~ /^\//{print \"DSK:\" \$6 \" \" \$5}"'"#;
@@ -435,8 +436,14 @@ fn spawn_external_editor(temp_path: &Path, preset: &str, custom_path: &str) -> R
     }
 }
 
+struct TransferControl {
+    paused: AtomicBool,
+    cancelled: AtomicBool,
+}
+
 pub struct SshManager {
     sessions: Mutex<HashMap<String, Arc<SshSessionEntry>>>,
+    transfers: Arc<Mutex<HashMap<String, Arc<TransferControl>>>>,
     next_id: AtomicU64,
 }
 
@@ -444,6 +451,7 @@ impl Default for SshManager {
     fn default() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            transfers: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
         }
     }
@@ -2068,6 +2076,392 @@ impl SshManager {
         }
         Ok(dest_root.to_string_lossy().to_string())
     }
+
+    pub async fn sftp_pause_transfer(&self, id: &str, paused: bool) -> Result<(), String> {
+        let guard = self.transfers.lock().await;
+        let ctrl = guard
+            .get(id)
+            .ok_or_else(|| "Transfer not found or already finished.".to_string())?;
+        ctrl.paused.store(paused, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub async fn sftp_cancel_transfer(&self, id: &str) -> Result<(), String> {
+        let guard = self.transfers.lock().await;
+        let ctrl = guard
+            .get(id)
+            .ok_or_else(|| "Transfer not found or already finished.".to_string())?;
+        ctrl.cancelled.store(true, Ordering::SeqCst);
+        ctrl.paused.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub async fn sftp_start_transfer(
+        &self,
+        app: AppHandle,
+        req: TransferRequest,
+    ) -> Result<String, String> {
+        let entry = self.get_entry(&req.session_id).await?;
+        {
+            let guard = entry.sftp.lock().await;
+            if guard.is_none() {
+                return Err("SFTP subsystem is unavailable on this session.".to_string());
+            }
+        }
+        let direction = req.direction.trim().to_ascii_lowercase();
+        if direction != "upload" && direction != "download" {
+            return Err(format!("Unsupported transfer direction: {}", req.direction));
+        }
+        let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let id = format!("xfer-{}-{}", std::process::id(), seq);
+        let ctrl = Arc::new(TransferControl {
+            paused: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        });
+        {
+            let mut tg = self.transfers.lock().await;
+            tg.insert(id.clone(), ctrl.clone());
+        }
+
+        let filename = if direction == "upload" {
+            Path::new(&req.local_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string()
+        } else {
+            req.remote_path
+                .trim_end_matches(&['/', '\\'][..])
+                .rsplit(&['/', '\\'][..])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("file")
+                .to_string()
+        };
+
+        let id_emit = id.clone();
+        let sess_emit = req.session_id.clone();
+        let dir_emit = direction.clone();
+        let file_emit = filename.clone();
+        let local_emit = req.local_path.clone();
+        let remote_emit = req.remote_path.clone();
+        let is_dir_emit = req.is_dir;
+        let emit_state = move |status: &str, transferred: u64, total: u64, speed: f64, error: Option<String>| {
+            let _ = app.emit(
+                "transfer-progress",
+                TransferProgressEvent {
+                    id: id_emit.clone(),
+                    session_id: sess_emit.clone(),
+                    direction: dir_emit.clone(),
+                    filename: file_emit.clone(),
+                    local_path: local_emit.clone(),
+                    remote_path: remote_emit.clone(),
+                    is_dir: is_dir_emit,
+                    transferred_bytes: transferred,
+                    total_bytes: total,
+                    speed_bps: speed,
+                    status: status.to_string(),
+                    error,
+                },
+            );
+        };
+
+        let transfers_map = self.transfers.clone();
+        let id_cleanup = id.clone();
+        let dir_clone = direction.clone();
+        let local_root = req.local_path.clone();
+        let remote_root = req.remote_path.clone();
+        let is_dir = req.is_dir;
+
+        tauri::async_runtime::spawn(async move {
+            let emit_fn = |status: &str, transferred: u64, total: u64, speed: f64, error: Option<String>| {
+                emit_state(status, transferred, total, speed, error);
+            };
+            emit_fn("running", 0, 0, 0.0, None);
+
+            let result: Result<(u64, bool), String> = if dir_clone == "upload" {
+                run_sftp_upload_job(&entry, &local_root, &remote_root, is_dir, &ctrl, &emit_fn).await
+            } else {
+                run_sftp_download_job(&entry, &remote_root, &local_root, is_dir, &ctrl, &emit_fn).await
+            };
+
+            match result {
+                Ok((total, true)) => emit_fn("cancelled", 0, total, 0.0, None),
+                Ok((total, false)) => emit_fn("done", total, total, 0.0, None),
+                Err(e) => emit_fn("error", 0, 0, 0.0, Some(e)),
+            }
+
+            let mut tg = transfers_map.lock().await;
+            tg.remove(&id_cleanup);
+        });
+
+        Ok(id)
+    }
+}
+
+async fn run_sftp_upload_job(
+    entry: &Arc<SshSessionEntry>,
+    local_root: &str,
+    remote_root: &str,
+    is_dir: bool,
+    ctrl: &Arc<TransferControl>,
+    emit: &(impl Fn(&str, u64, u64, f64, Option<String>) + Send + Sync),
+) -> Result<(u64, bool), String> {
+    let mut files: Vec<(PathBuf, String, u64)> = Vec::new();
+    let mut dirs_to_create: Vec<String> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    if !is_dir {
+        let lp = PathBuf::from(local_root);
+        let meta = tokio::fs::metadata(&lp)
+            .await
+            .map_err(|e| format!("Failed to stat {}: {}", local_root, e))?;
+        total_bytes = meta.len();
+        files.push((lp, remote_root.to_string(), meta.len()));
+    } else {
+        dirs_to_create.push(remote_root.to_string());
+        let mut stack: Vec<(PathBuf, String, usize)> =
+            vec![(PathBuf::from(local_root), remote_root.to_string(), 0)];
+        while let Some((cur_local, cur_remote, depth)) = stack.pop() {
+            if depth > 8 {
+                continue;
+            }
+            let rd = fs::read_dir(&cur_local)
+                .map_err(|e| format!("Failed to read {}: {}", cur_local.display(), e))?;
+            for item in rd.flatten() {
+                let Ok(meta) = item.metadata() else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                let name = item.file_name().to_string_lossy().to_string();
+                let child_local = item.path();
+                let child_remote = join_remote_path(&cur_remote, &name);
+                if meta.is_dir() {
+                    dirs_to_create.push(child_remote.clone());
+                    stack.push((child_local, child_remote, depth + 1));
+                } else {
+                    let sz = meta.len();
+                    total_bytes = total_bytes.saturating_add(sz);
+                    files.push((child_local, child_remote, sz));
+                }
+            }
+        }
+    }
+
+    for rdir in dirs_to_create {
+        if ctrl.cancelled.load(Ordering::SeqCst) {
+            return Ok((total_bytes, true));
+        }
+        let guard = entry.sftp.lock().await;
+        if let Some(sftp) = guard.as_ref() {
+            let _ = sftp.create_dir(&rdir).await;
+        }
+    }
+
+    emit("running", 0, total_bytes, 0.0, None);
+    let mut transferred: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut last_bytes: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    for (lp, rp, _sz) in files {
+        let mut lf = tokio::fs::File::open(&lp)
+            .await
+            .map_err(|e| format!("Failed to open {}: {}", lp.display(), e))?;
+        let mut rf = {
+            let guard = entry.sftp.lock().await;
+            let sftp = guard
+                .as_ref()
+                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+            sftp.create(&rp)
+                .await
+                .map_err(|e| format!("Failed to create remote {}: {}", rp, e))?
+        };
+        loop {
+            if ctrl.cancelled.load(Ordering::SeqCst) {
+                let _ = rf.shutdown().await;
+                return Ok((total_bytes, true));
+            }
+            if ctrl.paused.load(Ordering::SeqCst) {
+                emit("paused", transferred, total_bytes, 0.0, None);
+                while ctrl.paused.load(Ordering::SeqCst) && !ctrl.cancelled.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+                if ctrl.cancelled.load(Ordering::SeqCst) {
+                    let _ = rf.shutdown().await;
+                    return Ok((total_bytes, true));
+                }
+                last_emit = Instant::now();
+                last_bytes = transferred;
+                emit("running", transferred, total_bytes, 0.0, None);
+            }
+            let n = lf
+                .read(&mut buf)
+                .await
+                .map_err(|e| format!("Read error on {}: {}", lp.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            rf.write_all(&buf[..n])
+                .await
+                .map_err(|e| format!("Write error on {}: {}", rp, e))?;
+            transferred = transferred.saturating_add(n as u64);
+            let elapsed = last_emit.elapsed().as_secs_f64();
+            if elapsed >= 0.12 {
+                let speed = (transferred.saturating_sub(last_bytes) as f64) / elapsed;
+                emit("running", transferred, total_bytes, speed, None);
+                last_emit = Instant::now();
+                last_bytes = transferred;
+            }
+        }
+        rf.flush()
+            .await
+            .map_err(|e| format!("Flush error on {}: {}", rp, e))?;
+        let _ = rf.shutdown().await;
+    }
+
+    Ok((total_bytes.max(transferred), false))
+}
+
+async fn run_sftp_download_job(
+    entry: &Arc<SshSessionEntry>,
+    remote_root: &str,
+    local_root: &str,
+    is_dir: bool,
+    ctrl: &Arc<TransferControl>,
+    emit: &(impl Fn(&str, u64, u64, f64, Option<String>) + Send + Sync),
+) -> Result<(u64, bool), String> {
+    let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    if !is_dir {
+        let sz = {
+            let guard = entry.sftp.lock().await;
+            let sftp = guard
+                .as_ref()
+                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+            sftp.metadata(remote_root)
+                .await
+                .map_err(|e| format!("Failed to stat {}: {}", remote_root, e))?
+                .size
+                .unwrap_or(0)
+        };
+        if let Some(parent) = Path::new(local_root).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        total_bytes = sz;
+        files.push((remote_root.to_string(), PathBuf::from(local_root), sz));
+    } else {
+        fs::create_dir_all(local_root)
+            .map_err(|e| format!("Failed to create {}: {}", local_root, e))?;
+        let mut stack: Vec<(String, PathBuf, usize)> =
+            vec![(remote_root.to_string(), PathBuf::from(local_root), 0)];
+        while let Some((cur_remote, cur_local, depth)) = stack.pop() {
+            if depth > 8 {
+                continue;
+            }
+            if ctrl.cancelled.load(Ordering::SeqCst) {
+                return Ok((total_bytes, true));
+            }
+            let items = {
+                let guard = entry.sftp.lock().await;
+                let sftp = guard
+                    .as_ref()
+                    .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+                sftp.read_dir(&cur_remote)
+                    .await
+                    .map_err(|e| format!("Failed to list {}: {}", cur_remote, e))?
+            };
+            for item in items {
+                let meta = item.metadata();
+                if meta.is_symlink() {
+                    continue;
+                }
+                let name = item.file_name().to_string();
+                let child_remote = join_remote_path(&cur_remote, &name);
+                let child_local = cur_local.join(&name);
+                if meta.is_dir() {
+                    fs::create_dir_all(&child_local)
+                        .map_err(|e| format!("Failed to create {}: {}", child_local.display(), e))?;
+                    stack.push((child_remote, child_local, depth + 1));
+                } else {
+                    let sz = meta.size.unwrap_or(0);
+                    total_bytes = total_bytes.saturating_add(sz);
+                    files.push((child_remote, child_local, sz));
+                }
+            }
+        }
+    }
+
+    emit("running", 0, total_bytes, 0.0, None);
+    let mut transferred: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut last_bytes: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    for (rp, lp, _sz) in files {
+        let mut rf = {
+            let guard = entry.sftp.lock().await;
+            let sftp = guard
+                .as_ref()
+                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+            sftp.open(&rp)
+                .await
+                .map_err(|e| format!("Failed to open remote {}: {}", rp, e))?
+        };
+        if let Some(parent) = lp.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut lf = tokio::fs::File::create(&lp)
+            .await
+            .map_err(|e| format!("Failed to create {}: {}", lp.display(), e))?;
+        loop {
+            if ctrl.cancelled.load(Ordering::SeqCst) {
+                drop(lf);
+                let _ = fs::remove_file(&lp);
+                return Ok((total_bytes, true));
+            }
+            if ctrl.paused.load(Ordering::SeqCst) {
+                emit("paused", transferred, total_bytes, 0.0, None);
+                while ctrl.paused.load(Ordering::SeqCst) && !ctrl.cancelled.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+                if ctrl.cancelled.load(Ordering::SeqCst) {
+                    drop(lf);
+                    let _ = fs::remove_file(&lp);
+                    return Ok((total_bytes, true));
+                }
+                last_emit = Instant::now();
+                last_bytes = transferred;
+                emit("running", transferred, total_bytes, 0.0, None);
+            }
+            let n = rf
+                .read(&mut buf)
+                .await
+                .map_err(|e| format!("Read error on {}: {}", rp, e))?;
+            if n == 0 {
+                break;
+            }
+            lf.write_all(&buf[..n])
+                .await
+                .map_err(|e| format!("Write error on {}: {}", lp.display(), e))?;
+            transferred = transferred.saturating_add(n as u64);
+            let elapsed = last_emit.elapsed().as_secs_f64();
+            if elapsed >= 0.12 {
+                let speed = (transferred.saturating_sub(last_bytes) as f64) / elapsed;
+                emit("running", transferred, total_bytes, speed, None);
+                last_emit = Instant::now();
+                last_bytes = transferred;
+            }
+        }
+        lf.flush()
+            .await
+            .map_err(|e| format!("Flush error on {}: {}", lp.display(), e))?;
+    }
+
+    Ok((total_bytes.max(transferred), false))
 }
 
 #[cfg(test)]

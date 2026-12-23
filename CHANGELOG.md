@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.4] - 2026-12-23
+
+### Added
+- **Dual-Pane File Transfer Workbench (`Local ↔ Remote SFTP`)**:
+  - Dedicated **File Transfer** sidebar view with live active-transfer indicator dot and seamless reuse of open Terminal SSH/SFTP sessions.
+  - **Local Pane**: OS drive/shortcut pills (`Home`, `Desktop`, `Downloads`, Windows drives `A:–Z:`, `/` on Linux/macOS), editable path bar, Up/Home/Refresh/New Folder/Open in OS file manager/Hidden toggle, and context menu (`Send to Remote`, `Open in Explorer`, `New Folder`, `Rename`, `Delete`).
+  - **Remote Pane**: Connected session selector, quick host cards when disconnected (TS peers + custom SSH + RustDesk transfer fallback), Windows OpenSSH path normalization, and context menu (`Receive to Local`, `New Folder`, `Rename`, `Delete`).
+  - **Cross-Pane Drag-and-Drop**: Drag files or folders directly between Local and Remote panes (with same-name conflict dialogs: **Overwrite / Keep Both / Skip**).
+- **Streaming Transfer Queue**: 64 KB chunked streaming engine (`local_fs.rs` + `ssh_workbench.rs`) supporting single files and recursive directories without blocking directory browsing, with live progress, transfer speed, **Pause / Resume**, **Cancel**, **Open Folder**, and **Clear Completed**.
+- **Smart Dashboard & Terminal Home "Files" Routing**:
+  - **Tailscale + SSH open**: opens Dual-Pane SFTP over Tailscale P2P (reusing existing open session or prompting SSH Connect).
+  - **Tailscale + SSH closed + RustDesk open**: automatically falls back to `rustdesk --file-transfer <ip>:<port>`.
+
 ## [0.6.0-beta.3] - 2026-12-22
 
 ### Changed

@@ -518,3 +518,56 @@ export interface LocalShellClosedEvent {
   sessionId: string;
   reason: string;
 }
+
+export interface LocalFsRoot {
+  label: string;
+  path: string;
+}
+
+export interface LocalFsEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  mtime: number | null;
+}
+
+export interface LocalFsListResult {
+  cwd: string;
+  parent: string | null;
+  entries: LocalFsEntry[];
+}
+
+export interface TransferRequest {
+  sessionId: string;
+  direction: "upload" | "download";
+  localPath: string;
+  remotePath: string;
+  isDir: boolean;
+}
+
+export interface TransferProgressEvent {
+  id: string;
+  sessionId: string;
+  direction: "upload" | "download";
+  filename: string;
+  localPath: string;
+  remotePath: string;
+  isDir: boolean;
+  transferredBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  status: "running" | "paused" | "done" | "cancelled" | "error";
+  error: string | null;
+}
+
+export interface ActiveSshSessionSummary {
+  id: string;
+  label: string;
+  hostname: string;
+  host: string;
+  port: number;
+  username: string;
+  homeDir: string;
+  cwd: string;
+}
