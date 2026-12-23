@@ -615,6 +615,31 @@ fn check_atomgit_update(
     parse_atomgit_releases(&list, current_str, current_ver, expected_app_asset_name)
 }
 
+pub fn build_mirror_candidates(url: &str, cfg: &AppConfig) -> Vec<String> {
+    let trimmed = url.trim();
+    if !is_github_url(trimmed) {
+        return vec![trimmed.to_string()];
+    }
+    let mut list = Vec::new();
+    let mut push_unique = |cand: String| {
+        if !cand.is_empty() && !list.contains(&cand) {
+            list.push(cand);
+        }
+    };
+    push_unique(resolve_best_mirror_url(trimmed, cfg));
+    if !cfg.custom_mirror_prefix.trim().is_empty() {
+        push_unique(apply_mirror(trimmed, "custom", &cfg.custom_mirror_prefix));
+    }
+    for prefix in get_dynamic_mirror_prefixes() {
+        push_unique(format!("{}{}", prefix, trimmed));
+    }
+    for preset in ["ghfast", "gh_proxy"] {
+        push_unique(apply_mirror(trimmed, preset, ""));
+    }
+    push_unique(trimmed.to_string());
+    list
+}
+
 fn check_github_atom_update(
     client: &Client,
     cfg: &AppConfig,
@@ -648,14 +673,28 @@ fn check_github_atom_update(
                                 "https://github.com/{}/releases/download/{}",
                                 APP_REPO, atom.tag
                             );
+                            let raw_asset_url = format!("{}/{}", base_dl, expected_name);
+                            let mut has_update = latest_ver > *current_ver;
+                            let mut final_asset_url = Some(raw_asset_url.clone());
+                            // Guard against GitHub Actions tags that appear in Atom before binaries finish building.
+                            if has_update {
+                                if let Ok(head_client) = http_client(4) {
+                                    if let Ok(head_resp) = head_client.head(&raw_asset_url).send() {
+                                        if head_resp.status().as_u16() == 404 {
+                                            has_update = false;
+                                            final_asset_url = None;
+                                        }
+                                    }
+                                }
+                            }
                             return Some(UpdateCheckResult {
                                 current_version: current_str.to_string(),
                                 latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
-                                has_update: latest_ver > *current_ver,
+                                has_update,
                                 is_prerelease: atom.tag.contains('-'),
                                 source: src_label,
-                                asset_name: Some(expected_name.clone()),
-                                asset_url: Some(format!("{}/{}", base_dl, expected_name)),
+                                asset_name: final_asset_url.as_ref().map(|_| expected_name.clone()),
+                                asset_url: final_asset_url,
                                 sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
                                 release_notes: atom.notes,
                                 release_page_url: if atom.link.is_empty() {
@@ -885,14 +924,27 @@ pub fn download_and_apply_update(
         Err(e) => return ActionResult::err("Failed to initialize downloader.", Some(e)),
     };
 
-    let dl_url = resolve_best_mirror_url(asset_url, cfg);
+    let candidates = build_mirror_candidates(asset_url, cfg);
     let temp_dir = std::env::temp_dir().join("RustDeskTailscaleUpdate");
     let _ = fs::create_dir_all(&temp_dir);
     let dest_path = temp_dir.join(asset_name);
 
-    if let Err(e) =
-        download_to_file_with_progress(app, "app-update", asset_name, &client, &dl_url, &dest_path)
-    {
+    let mut last_err = String::new();
+    let mut downloaded_ok = false;
+    for dl_url in candidates {
+        match download_to_file_with_progress(app, "app-update", asset_name, &client, &dl_url, &dest_path) {
+            Ok(()) => {
+                downloaded_ok = true;
+                break;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&dest_path);
+                last_err = e;
+            }
+        }
+    }
+
+    if !downloaded_ok {
         emit_progress(
             app,
             DownloadProgressEvent {
@@ -903,10 +955,10 @@ pub fn download_and_apply_update(
                 percent: None,
                 speed_bps: 0.0,
                 stage: "error".to_string(),
-                message: Some(e.clone()),
+                message: Some(last_err.clone()),
             },
         );
-        return ActionResult::err("Failed to download update package.", Some(e));
+        return ActionResult::err("Failed to download update package.", Some(last_err));
     }
 
     emit_progress(
@@ -1514,5 +1566,34 @@ mod tests {
 </feed>"#;
         let atom_res = parse_atom_releases(atom_xml, true).unwrap();
         assert_eq!(atom_res.tag, "v0.6.0-alpha.10-win-linux");
+    }
+
+    #[test]
+    fn build_mirror_candidates_includes_direct_fallback() {
+        let mut cfg = AppConfig::default();
+        cfg.mirror_preset = "ghfast".to_string();
+        let url = "https://github.com/example/repo/releases/download/v1.0.0/app.exe";
+        let list = build_mirror_candidates(url, &cfg);
+        assert!(list.iter().any(|u| u.starts_with("https://ghfast.top/")));
+        assert!(list.iter().any(|u| u == url));
+        let unique: std::collections::HashSet<&String> = list.iter().collect();
+        assert_eq!(unique.len(), list.len());
+    }
+
+    #[test]
+    fn app_config_auto_update_schedule_roundtrip() {
+        let def = AppConfig::default();
+        assert!(!def.auto_update_schedule_enabled);
+        assert_eq!(def.auto_update_interval_hours, 6);
+        let parsed: AppConfig = serde_json::from_str(r#"{"defaultPort":21118}"#).unwrap();
+        assert!(!parsed.auto_update_schedule_enabled);
+        assert_eq!(parsed.auto_update_interval_hours, 6);
+        let mut custom = def;
+        custom.auto_update_schedule_enabled = true;
+        custom.auto_update_interval_hours = 12;
+        let json = serde_json::to_string(&custom).unwrap();
+        let roundtrip: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(roundtrip.auto_update_schedule_enabled);
+        assert_eq!(roundtrip.auto_update_interval_hours, 12);
     }
 }

@@ -825,79 +825,139 @@ tbody tr:last-child td {
   overflow-y: auto;
 }
 
-.toast {
+/* v0.6.0-beta.7 Unified bottom-right notification stack (PCL / VS Code style) */
+.notif-stack {
   position: fixed;
   right: 18px;
   bottom: 18px;
-  max-width: 440px;
+  width: 380px;
+  max-width: calc(100vw - 36px);
+  max-height: 60vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px 2px;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.notif-stack::-webkit-scrollbar {
+  width: 5px;
+}
+
+.notif-stack::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 40%, transparent);
+  border-radius: 999px;
+}
+
+.notif-item {
+  pointer-events: auto;
   background: var(--bg-elev);
   color: var(--text);
   border: 1px solid var(--border);
   border-left: 3px solid var(--primary);
-  padding: 9px 13px;
-  border-radius: 9px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  padding: 9px 11px 9px 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
   font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   word-break: break-word;
   overflow-wrap: anywhere;
-  z-index: 1000;
+  overflow: hidden;
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease,
+    max-height 0.24s ease,
+    margin 0.24s ease,
+    padding 0.24s ease,
+    border-width 0.24s ease;
+  animation: notif-slide-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  flex-shrink: 0;
 }
 
-.toast.err {
+@keyframes notif-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.notif-item.leaving {
+  opacity: 0;
+  transform: translateX(115%);
+  max-height: 0 !important;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: -8px;
+  border-top-width: 0;
+  border-bottom-width: 0;
+}
+
+.notif-item.notif-err {
   border-left-color: var(--err);
 }
 
-.tip-card {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  max-width: 340px;
-  background: var(--bg-elev);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  padding: 9px 12px;
-  border-radius: 9px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+.notif-item.notif-tip {
+  border-left-color: var(--accent);
   font-size: 12px;
+}
+
+.notif-item.notif-update {
+  border-left-color: var(--primary);
+  cursor: pointer;
+}
+
+.notif-item.notif-update:hover {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+}
+
+.notif-item.notif-progress {
+  border-left-color: var(--primary);
+}
+
+.notif-row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
-  z-index: 990;
+  gap: 8px;
 }
 
-.tip-close {
+.notif-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.notif-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.notif-close {
   appearance: none;
   border: none;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   padding: 0 2px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
+  flex-shrink: 0;
 }
 
-.tip-close:hover {
+.notif-close:hover {
   color: var(--text);
-}
-
-.progress-dock {
-  position: fixed;
-  right: 18px;
-  bottom: 84px;
-  width: 340px;
-  max-width: calc(100vw - 36px);
-  background: var(--bg-elev);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 11px 13px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  z-index: 995;
 }
 
 .progress-head {
@@ -905,15 +965,34 @@ tbody tr:last-child td {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
+}
+
+.progress-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .progress-meta {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 11.5px;
+  gap: 8px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 

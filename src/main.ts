@@ -186,6 +186,8 @@ const state: UiState = {
     mirrorPreset: "auto",
     customMirrorPrefix: "",
     autoCheckUpdates: false,
+    autoUpdateScheduleEnabled: false,
+    autoUpdateIntervalHours: 6,
     includePrerelease: false,
     customRustdeskPath: "",
     autoPingOnOpen: true,
@@ -260,15 +262,153 @@ const ICONS = {
   edit: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>`,
 };
 
-let toastTimer: number | undefined;
-let progressHideTimer: number | undefined;
-let tipTimer: number | undefined;
+let autoUpdateIntervalTimer: number | undefined;
 let loginPollTimer: number | undefined;
 let loginPollExpectsTransition = false;
 let bootPollTimer: number | undefined;
 let bootPollAttempts = 0;
 let lastRefreshAt = 0;
 let refreshInFlight: Promise<void> | null = null;
+let notifStackHovered = false;
+let notifSeq = 0;
+const notifTimers = new Map<
+  HTMLElement,
+  { timerId?: number; startedAt: number; remainingMs: number; paused: boolean }
+>();
+
+function getNotifStack(): HTMLElement | null {
+  const stack = document.getElementById("notif-stack");
+  if (stack && !stack.dataset.bound) {
+    stack.dataset.bound = "1";
+    stack.addEventListener("mouseenter", () => {
+      notifStackHovered = true;
+    });
+    stack.addEventListener("mouseleave", () => {
+      notifStackHovered = false;
+    });
+  }
+  return stack;
+}
+
+function dismissNotif(card: HTMLElement | null) {
+  if (!card || card.dataset.leaving === "1") return;
+  card.dataset.leaving = "1";
+  const rec = notifTimers.get(card);
+  if (rec?.timerId !== undefined) window.clearTimeout(rec.timerId);
+  notifTimers.delete(card);
+  card.style.maxHeight = `${card.scrollHeight}px`;
+  void card.offsetHeight;
+  window.requestAnimationFrame(() => {
+    card.classList.add("leaving");
+  });
+  window.setTimeout(() => card.remove(), 260);
+}
+
+function bindNotifTimer(card: HTMLElement, durationMs: number) {
+  const prev = notifTimers.get(card);
+  if (prev?.timerId !== undefined) window.clearTimeout(prev.timerId);
+  const stateRec = { timerId: undefined as number | undefined, startedAt: 0, remainingMs: durationMs, paused: false };
+  const start = () => {
+    if (card.dataset.leaving === "1" || stateRec.remainingMs <= 0) return;
+    stateRec.paused = false;
+    stateRec.startedAt = Date.now();
+    stateRec.timerId = window.setTimeout(() => dismissNotif(card), stateRec.remainingMs);
+  };
+  const pause = () => {
+    if (stateRec.paused || stateRec.timerId === undefined) return;
+    stateRec.paused = true;
+    window.clearTimeout(stateRec.timerId);
+    stateRec.timerId = undefined;
+    stateRec.remainingMs = Math.max(800, stateRec.remainingMs - (Date.now() - stateRec.startedAt));
+  };
+  notifTimers.set(card, stateRec);
+  if (!card.dataset.timerBound) {
+    card.dataset.timerBound = "1";
+    card.addEventListener("mouseenter", pause);
+    card.addEventListener("mouseleave", () => {
+      const r = notifTimers.get(card);
+      if (r && r.paused && r.remainingMs > 0) {
+        r.paused = false;
+        r.startedAt = Date.now();
+        r.timerId = window.setTimeout(() => dismissNotif(card), r.remainingMs);
+      }
+    });
+  }
+  if (!card.matches(":hover")) start();
+  else stateRec.paused = true;
+}
+
+function pushNotification(opts: {
+  id?: string;
+  kind: "info" | "err" | "tip" | "update";
+  text: string;
+  durationMs?: number;
+  actionLabel?: string;
+  onClick?: () => void;
+}) {
+  const stack = getNotifStack();
+  if (!stack) return;
+  const dedupeKey = opts.id || `${opts.kind}:${opts.text}`;
+  const existing = Array.from(stack.querySelectorAll<HTMLElement>(".notif-item")).find(
+    (el) => el.dataset.dedupe === dedupeKey && el.dataset.leaving !== "1"
+  );
+  if (existing) {
+    const txtEl = existing.querySelector<HTMLElement>(".notif-text");
+    if (txtEl) txtEl.textContent = opts.text;
+    if (opts.durationMs) bindNotifTimer(existing, opts.durationMs);
+    return;
+  }
+
+  const activeNonProgress = Array.from(
+    stack.querySelectorAll<HTMLElement>(".notif-item:not(.notif-progress)")
+  ).filter((el) => el.dataset.leaving !== "1");
+  while (activeNonProgress.length >= 15) {
+    const oldest = activeNonProgress.shift();
+    if (oldest) dismissNotif(oldest);
+  }
+
+  const card = document.createElement("div");
+  card.className = `notif-item notif-${opts.kind}`;
+  card.dataset.dedupe = dedupeKey;
+  card.dataset.nid = String(++notifSeq);
+  card.innerHTML = `
+    <div class="notif-row">
+      <div class="notif-text">${escapeHtml(opts.text)}</div>
+      <button type="button" class="notif-close" aria-label="Close">×</button>
+    </div>
+    ${
+      opts.actionLabel
+        ? `<div class="notif-actions"><button type="button" class="btn btn-sm btn-primary notif-action-btn">${escapeHtml(opts.actionLabel)}</button></div>`
+        : ""
+    }
+  `;
+  card.querySelector(".notif-close")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismissNotif(card);
+  });
+  const handleAction = () => {
+    if (opts.onClick) opts.onClick();
+    dismissNotif(card);
+  };
+  if (opts.onClick) {
+    card.querySelector(".notif-action-btn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handleAction();
+    });
+    card.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest(".notif-close")) return;
+      handleAction();
+    });
+  }
+
+  stack.appendChild(card);
+  if (!notifStackHovered) {
+    stack.scrollTop = stack.scrollHeight;
+  }
+  if (opts.durationMs && opts.durationMs > 0) {
+    bindNotifTimer(card, opts.durationMs);
+  }
+}
 
 function installNativeDesktopGuards() {
   document.addEventListener("contextmenu", (e) => {
@@ -318,9 +458,19 @@ function formatBytesMb(bytes: number): string {
 }
 
 function renderDownloadProgress(ev: DownloadProgressEvent) {
-  const root = document.getElementById("progress-root");
-  if (!root) return;
-  window.clearTimeout(progressHideTimer);
+  const stack = getNotifStack();
+  if (!stack) return;
+  const taskKey = `progress:${ev.taskId}`;
+  let card = Array.from(stack.querySelectorAll<HTMLElement>(".notif-item.notif-progress")).find(
+    (el) => el.dataset.dedupe === taskKey && el.dataset.leaving !== "1"
+  );
+  if (!card) {
+    card = document.createElement("div");
+    card.className = "notif-item notif-progress";
+    card.dataset.dedupe = taskKey;
+    stack.appendChild(card);
+    if (!notifStackHovered) stack.scrollTop = stack.scrollHeight;
+  }
 
   const stageText = t(`progress.${ev.stage}`);
   const pct = ev.percent !== null ? Math.max(0, Math.min(100, ev.percent)) : null;
@@ -341,72 +491,65 @@ function renderDownloadProgress(ev: DownloadProgressEvent) {
       ? `<div class="progress-bar-track"><div class="progress-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>`
       : `<div class="progress-bar-track"><div class="progress-bar-indeterminate"></div></div>`;
 
-  root.innerHTML = `
-    <div class="progress-dock">
-      <div class="progress-head">
-        <span style="display:inline-flex;align-items:center;gap:6px">
-          ${ev.stage !== "done" && ev.stage !== "error" ? `<span class="spinner"></span>` : ""}
-          <span>${escapeHtml(ev.filename)}</span>
-        </span>
+  card.innerHTML = `
+    <div class="progress-head">
+      <span class="progress-head-left" title="${escapeHtml(ev.filename)}">
+        ${ev.stage !== "done" && ev.stage !== "error" ? `<span class="spinner"></span>` : ""}
+        <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(ev.filename)}</span>
+      </span>
+      <span class="progress-head-right">
         <span class="mono">${escapeHtml(pctText || stageText)}</span>
-      </div>
-      ${barHtml}
-      <div class="progress-meta">
-        <span>${escapeHtml(stageText)}</span>
-        <span class="mono">${escapeHtml(sizeText)}</span>
-      </div>
+        <button type="button" class="notif-close" aria-label="Close">×</button>
+      </span>
+    </div>
+    ${barHtml}
+    <div class="progress-meta">
+      <span style="flex-shrink:0">${escapeHtml(stageText)}</span>
+      <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(sizeText)}</span>
     </div>
   `;
+  const curCard = card;
+  curCard.querySelector(".notif-close")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismissNotif(curCard);
+  });
 
   if (ev.stage === "done" || ev.stage === "error") {
-    progressHideTimer = window.setTimeout(() => {
-      const el = document.getElementById("progress-root");
-      if (el) el.innerHTML = "";
-    }, 3000);
+    bindNotifTimer(curCard, ev.stage === "error" ? 6000 : 3500);
   }
 }
 
 function showStartupTip() {
   if (!state.config.showStartupTips) return;
-  const tipRoot = document.getElementById("tip-root");
-  if (!tipRoot) return;
   const idx = Math.floor(Math.random() * 5) + 1;
-  const text = t(`tip.${idx}`);
+  pushNotification({
+    kind: "tip",
+    text: t(`tip.${idx}`),
+    durationMs: 6500,
+  });
+}
 
-  tipRoot.innerHTML = `
-    <div class="tip-card" id="startup-tip-card">
-      <span>${escapeHtml(text)}</span>
-      <button class="tip-close" id="startup-tip-close" aria-label="Close">×</button>
-    </div>
-  `;
-
-  const dismiss = () => {
-    window.clearTimeout(tipTimer);
-    const el = document.getElementById("tip-root");
-    if (el) el.innerHTML = "";
-  };
-
-  const scheduleHide = () => {
-    window.clearTimeout(tipTimer);
-    tipTimer = window.setTimeout(dismiss, 6000);
-  };
-
-  const card = document.getElementById("startup-tip-card");
-  card?.addEventListener("mouseenter", () => window.clearTimeout(tipTimer));
-  card?.addEventListener("mouseleave", scheduleHide);
-  document.getElementById("startup-tip-close")?.addEventListener("click", dismiss);
-  scheduleHide();
+function showUpdateNotification(version: string) {
+  pushNotification({
+    id: `app-update-found:${version}`,
+    kind: "update",
+    text: t("msg.update_found_toast", { version }),
+    durationMs: 12000,
+    actionLabel: t("msg.update_found_btn"),
+    onClick: () => {
+      state.tab = "settings";
+      state.settingsSection = "about";
+      render(true);
+    },
+  });
 }
 
 function showToast(text: string, isError = false) {
-  const toastRoot = document.getElementById("toast-root");
-  if (!toastRoot) return;
-  toastRoot.innerHTML = `<div class="toast ${isError ? "err" : ""}">${escapeHtml(text)}</div>`;
-  window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    const el = document.getElementById("toast-root");
-    if (el) el.innerHTML = "";
-  }, 4500);
+  pushNotification({
+    kind: isError ? "err" : "info",
+    text,
+    durationMs: isError ? 6500 : 4500,
+  });
 }
 
 function escapeHtml(raw: string): string {
@@ -1087,6 +1230,20 @@ async function runPingPeer(peer: PeerInfo) {
   }
 }
 
+function syncAutoUpdateTimer() {
+  if (autoUpdateIntervalTimer !== undefined) {
+    window.clearInterval(autoUpdateIntervalTimer);
+    autoUpdateIntervalTimer = undefined;
+  }
+  if (!state.config.autoUpdateScheduleEnabled) return;
+  const hours = Math.max(1, Math.min(168, Number(state.config.autoUpdateIntervalHours) || 6));
+  autoUpdateIntervalTimer = window.setInterval(() => {
+    if (!state.checkingUpdate && !state.busy) {
+      void runUpdateCheck(true);
+    }
+  }, hours * 3600_000);
+}
+
 async function runUpdateCheck(silentIfUpToDate = false) {
   state.checkingUpdate = true;
   render();
@@ -1099,7 +1256,7 @@ async function runUpdateCheck(silentIfUpToDate = false) {
     if (res.error) {
       if (!silentIfUpToDate) showToast(res.error, true);
     } else if (res.hasUpdate) {
-      showToast(t("msg.update_found_toast", { version: res.latestVersion }));
+      showUpdateNotification(res.latestVersion);
     } else if (!silentIfUpToDate) {
       showToast(t("settings.updates.up_to_date", { version: res.latestVersion }));
     }
@@ -2055,6 +2212,25 @@ function renderUpdatesCard(): string {
       </label>
 
       <label class="check-row">
+        <input type="checkbox" id="set-auto-update-schedule" ${state.config.autoUpdateScheduleEnabled ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.updates.schedule_check"))}</span>
+      </label>
+      <div class="preset-row" style="padding-left:24px">
+        ${[
+          { h: 1, key: "settings.updates.interval_1h" },
+          { h: 6, key: "settings.updates.interval_6h" },
+          { h: 12, key: "settings.updates.interval_12h" },
+          { h: 24, key: "settings.updates.interval_24h" },
+          { h: 168, key: "settings.updates.interval_7d" },
+        ]
+          .map(
+            (opt) =>
+              `<button type="button" class="preset-chip ${(state.config.autoUpdateIntervalHours || 6) === opt.h && state.config.autoUpdateScheduleEnabled ? "active" : ""}" data-update-interval="${opt.h}">${escapeHtml(t(opt.key))}</button>`
+          )
+          .join("")}
+      </div>
+
+      <label class="check-row">
         <input type="checkbox" id="set-prerelease" ${state.config.includePrerelease ? "checked" : ""} />
         <span>${escapeHtml(t("settings.updates.prerelease"))}</span>
       </label>
@@ -2624,7 +2800,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.6")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.7")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3237,7 +3413,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.6")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.7")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3677,6 +3853,32 @@ function bindEvents() {
   const setAutoUpdate = document.getElementById("set-auto-update") as HTMLInputElement | null;
   setAutoUpdate?.addEventListener("change", async () => {
     await saveConfig({ ...state.config, autoCheckUpdates: setAutoUpdate.checked }, true);
+  });
+
+  const setAutoUpdateSched = document.getElementById("set-auto-update-schedule") as HTMLInputElement | null;
+  setAutoUpdateSched?.addEventListener("change", async () => {
+    await saveConfig(
+      { ...state.config, autoUpdateScheduleEnabled: setAutoUpdateSched.checked },
+      true
+    );
+    syncAutoUpdateTimer();
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-update-interval]").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      const hours = Number(chip.dataset.updateInterval || "6");
+      await saveConfig(
+        {
+          ...state.config,
+          autoUpdateScheduleEnabled: true,
+          autoUpdateIntervalHours: hours,
+        },
+        true
+      );
+      syncAutoUpdateTimer();
+      render();
+    });
   });
 
   const setPrerelease = document.getElementById("set-prerelease") as HTMLInputElement | null;
@@ -4699,6 +4901,8 @@ async function bootstrap() {
   state.defaultDownloadDir = defDlDir;
   state.config = {
     ...cfg,
+    autoUpdateScheduleEnabled: !!cfg.autoUpdateScheduleEnabled,
+    autoUpdateIntervalHours: cfg.autoUpdateIntervalHours || 6,
     peerAliases: cfg.peerAliases ?? {},
     peerTransferDefaults: cfg.peerTransferDefaults ?? {},
     sftpDownloadDir: cfg.sftpDownloadDir || defDlDir || "",
@@ -4785,6 +4989,7 @@ async function bootstrap() {
     showToast(String(err), true);
   }
 
+  syncAutoUpdateTimer();
   if (cfg.autoCheckUpdates) {
     void runUpdateCheck(true);
   }

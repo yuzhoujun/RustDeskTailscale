@@ -30,6 +30,8 @@ export interface AppConfig {
   mirrorPreset: string;
   customMirrorPrefix: string;
   autoCheckUpdates: boolean;
+  autoUpdateScheduleEnabled?: boolean;
+  autoUpdateIntervalHours?: number;
   includePrerelease: boolean;
   customRustdeskPath: string;
   autoPingOnOpen: boolean;

@@ -12,7 +12,7 @@ jobs:
   update-mirrors:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Probe mirrors and update docs/mirrors.json
         run: python3 .github/scripts/check-mirrors.py --out docs/mirrors.json

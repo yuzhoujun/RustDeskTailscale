@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-beta.6",
+    "version": "0.6.0-beta.7",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -646,5 +646,12 @@
   "settings.env.btn_goto_wizard": "前往部署向导 →",
   "settings.env.btn_goto_diag": "前往网络优化 →",
   "settings.env.conn_title": "连接与编辑器默认设置",
-  "settings.env.services_title": "本机远控服务"
+  "settings.env.services_title": "本机远控服务",
+  "msg.update_found_btn": "前往更新 →",
+  "settings.updates.schedule_check": "后台定时自动检查更新",
+  "settings.updates.interval_1h": "每 1 小时",
+  "settings.updates.interval_6h": "每 6 小时",
+  "settings.updates.interval_12h": "每 12 小时",
+  "settings.updates.interval_24h": "每 24 小时",
+  "settings.updates.interval_7d": "每 7 天"
 }

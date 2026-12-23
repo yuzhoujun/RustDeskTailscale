@@ -70,6 +70,10 @@ fn default_rdp_quality() -> String {
     "smooth".to_string()
 }
 
+fn default_auto_update_interval_hours() -> u32 {
+    6
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -107,6 +111,10 @@ pub struct AppConfig {
     pub custom_mirror_prefix: String,
     #[serde(default)]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_update_schedule_enabled: bool,
+    #[serde(default = "default_auto_update_interval_hours")]
+    pub auto_update_interval_hours: u32,
     #[serde(default)]
     pub include_prerelease: bool,
     #[serde(default)]
@@ -153,6 +161,8 @@ impl Default for AppConfig {
             mirror_preset: default_mirror_preset(),
             custom_mirror_prefix: String::new(),
             auto_check_updates: false,
+            auto_update_schedule_enabled: false,
+            auto_update_interval_hours: default_auto_update_interval_hours(),
             include_prerelease: false,
             custom_rustdesk_path: String::new(),
             auto_ping_on_open: true,

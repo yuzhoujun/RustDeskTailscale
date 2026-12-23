@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-beta.6",
+    "version": "0.6.0-beta.7",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -646,5 +646,12 @@
   "settings.env.btn_goto_wizard": "Open Setup Wizard →",
   "settings.env.btn_goto_diag": "Open Network →",
   "settings.env.conn_title": "Connection & Editor Defaults",
-  "settings.env.services_title": "Local Remote Services"
+  "settings.env.services_title": "Local Remote Services",
+  "msg.update_found_btn": "Go to Update →",
+  "settings.updates.schedule_check": "Check periodically in background",
+  "settings.updates.interval_1h": "Every 1h",
+  "settings.updates.interval_6h": "Every 6h",
+  "settings.updates.interval_12h": "Every 12h",
+  "settings.updates.interval_24h": "Every 24h",
+  "settings.updates.interval_7d": "Every 7d"
 }

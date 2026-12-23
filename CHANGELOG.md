@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.7] - 2026-12-23
+
+### Added
+- **Unified Bottom-Right Notification Stack (PCL / VS Code style)**: Consolidated toasts, startup tips, update alerts, and download progress cards into one scrollable `#notif-stack` container with push-up insertion, smooth slide-right dismissal + drop-down compaction, hover-pause countdowns, wheel scrolling, and manual `×` close buttons.
+- **Clickable Update Alert**: Update notifications now stay visible longer with a **Go to Update →** action button; clicking either the card or button jumps directly to **Settings → About**.
+- **Scheduled Background Update Checks**: Added **Check periodically in background** checkbox and interval chips (**Every 1h / 6h / 12h / 24h / 7d**) under **Settings → About → Software Updates**.
+- **Multi-Mirror Download Fallback & Atom 404 Guard**: `download_and_apply_update` now automatically falls back across dynamic mirrors, custom mirror, preset mirrors, and direct GitHub when a mirror fails; `check_github_atom_update` probes `HEAD` for HTTP `404` to suppress premature alerts while GitHub Actions is still building release assets.
+
+### Changed
+- **GitHub Actions Node 24 Upgrade**: Upgraded `actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `actions/configure-pages@v6`, `actions/upload-pages-artifact@v5`, `actions/deploy-pages@v5`, and switched release publishing to native `gh release` to eliminate all Node.js 20 deprecation warnings.
+
 ## [0.6.0-beta.6] - 2026-12-23
 
 ### Added
