@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-beta.7",
+    "version": "0.6.0-beta.8",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -653,5 +653,7 @@
   "settings.updates.interval_6h": "Every 6h",
   "settings.updates.interval_12h": "Every 12h",
   "settings.updates.interval_24h": "Every 24h",
-  "settings.updates.interval_7d": "Every 7d"
+  "settings.updates.interval_7d": "Every 7d",
+  "ft.rd_headless_tip": "No active physical display/console session (RustDesk transfer requires a monitor or HDMI/DP dummy plug; use SFTP instead).",
+  "dashboard.btn.files_headless_tip": "SSH closed and no physical display detected (RustDesk transfer requires a monitor/dummy plug or enable OpenSSH)."
 }

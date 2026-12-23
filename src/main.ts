@@ -789,41 +789,43 @@ async function retestDiagHost(hostKey: string) {
   }
 }
 
+async function probeSinglePeer(p: PeerInfo): Promise<void> {
+  const rdPort = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
+  const rdpPort = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
+  let sshPort = state.config.peerSshPorts?.[p.hostname] ?? 22;
+  try {
+    let res = await invoke<PeerProbeResult>("probe_peer_channels", {
+      ip: p.tailscaleIp,
+      rustdeskPort: rdPort,
+      rdpPort,
+      sshPort,
+    });
+    // Self-heal if a custom port was previously polluted by a public/FRP session.
+    if (sshPort !== 22 && !res.sshOpen) {
+      const fallback = await invoke<PeerProbeResult>("probe_peer_channels", {
+        ip: p.tailscaleIp,
+        rustdeskPort: rdPort,
+        rdpPort,
+        sshPort: 22,
+      });
+      if (fallback.sshOpen) {
+        res = { ...res, sshOpen: true };
+        sshPort = 22;
+        const nextPorts = { ...(state.config.peerSshPorts ?? {}), [p.hostname]: 22 };
+        void saveConfig({ ...state.config, peerSshPorts: nextPorts }, true);
+      }
+    }
+    state.probeMap[p.tailscaleIp] = res;
+  } catch {
+    // Ignore single peer probe error
+  }
+}
+
 async function probeOnlinePeers(peers: PeerInfo[]) {
   const online = peers.filter((p) => p.online);
   await Promise.all([
     probeCustomEndpoints(),
-    ...online.map(async (p) => {
-      const rdPort = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
-      const rdpPort = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
-      let sshPort = state.config.peerSshPorts?.[p.hostname] ?? 22;
-      try {
-        let res = await invoke<PeerProbeResult>("probe_peer_channels", {
-          ip: p.tailscaleIp,
-          rustdeskPort: rdPort,
-          rdpPort,
-          sshPort,
-        });
-        // Self-heal if a custom port was previously polluted by a public/FRP session.
-        if (sshPort !== 22 && !res.sshOpen) {
-          const fallback = await invoke<PeerProbeResult>("probe_peer_channels", {
-            ip: p.tailscaleIp,
-            rustdeskPort: rdPort,
-            rdpPort,
-            sshPort: 22,
-          });
-          if (fallback.sshOpen) {
-            res = { ...res, sshOpen: true };
-            sshPort = 22;
-            const nextPorts = { ...(state.config.peerSshPorts ?? {}), [p.hostname]: 22 };
-            void saveConfig({ ...state.config, peerSshPorts: nextPorts }, true);
-          }
-        }
-        state.probeMap[p.tailscaleIp] = res;
-      } catch {
-        // Ignore single peer probe error
-      }
-    }),
+    ...online.map((p) => probeSinglePeer(p)),
   ]);
   if (state.tab === "dashboard") {
     render();
@@ -907,6 +909,11 @@ async function autoPingOnlinePeers(peers: PeerInfo[], showSpinners = false) {
             p.curAddr = res.endpoint;
           } else if (res.mode === "relay" && res.endpoint) {
             p.relay = res.endpoint.replace(/^DERP\(/, "").replace(/\)$/, "");
+          }
+          const curProbe = state.probeMap[p.tailscaleIp];
+          if (!curProbe || (!curProbe.rustdeskOpen && !curProbe.rdpOpen && !curProbe.sshOpen)) {
+            await probeSinglePeer(p);
+            refreshTerminalHome();
           }
         }
       } catch {
@@ -1206,6 +1213,10 @@ async function runPingPeer(peer: PeerInfo) {
       peer.connectionType = "direct";
       if (res.endpoint) peer.curAddr = res.endpoint;
     }
+    if (res.reachable) {
+      await probeSinglePeer(peer);
+      refreshTerminalHome();
+    }
     const modeLabel =
       res.mode === "direct"
         ? t("status.direct_p2p")
@@ -1455,6 +1466,17 @@ function renderDashboard(env: EnvOverview): string {
                 ? t("dashboard.btn.terminal_warn_tip")
                 : t("dashboard.btn.terminal_closed_tip")
               : `SSH ${state.config.peerSshPorts?.[p.hostname] ?? 22}`;
+            const filesReady = p.online && (sshKnownOpen || rdReady);
+            const filesBtnCls = !filesReady
+              ? ""
+              : sshKnownOpen || !isHeadless
+              ? "btn-primary"
+              : "btn-warn-outline";
+            const filesTip = sshKnownOpen
+              ? t("dashboard.btn.files_sftp_tip")
+              : isHeadless
+              ? t("dashboard.btn.files_headless_tip")
+              : t("dashboard.btn.files_rd_tip");
             const ipv6Line = p.ipv6
               ? `<span class="ip-copy-chip ipv6" data-copy-ip="${escapeHtml(p.ipv6)}" title="${escapeHtml(p.ipv6)}">${escapeHtml(p.ipv6)}</span>`
               : "";
@@ -1491,7 +1513,7 @@ function renderDashboard(env: EnvOverview): string {
                     <button class="btn ${directCls} btn-sm" data-connect-idx="${idx}" ${rdReady ? "" : "disabled"} title="${escapeHtml(directTip)}">${escapeHtml(t("dashboard.btn.connect"))}</button>
                     <button class="btn ${rdpCls} btn-sm" data-rdp-idx="${idx}" ${rdpReady ? "" : "disabled"} title="RDP ${state.config.peerRdpPorts?.[p.hostname] ?? 3389}">${escapeHtml(t("dashboard.btn.rdp"))}</button>
                     <button class="btn ${sshBtnCls} btn-sm" data-ssh-idx="${idx}" ${sshDisabled ? "disabled" : ""} title="${escapeHtml(sshTip)}">${escapeHtml(t("dashboard.btn.terminal"))}</button>
-                    <button class="btn btn-sm" data-transfer-idx="${idx}" ${p.online && (sshKnownOpen || rdReady) ? "" : "disabled"} title="${escapeHtml(sshKnownOpen ? t("dashboard.btn.files_sftp_tip") : t("dashboard.btn.files_rd_tip"))}">${escapeHtml(t("dashboard.btn.files"))}</button>
+                    <button class="btn ${filesBtnCls} btn-sm" data-transfer-idx="${idx}" ${filesReady ? "" : "disabled"} title="${escapeHtml(filesTip)}">${escapeHtml(t("dashboard.btn.files"))}</button>
                     <button class="btn btn-sm" data-ping-idx="${idx}" ${p.online && !state.pingingIps[p.tailscaleIp] ? "" : "disabled"}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
                   </div>
                 </td>
@@ -2800,7 +2822,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.7")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.8")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3252,6 +3274,7 @@ function ensureLayoutShell() {
       getEndpointProbe: (host, port) => state.endpointLatencyMap[`${host}:${port}`],
       getSavedSessions: () => state.vault.sessions,
       getHostDisplayName: (key, fallback) => getHostDisplayName(key, fallback),
+      isPeerHeadless: (hostname) => !!state.config.headlessPeers?.[hostname],
       getTransferDefault: (hostKey) => state.config.peerTransferDefaults?.[hostKey],
       setTransferDefault: async (hostKey, pref: TransferDefaultPref | null) => {
         const next = { ...(state.config.peerTransferDefaults ?? {}) };
@@ -3413,7 +3436,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.7")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.8")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>

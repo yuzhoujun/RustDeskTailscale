@@ -469,7 +469,7 @@ pub async fn tcp_port_probe(ip: &str, port: u16) -> crate::models::TcpEndpointPr
     };
     let started = std::time::Instant::now();
     let ok = tokio::time::timeout(
-        Duration::from_millis(750),
+        Duration::from_millis(1500),
         tokio::net::TcpStream::connect(&addr),
     )
     .await

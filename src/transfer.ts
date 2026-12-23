@@ -26,6 +26,7 @@ export interface TransferCallbacks {
   getEndpointProbe: (host: string, port: number) => TcpEndpointProbeResult | undefined;
   getSavedSessions: () => SavedSession[];
   getHostDisplayName: (key: string, fallback: string) => string;
+  isPeerHeadless: (hostname: string) => boolean;
   getTransferDefault: (hostKey: string) => TransferDefaultPref | undefined;
   setTransferDefault: (hostKey: string, pref: TransferDefaultPref | null) => Promise<void>;
   connectSavedSshForTransfer: (session: SavedSession) => Promise<string | null>;
@@ -84,6 +85,7 @@ interface MergedTransferHost {
   hostKey: string;
   displayName: string;
   isTailscale: boolean;
+  isHeadless: boolean;
   tailscaleIp?: string;
   tailscaleIpv6?: string | null;
   addressPills: Array<{ tag: "TS" | "NET"; text: string }>;
@@ -370,6 +372,7 @@ function buildMergedTransferHosts(): MergedTransferHost[] {
       hostKey: p.hostname,
       displayName,
       isTailscale: true,
+      isHeadless: !!cbs?.isPeerHeadless(p.hostname),
       tailscaleIp: p.tailscaleIp,
       tailscaleIpv6: p.ipv6,
       addressPills: pills,
@@ -396,6 +399,7 @@ function buildMergedTransferHosts(): MergedTransferHost[] {
         hostKey: groupKey,
         displayName: disp,
         isTailscale: isTailscaleIp(h),
+        isHeadless: false,
         addressPills: [],
         sftpCandidates: [],
         rustdeskCandidates: [],
@@ -567,7 +571,7 @@ function renderHostRowHtml(h: MergedTransferHost, ctx: "empty" | "modal"): strin
         }
         ${
           h.rustdeskCandidates.length > 0
-            ? `<button type="button" class="btn btn-sm" ${attr}="${esc(h.hostKey)}" data-ft-proto="rustdesk">${esc(t("ft.btn_rustdesk"))}</button>`
+            ? `<button type="button" class="btn btn-sm ${h.isHeadless ? "btn-warn-outline" : "btn-primary"}" ${attr}="${esc(h.hostKey)}" data-ft-proto="rustdesk" ${h.isHeadless ? `title="${esc(t("ft.rd_headless_tip"))}"` : ""}>${esc(t("ft.btn_rustdesk"))}</button>`
             : ""
         }
         <button type="button" class="icon-btn icon-btn-bordered" data-ft-edit-host="${esc(h.hostKey)}" data-ft-edit-ctx="${ctx}" title="${esc(t("ft.btn_edit_channel"))}">${FT_ICONS.edit}</button>
@@ -662,6 +666,7 @@ function openChannelPickerModal(host: MergedTransferHost, initialProto?: "sftp" 
               <div class="ft-picker-card-top">
                 <span class="badge badge-muted mono" style="font-size:10px">${chanTag}</span>
                 <strong class="mono" style="font-size:12.5px">${esc(c.label)}</strong>
+                ${c.protocol === "rustdesk" && host.isHeadless ? `<span class="headless-chip" title="${esc(t("ft.rd_headless_tip"))}">${esc(t("dashboard.headless_badge"))}</span>` : ""}
                 ${c.kind === "active_ssh" ? `<span class="badge badge-ok" style="font-size:10px">${esc(t("ft.picker_active_tag"))}</span>` : ""}
                 ${isDef ? `<span class="badge badge-muted" style="font-size:10px">${esc(t("ft.picker_default_tag"))}</span>` : ""}
               </div>

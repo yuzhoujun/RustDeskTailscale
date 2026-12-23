@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.8] - 2026-12-23
+
+### Fixed
+- **Cold-Start & Ping Channel Re-Probing**: Raised TCP probe timeout from `750ms` to `1500ms` (`tcp_port_probe`) and automatically re-probed peer channels (`Direct` / `RDP` / `Terminal` / `Files`) after a successful `ping_peer` wakes a cold Tailscale tunnel (both background auto-ping and single-row **Ping / 测速**).
+- **Headless Host RustDesk Transfer Warning & Uniform Green Styling**: Styled available **RustDesk** transfer and Dashboard **Files** buttons consistently green (`btn-primary`), while marking headless hosts with an amber warning outline (`btn-warn-outline`) and explanatory tooltip noting that RustDesk transfer requires a physical monitor or HDMI/DP dummy plug (recommending SFTP instead).
+
 ## [0.6.0-beta.7] - 2026-12-23
 
 ### Added

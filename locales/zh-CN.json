@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-beta.7",
+    "version": "0.6.0-beta.8",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -653,5 +653,7 @@
   "settings.updates.interval_6h": "每 6 小时",
   "settings.updates.interval_12h": "每 12 小时",
   "settings.updates.interval_24h": "每 24 小时",
-  "settings.updates.interval_7d": "每 7 天"
+  "settings.updates.interval_7d": "每 7 天",
+  "ft.rd_headless_tip": "无物理显示器或未登录物理桌面（RustDesk 传输需要插屏或 HDMI/DP 诱骗器，建议改用 SFTP）。",
+  "dashboard.btn.files_headless_tip": "SSH 未开放且无物理显示器（RustDesk 传输需要插屏/诱骗器，或先开启 OpenSSH）。"
 }
