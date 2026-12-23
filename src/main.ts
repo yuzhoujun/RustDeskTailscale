@@ -38,7 +38,9 @@ import type {
   RdpServerStatus,
   RuntimeInfo,
   RustDeskDeployOptions,
+  SavedSession,
   ServerConfigAction,
+  SftpSessionDownloadPref,
   SshDisplayProbeResult,
   SshDisplayStateEvent,
   SystemHealthResult,
@@ -97,6 +99,7 @@ interface UiState {
   endpointProbeMap: Record<string, boolean>;
   endpointLatencyMap: Record<string, TcpEndpointProbeResult>;
   retestingHosts: Record<string, boolean>;
+  defaultDownloadDir: string;
   activeSshCount: number;
   activeTransferCount: number;
   updateResult: UpdateCheckResult | null;
@@ -160,6 +163,7 @@ const state: UiState = {
   endpointProbeMap: {},
   endpointLatencyMap: {},
   retestingHosts: {},
+  defaultDownloadDir: "",
   activeSshCount: 0,
   activeTransferCount: 0,
   updateResult: null,
@@ -173,6 +177,9 @@ const state: UiState = {
     peerSshUsers: {},
     peerAliases: {},
     peerTransferDefaults: {},
+    sftpDownloadDir: "",
+    sftpDownloadNoPrompt: false,
+    sftpSessionDownloadPrefs: {},
     connectionMode: "tailscaleDirect",
     closeToTray: true,
     theme: "system",
@@ -277,8 +284,6 @@ function installNativeDesktopGuards() {
   });
 
   document.addEventListener("dragstart", (e) => {
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('[data-ft-draggable="true"]')) return;
     e.preventDefault();
   });
 
@@ -2302,6 +2307,137 @@ function renderVaultSection(): string {
   `;
 }
 
+function renderEnvOverviewCards(): string {
+  const env = state.overview;
+  const tsOk = !!(env && env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running);
+  const rdOk = !!(env && env.rustdesk.installed && env.rustdesk.serviceRunning);
+  const portOk = !!(env && env.rustdesk.portListening);
+  const fw = env ? getFirewallPresentation(env) : { label: "...", badgeClass: "badge-muted" };
+  const pwdOk = !!(env && env.rustdesk.hasPermanentPassword);
+  const pwrOk = !!(env && !env.power.warning);
+
+  const nc = state.netcheck;
+  const proxyClients = state.diagnostics?.detectedClients ?? [];
+  const runningProxies = proxyClients.filter((c) => c.status === "running");
+
+  return `
+    <div class="env-overview-grid">
+      <div class="panel-card" style="gap:10px">
+        <div class="panel-head">
+          <h2 class="panel-title" style="font-size:14px">${escapeHtml(t("settings.env.overview_wizard_title"))}</h2>
+          <button class="btn btn-sm" data-nav="wizard">${escapeHtml(t("settings.env.btn_goto_wizard"))}</button>
+        </div>
+        <div class="env-mini-chips">
+          <span class="badge ${tsOk ? "badge-ok" : "badge-warn"}">TS: ${escapeHtml(tsOk ? t("status.ready") : t("status.needs_login"))}</span>
+          <span class="badge ${rdOk ? "badge-ok" : "badge-warn"}">RD: ${escapeHtml(rdOk ? t("status.running") : t("status.stopped"))}</span>
+          <span class="badge ${portOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_port"))}: ${escapeHtml(portOk ? String(env?.rustdesk.directAccessPort ?? "") : t("status.not_listening"))}</span>
+          <span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>
+          <span class="badge ${pwdOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_pwd"))}: ${escapeHtml(pwdOk ? t("status.configured") : t("status.not_configured"))}</span>
+          <span class="badge ${pwrOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_power"))}: ${escapeHtml(pwrOk ? t("wizard.step4.power_ok") : "!")}</span>
+        </div>
+      </div>
+
+      <div class="panel-card" style="gap:10px">
+        <div class="panel-head">
+          <h2 class="panel-title" style="font-size:14px">${escapeHtml(t("settings.env.overview_net_title"))}</h2>
+          <button class="btn btn-sm" data-nav="diagnostics">${escapeHtml(t("settings.env.btn_goto_diag"))}</button>
+        </div>
+        <div class="env-mini-chips">
+          ${
+            nc && nc.available
+              ? `
+            <span class="badge ${nc.udp ? "badge-ok" : "badge-err"}">UDP: ${nc.udp ? "✓" : "✕"}</span>
+            <span class="badge ${nc.ipv6 ? "badge-ok" : "badge-warn"}">IPv6: ${nc.ipv6 ? "✓" : "—"}</span>
+            <span class="badge ${nc.mappingVariesByDestIp === false ? "badge-ok" : nc.mappingVariesByDestIp === true ? "badge-warn" : "badge-muted"}">${escapeHtml(nc.mappingVariesByDestIp === false ? t("diag.netcheck_nat_easy") : nc.mappingVariesByDestIp === true ? t("diag.netcheck_nat_hard") : t("diag.netcheck_nat_unknown"))}</span>
+            ${nc.preferredDerpCode ? `<span class="badge badge-muted mono">DERP: ${escapeHtml(nc.preferredDerpCode.toUpperCase())}${nc.preferredDerpMs != null ? ` ${nc.preferredDerpMs}ms` : ""}</span>` : ""}
+          `
+              : `<span class="badge badge-muted">${escapeHtml(state.netcheckLoading ? t("diag.netcheck_loading") : t("diag.netcheck_unavailable"))}</span>`
+          }
+          <span class="badge ${runningProxies.length > 0 ? "badge-warn" : "badge-ok"}">${escapeHtml(runningProxies.length > 0 ? runningProxies.map((c) => c.label).join(", ") : t("diag.proxy_none"))}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAdvancedDownloadCard(): string {
+  const globalVal = state.config.sftpDownloadDir ?? "";
+  const effectiveDefault = state.defaultDownloadDir || "";
+  const displayGlobal = globalVal || effectiveDefault;
+  const globalNoPrompt = !!state.config.sftpDownloadNoPrompt;
+  const sessPrefs = state.config.sftpSessionDownloadPrefs ?? {};
+  const savedSsh: SavedSession[] = state.vault.sessions.filter((s) => s.protocol === "ssh");
+  const seenKeys = new Set<string>(savedSsh.map((s) => s.id));
+  const extraKeys = Object.keys(sessPrefs).filter((k) => !seenKeys.has(k));
+
+  const rowsHtml = [
+    ...savedSsh.map((s) => {
+      const pref = sessPrefs[s.id] ?? { downloadDir: "", noPrompt: false };
+      const title = s.label || `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`;
+      return `
+        <div class="adv-dl-row">
+          <div class="adv-dl-row-top">
+            <strong class="mono">${escapeHtml(title)}</strong>
+            <label class="check-row" style="font-size:11.5px;margin:0">
+              <input type="checkbox" data-sftp-sess-noprompt="${escapeHtml(s.id)}" ${pref.noPrompt ? "checked" : ""} />
+              <span>${escapeHtml(t("settings.adv.sftp_dl_sess_noprompt"))}</span>
+            </label>
+          </div>
+          <div class="adv-dl-row-ctrl">
+            <input class="mono" type="text" data-sftp-sess-dir="${escapeHtml(s.id)}" value="${escapeHtml(pref.downloadDir)}" placeholder="${escapeHtml(t("settings.adv.sftp_dl_inherit_ph", { dir: displayGlobal }))}" />
+            <button type="button" class="btn btn-sm" data-sftp-sess-browse="${escapeHtml(s.id)}">${escapeHtml(t("term.sftp_dl_browse"))}</button>
+          </div>
+        </div>
+      `;
+    }),
+    ...extraKeys.map((k) => {
+      const pref = sessPrefs[k] ?? { downloadDir: "", noPrompt: false };
+      return `
+        <div class="adv-dl-row">
+          <div class="adv-dl-row-top">
+            <strong class="mono">${escapeHtml(k)}</strong>
+            <label class="check-row" style="font-size:11.5px;margin:0">
+              <input type="checkbox" data-sftp-sess-noprompt="${escapeHtml(k)}" ${pref.noPrompt ? "checked" : ""} />
+              <span>${escapeHtml(t("settings.adv.sftp_dl_sess_noprompt"))}</span>
+            </label>
+          </div>
+          <div class="adv-dl-row-ctrl">
+            <input class="mono" type="text" data-sftp-sess-dir="${escapeHtml(k)}" value="${escapeHtml(pref.downloadDir)}" placeholder="${escapeHtml(t("settings.adv.sftp_dl_inherit_ph", { dir: displayGlobal }))}" />
+            <button type="button" class="btn btn-sm" data-sftp-sess-browse="${escapeHtml(k)}">${escapeHtml(t("term.sftp_dl_browse"))}</button>
+          </div>
+        </div>
+      `;
+    }),
+  ].join("");
+
+  const totalCount = savedSsh.length + extraKeys.length;
+  return `
+    <div class="panel-card">
+      <h2 class="panel-title">${escapeHtml(t("settings.adv.sftp_dl_title"))}</h2>
+      <div class="field">
+        <label for="set-sftp-dl-dir">${escapeHtml(t("settings.adv.sftp_dl_global_label"))}</label>
+        <div class="input-with-actions">
+          <input id="set-sftp-dl-dir" class="mono" type="text" value="${escapeHtml(displayGlobal)}" placeholder="${escapeHtml(effectiveDefault)}" />
+          <button type="button" class="btn btn-sm" data-action="browse-sftp-dl-dir">${escapeHtml(t("term.sftp_dl_browse"))}</button>
+          <button type="button" class="btn btn-sm" data-action="reset-sftp-dl-dir">${escapeHtml(t("term.sftp_dl_reset_default"))}</button>
+        </div>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="set-sftp-dl-noprompt" ${globalNoPrompt ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.adv.sftp_dl_global_noprompt"))}</span>
+      </label>
+      <details class="adv-dl-details">
+        <summary>${escapeHtml(t("settings.adv.sftp_dl_sessions_toggle", { count: totalCount }))}</summary>
+        ${
+          totalCount === 0
+            ? `<div class="muted-note" style="font-size:12px;margin-top:8px">${escapeHtml(t("settings.adv.sftp_dl_sessions_empty"))}</div>`
+            : `<div class="adv-dl-list">${rowsHtml}</div>`
+        }
+      </details>
+    </div>
+  `;
+}
+
 function renderSettings(): string {
   const activeCode = getActiveLocaleCode();
   const localeOptions = [
@@ -2384,8 +2520,9 @@ function renderSettings(): string {
     `;
   } else if (sec === "environment") {
     sectionHtml = `
+      ${renderEnvOverviewCards()}
       <div class="panel-card">
-        <h2 class="panel-title">${escapeHtml(t("settings.sec.environment"))}</h2>
+        <h2 class="panel-title">${escapeHtml(t("settings.env.conn_title"))}</h2>
         <div class="form-grid">
           <div class="field">
             <label for="set-port">${escapeHtml(t("settings.default_port"))}</label>
@@ -2454,15 +2591,15 @@ function renderSettings(): string {
         ${renderOpenSshCard()}
         ${renderRdpServerCard()}
       </div>
-      ${renderUpdatesCard()}
     `;
   } else if (sec === "vault") {
     sectionHtml = renderVaultSection();
   } else if (sec === "advanced") {
     const rt = state.runtime;
     sectionHtml = `
+      ${renderAdvancedDownloadCard()}
       <div class="panel-card">
-        <h2 class="panel-title">${escapeHtml(t("settings.sec.advanced"))}</h2>
+        <h2 class="panel-title">${escapeHtml(t("settings.adv.dirs_title"))}</h2>
         <div class="runtime-pill">
           <span style="color:var(--text-muted)">${escapeHtml(t("settings.updates.runtime_mode"))}</span>
           <span class="mono">${escapeHtml(rt?.mode === "portable" ? t("settings.updates.mode_portable") : t("settings.updates.mode_installed"))}</span>
@@ -2476,6 +2613,7 @@ function renderSettings(): string {
           <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(rt?.localesDir ?? "")}</span>
         </div>
         <div class="toolbar">
+          <button class="btn btn-sm" data-action="open-config-dir">${escapeHtml(t("settings.adv.open_config_dir"))}</button>
           <button class="btn btn-sm" data-action="open-locales">${escapeHtml(t("settings.btn_open_locales"))}</button>
           <button class="btn btn-sm" data-action="reload-locales">${escapeHtml(t("settings.btn_reload_locales"))}</button>
         </div>
@@ -2486,7 +2624,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-alpha.9")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.6")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -2495,6 +2633,7 @@ function renderSettings(): string {
           <button class="btn btn-sm" data-open-url="https://yuzhoujun.github.io/RustDeskTailscale/">Docs</button>
         </div>
       </div>
+      ${renderUpdatesCard()}
     `;
   }
 
@@ -2903,6 +3042,21 @@ function ensureLayoutShell() {
       onSshSessionsChanged: () => {
         refreshFileTransferSessions();
       },
+      onOpenFileTransferSession: (sessionId, cwd) => {
+        state.tab = "transfer";
+        render(true);
+        openFileTransferForSession(sessionId, cwd);
+      },
+      getSftpDownloadPrefs: () => ({
+        defaultDir: state.defaultDownloadDir,
+        globalDir: state.config.sftpDownloadDir ?? "",
+        globalNoPrompt: !!state.config.sftpDownloadNoPrompt,
+        sessionPrefs: state.config.sftpSessionDownloadPrefs ?? {},
+      }),
+      saveSftpSessionDownloadPref: async (sessionKey, pref: SftpSessionDownloadPref) => {
+        const next = { ...(state.config.sftpSessionDownloadPrefs ?? {}), [sessionKey]: pref };
+        await saveConfig({ ...state.config, sftpSessionDownloadPrefs: next }, true);
+      },
       onOpenFileTransfer: (target) => {
         openSmartFileTransfer(target);
       },
@@ -3083,7 +3237,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.5")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.6")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3539,6 +3693,9 @@ function bindEvents() {
       state.vaultError = "";
       render();
       if (sec === "environment") {
+        if (!state.netcheck && !state.netcheckLoading) {
+          void refreshNetcheck();
+        }
         if (!state.openssh) {
           void invoke<OpenSshStatus>("get_openssh_status").then((st) => {
             state.openssh = st;
@@ -3581,6 +3738,76 @@ function bindEvents() {
     state.sidebarCollapsed = setSidebarDef.checked;
     await saveConfig({ ...state.config, sidebarCollapsed: setSidebarDef.checked }, true);
     render();
+  });
+
+  // Settings → Advanced: SFTP side-pane download preferences
+  const setSftpDlDir = document.getElementById("set-sftp-dl-dir") as HTMLInputElement | null;
+  setSftpDlDir?.addEventListener("change", async () => {
+    const val = setSftpDlDir.value.trim();
+    const nextNoPrompt = val.length > 0 ? !!state.config.sftpDownloadNoPrompt : false;
+    await saveConfig(
+      { ...state.config, sftpDownloadDir: val, sftpDownloadNoPrompt: nextNoPrompt },
+      true
+    );
+    if (!val && state.config.sftpDownloadNoPrompt === false) render();
+  });
+  const setSftpDlNoPrompt = document.getElementById("set-sftp-dl-noprompt") as HTMLInputElement | null;
+  setSftpDlNoPrompt?.addEventListener("change", async () => {
+    const wantOn = setSftpDlNoPrompt.checked;
+    const effective = (setSftpDlDir?.value ?? state.config.sftpDownloadDir ?? state.defaultDownloadDir).trim();
+    if (wantOn && !effective) {
+      setSftpDlNoPrompt.checked = false;
+      showToast(t("settings.adv.sftp_dl_global_empty_err"), true);
+      return;
+    }
+    await saveConfig(
+      {
+        ...state.config,
+        sftpDownloadDir: effective,
+        sftpDownloadNoPrompt: wantOn,
+      },
+      true
+    );
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-sftp-sess-dir]").forEach((inp) => {
+    inp.addEventListener("change", async () => {
+      const k = inp.dataset.sftpSessDir;
+      if (!k) return;
+      const cur = state.config.sftpSessionDownloadPrefs?.[k] ?? { downloadDir: "", noPrompt: false };
+      const next = {
+        ...(state.config.sftpSessionDownloadPrefs ?? {}),
+        [k]: { ...cur, downloadDir: inp.value.trim() },
+      };
+      await saveConfig({ ...state.config, sftpSessionDownloadPrefs: next }, true);
+    });
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-sftp-sess-noprompt]").forEach((chk) => {
+    chk.addEventListener("change", async () => {
+      const k = chk.dataset.sftpSessNoprompt;
+      if (!k) return;
+      const cur = state.config.sftpSessionDownloadPrefs?.[k] ?? { downloadDir: "", noPrompt: false };
+      const next = {
+        ...(state.config.sftpSessionDownloadPrefs ?? {}),
+        [k]: { ...cur, noPrompt: chk.checked },
+      };
+      await saveConfig({ ...state.config, sftpSessionDownloadPrefs: next }, true);
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-sftp-sess-browse]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const k = btn.dataset.sftpSessBrowse;
+      if (!k) return;
+      const cur = state.config.sftpSessionDownloadPrefs?.[k] ?? { downloadDir: "", noPrompt: false };
+      const initDir = cur.downloadDir || state.config.sftpDownloadDir || state.defaultDownloadDir || null;
+      const picked = await invoke<string | null>("pick_local_folder", { initialDir: initDir });
+      if (!picked) return;
+      const next = {
+        ...(state.config.sftpSessionDownloadPrefs ?? {}),
+        [k]: { ...cur, downloadDir: picked },
+      };
+      await saveConfig({ ...state.config, sftpSessionDownloadPrefs: next }, true);
+      render();
+    });
   });
 
   const setOpenSshTsFw = document.getElementById("set-openssh-tsfw") as HTMLInputElement | null;
@@ -4124,6 +4351,28 @@ function bindEvents() {
         await invoke("open_locales_dir");
         return;
       }
+      if (action === "open-config-dir") {
+        if (state.runtime?.configDir) {
+          await invoke("local_fs_open_folder", { path: state.runtime.configDir });
+        }
+        return;
+      }
+      if (action === "browse-sftp-dl-dir") {
+        const initDir = state.config.sftpDownloadDir || state.defaultDownloadDir || null;
+        const picked = await invoke<string | null>("pick_local_folder", { initialDir: initDir });
+        if (picked) {
+          await saveConfig({ ...state.config, sftpDownloadDir: picked }, true);
+          render();
+        }
+        return;
+      }
+      if (action === "reset-sftp-dl-dir") {
+        if (state.defaultDownloadDir) {
+          await saveConfig({ ...state.config, sftpDownloadDir: state.defaultDownloadDir }, true);
+          render();
+        }
+        return;
+      }
       if (action === "reload-locales") {
         state.locales = await loadLocalesList();
         await loadLocale(state.config.language);
@@ -4440,16 +4689,21 @@ async function bootstrap() {
     }
   });
 
-  const [cfg, locales, runtime, autostart] = await Promise.all([
+  const [cfg, locales, runtime, autostart, defDlDir] = await Promise.all([
     invoke<AppConfig>("get_app_config"),
     loadLocalesList(),
     invoke<RuntimeInfo>("get_runtime_info"),
     invoke<boolean>("get_autostart_enabled"),
+    invoke<string>("get_default_download_dir").catch(() => ""),
   ]);
+  state.defaultDownloadDir = defDlDir;
   state.config = {
     ...cfg,
     peerAliases: cfg.peerAliases ?? {},
     peerTransferDefaults: cfg.peerTransferDefaults ?? {},
+    sftpDownloadDir: cfg.sftpDownloadDir || defDlDir || "",
+    sftpDownloadNoPrompt: !!cfg.sftpDownloadNoPrompt,
+    sftpSessionDownloadPrefs: cfg.sftpSessionDownloadPrefs ?? {},
     headlessPeers: cfg.headlessPeers ?? {},
     terminalFontSize: cfg.terminalFontSize || 13,
     rdpQuality: cfg.rdpQuality || "smooth",

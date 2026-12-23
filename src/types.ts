@@ -21,6 +21,9 @@ export interface AppConfig {
   peerSshUsers: Record<string, string>;
   peerAliases?: Record<string, string>;
   peerTransferDefaults?: Record<string, TransferDefaultPref>;
+  sftpDownloadDir?: string;
+  sftpDownloadNoPrompt?: boolean;
+  sftpSessionDownloadPrefs?: Record<string, SftpSessionDownloadPref>;
   connectionMode: ConnectionMode;
   closeToTray: boolean;
   theme: string;
@@ -560,6 +563,11 @@ export interface TransferProgressEvent {
   speedBps: number;
   status: "running" | "paused" | "done" | "cancelled" | "error";
   error: string | null;
+}
+
+export interface SftpSessionDownloadPref {
+  downloadDir: string;
+  noPrompt: boolean;
 }
 
 export interface TransferDefaultPref {

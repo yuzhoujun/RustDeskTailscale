@@ -152,9 +152,111 @@ pub fn exists(path: &str) -> bool {
     Path::new(path.trim()).exists()
 }
 
+pub fn get_default_download_dir() -> String {
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir);
+    clean_display_path(&dir)
+}
+
+pub fn pick_local_folder(initial_dir: Option<&str>) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut script = String::from(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $d.ShowNewFolderButton = $true; ",
+        );
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = init.replace('\'', "''");
+            script.push_str(&format!(
+                "if (Test-Path -LiteralPath '{0}') {{ $d.SelectedPath = '{0}' }}; ",
+                escaped
+            ));
+        }
+        script.push_str(
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
+               [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+               Write-Output $d.SelectedPath \
+             }",
+        );
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+        crate::tailscale::configure_hidden_command(&mut cmd);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() {
+            None
+        } else {
+            Some(picked)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut zenity = std::process::Command::new("zenity");
+        zenity.args(["--file-selection", "--directory"]);
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let arg = if init.ends_with('/') {
+                init.to_string()
+            } else {
+                format!("{}/", init)
+            };
+            zenity.arg(format!("--filename={}", arg));
+        }
+        if let Ok(out) = zenity.output() {
+            if out.status.success() {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !picked.is_empty() {
+                    return Some(picked);
+                }
+            }
+            return None;
+        }
+        let mut kdialog = std::process::Command::new("kdialog");
+        kdialog.arg("--getexistingdirectory");
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            kdialog.arg(init);
+        }
+        let out = kdialog.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() {
+            None
+        } else {
+            Some(picked)
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("osascript");
+        cmd.args(["-e", "POSIX path of (choose folder)"]);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() {
+            None
+        } else {
+            Some(picked)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_download_dir_is_non_empty() {
+        let dir = get_default_download_dir();
+        assert!(!dir.trim().is_empty());
+    }
 
     #[test]
     fn local_fs_list_mkdir_rename_delete() {

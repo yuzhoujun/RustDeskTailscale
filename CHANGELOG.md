@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.6] - 2026-12-23
+
+### Added
+- **Terminal SFTP → File Transfer Quick Jump**: Added an **Open in File Transfer** button right beside **Download** in the Terminal SFTP toolbar to jump straight into the dual-pane File Transfer view synced to the active SSH session and current working directory.
+- **Configurable SFTP Download Directory & Per-Session Overrides**:
+  - Added **Settings → Advanced → Terminal SFTP Download Directory** with a global default download path (pre-initialized to the OS Downloads folder), native folder picker (`pick_local_folder`), **Global "Don't ask again"** toggle (enforcing a non-empty path), and an expandable list of saved SSH history sessions with independent download paths and **"Don't ask again"** toggles.
+  - When neither the session nor global "don't ask" toggle is enabled, downloading from the Terminal SFTP side pane prompts for the destination folder with **Browse**, **System Default**, and **Don't ask again for this session**.
+- **Settings Environment Readiness & Network Health Overview**: Added two compact overview cards at the top of **Settings → Environment** summarizing Wizard Step 4 readiness (Tailscale, RustDesk, Port, Firewall, Permanent Password, Power) and Network Health (UDP, IPv6, NAT, DERP, active proxies) with quick-jump buttons to **Setup Wizard** and **Network**.
+
+### Changed
+- **Settings Layout Reorganization**: Moved **Software Updates** from **Environment** to **About**, renamed **Environment & Updates** to **Environment**, and added an **Open Config Folder** shortcut under **Settings → Advanced → Runtime & Directories**.
+
+### Removed
+- **Disabled Drag-and-Drop File Transfers**: Removed drag-and-drop handlers and banners from both the File Transfer workbench and Terminal SFTP side pane due to WebView2/WebKitGTK desktop drag limitations; file transfers continue via checkboxes, multi-selection, and **Send / Receive / Download** actions.
+
 ## [0.6.0-beta.5] - 2026-12-23
 
 ### Added

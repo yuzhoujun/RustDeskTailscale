@@ -435,6 +435,8 @@ pub fn run() {
             commands::local_fs_delete,
             commands::local_fs_rename,
             commands::local_fs_exists,
+            commands::get_default_download_dir,
+            commands::pick_local_folder,
             commands::local_fs_open_folder,
             commands::sftp_start_transfer,
             commands::sftp_pause_transfer,

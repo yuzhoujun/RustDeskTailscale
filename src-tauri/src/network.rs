@@ -660,4 +660,37 @@ End of search: 2 match(es) found.
         assert!(res.open);
         assert!(res.latency_ms.is_some());
     }
+
+    #[test]
+    fn app_config_sftp_download_prefs_roundtrip() {
+        let def = crate::models::AppConfig::default();
+        assert!(def.sftp_download_dir.is_empty());
+        assert!(!def.sftp_download_no_prompt);
+        assert!(def.sftp_session_download_prefs.is_empty());
+        let parsed: crate::models::AppConfig =
+            serde_json::from_str(r#"{"defaultPort":21118}"#).unwrap();
+        assert!(parsed.sftp_download_dir.is_empty());
+        assert!(!parsed.sftp_download_no_prompt);
+        assert!(parsed.sftp_session_download_prefs.is_empty());
+        let mut with_dl = def;
+        with_dl.sftp_download_dir = "/tmp/downloads".to_string();
+        with_dl.sftp_download_no_prompt = true;
+        with_dl.sftp_session_download_prefs.insert(
+            "demo-sess-1".to_string(),
+            crate::models::SftpSessionDownloadPref {
+                download_dir: "/tmp/session-dl".to_string(),
+                no_prompt: true,
+            },
+        );
+        let json = serde_json::to_string(&with_dl).unwrap();
+        let roundtrip: crate::models::AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip.sftp_download_dir, "/tmp/downloads");
+        assert!(roundtrip.sftp_download_no_prompt);
+        let sp = roundtrip
+            .sftp_session_download_prefs
+            .get("demo-sess-1")
+            .unwrap();
+        assert_eq!(sp.download_dir, "/tmp/session-dl");
+        assert!(sp.no_prompt);
+    }
 }

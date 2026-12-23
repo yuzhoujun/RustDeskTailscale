@@ -790,10 +790,11 @@ pub async fn sftp_download_entry(
     session_id: String,
     remote_path: String,
     is_dir: bool,
+    target_dir: Option<String>,
 ) -> Result<String, String> {
     state
         .ssh
-        .sftp_download_entry(&session_id, &remote_path, is_dir)
+        .sftp_download_entry(&session_id, &remote_path, is_dir, target_dir.as_deref())
         .await
 }
 
@@ -997,6 +998,19 @@ pub fn local_fs_rename(old_path: String, new_path: String) -> Result<(), String>
 #[tauri::command]
 pub fn local_fs_exists(path: String) -> bool {
     local_fs::exists(&path)
+}
+
+#[tauri::command]
+pub fn get_default_download_dir() -> String {
+    local_fs::get_default_download_dir()
+}
+
+#[tauri::command]
+pub async fn pick_local_folder(initial_dir: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || local_fs::pick_local_folder(initial_dir.as_deref()))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]

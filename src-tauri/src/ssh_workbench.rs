@@ -1699,6 +1699,15 @@ impl SshManager {
         session_id: &str,
         remote_path: &str,
     ) -> Result<String, String> {
+        self.sftp_download_file_to(session_id, remote_path, None).await
+    }
+
+    pub async fn sftp_download_file_to(
+        &self,
+        session_id: &str,
+        remote_path: &str,
+        target_dir: Option<&str>,
+    ) -> Result<String, String> {
         let entry = self.get_entry(session_id).await?;
         let bytes = {
             let guard = entry.sftp.lock().await;
@@ -1715,10 +1724,14 @@ impl SshManager {
             .next()
             .filter(|s| !s.is_empty())
             .unwrap_or("download.bin");
-        let download_dir = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let _ = fs::create_dir_all(&download_dir);
+        let download_dir = match target_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir),
+        };
+        fs::create_dir_all(&download_dir)
+            .map_err(|e| format!("Failed to create download folder: {}", e))?;
         let dest = unique_download_path(&download_dir, filename);
         fs::write(&dest, bytes).map_err(|e| format!("Failed to save downloaded file: {}", e))?;
         Ok(dest.to_string_lossy().to_string())
@@ -2018,9 +2031,12 @@ impl SshManager {
         session_id: &str,
         remote_path: &str,
         is_dir: bool,
+        target_dir: Option<&str>,
     ) -> Result<String, String> {
         if !is_dir {
-            return self.sftp_download_file(session_id, remote_path).await;
+            return self
+                .sftp_download_file_to(session_id, remote_path, target_dir)
+                .await;
         }
         let entry = self.get_entry(session_id).await?;
         let folder_name = remote_path
@@ -2029,10 +2045,14 @@ impl SshManager {
             .next()
             .filter(|s| !s.is_empty())
             .unwrap_or("remote-folder");
-        let download_dir = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let _ = fs::create_dir_all(&download_dir);
+        let download_dir = match target_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir),
+        };
+        fs::create_dir_all(&download_dir)
+            .map_err(|e| format!("Failed to create download folder: {}", e))?;
         let dest_root = unique_download_path(&download_dir, folder_name);
         fs::create_dir_all(&dest_root)
             .map_err(|e| format!("Failed to create local folder: {}", e))?;

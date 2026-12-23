@@ -18,6 +18,7 @@ import type {
   SftpExternalModifiedEvent,
   SftpExternalWatchInfo,
   SftpListResult,
+  SftpSessionDownloadPref,
   SshClosedEvent,
   SshConfigCandidate,
   SshConfigHint,
@@ -64,6 +65,14 @@ interface WorkbenchCallbacks {
   setHostAlias: (key: string, alias: string, original?: string) => void;
   openHostAliasModal: (key: string, original: string) => void;
   onSshSessionsChanged?: () => void;
+  onOpenFileTransferSession?: (sessionId: string, cwd: string) => void;
+  getSftpDownloadPrefs?: () => {
+    defaultDir: string;
+    globalDir: string;
+    globalNoPrompt: boolean;
+    sessionPrefs: Record<string, SftpSessionDownloadPref>;
+  };
+  saveSftpSessionDownloadPref?: (sessionKey: string, pref: SftpSessionDownloadPref) => Promise<void>;
   onOpenFileTransfer?: (target: {
     host: string;
     hostname: string;
@@ -422,6 +431,7 @@ const SFTP_ICONS = {
   osLinux: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 0-4 4v3c-1.8 1.8-3 4.2-3 6.5 0 2.5 1.5 3.5 3 3.5 1 0 2 .8 4 .8s3-.8 4-.8c1.5 0 3-1 3-3.5 0-2.3-1.2-4.7-3-6.5V6a4 4 0 0 0-4-4z"/><circle cx="10.5" cy="7" r=".6" fill="currentColor"/><circle cx="13.5" cy="7" r=".6" fill="currentColor"/></svg>`,
   osMac: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.8-3.5.8-.7 0-1.9-.8-3-.8-1.6 0-3 .9-3.8 2.3-1.6 2.8-.4 7 1.2 9.2.8 1.1 1.7 2.3 2.9 2.3 1.2 0 1.6-.8 3-.8 1.4 0 1.8.8 3 .8 1.3 0 2.1-1.1 2.9-2.2.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.6-1-2.6-3.6zM14.1 5.8c.6-.8 1.1-1.9 1-3-.9 0-2.1.6-2.7 1.4-.6.7-1.1 1.8-1 2.9 1 .1 2.1-.5 2.7-1.3z"/></svg>`,
   laptop: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>`,
+  transfer: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>`,
 };
 
 function detectLineEnding(text: string): LineEnding {
@@ -899,9 +909,7 @@ function openContextMenu(s: TermSession, entry: SftpEntry, x: number, y: number)
         await openExternalEditor(s, entry.path);
       } else if (act === "download") {
         const targets = isMulti ? multiEntries : [entry];
-        for (const item of targets) {
-          await downloadRemoteEntry(s, item);
-        }
+        await downloadRemoteEntries(s, targets);
       } else if (act === "delete") {
         const targets = isMulti ? multiEntries : [entry];
         const ok =
@@ -988,7 +996,7 @@ async function openSftpEntry(s: TermSession, entry: SftpEntry) {
     });
     previewHost?.querySelector("#preview-dl")?.addEventListener("click", () => {
       closeSubModal(true);
-      void downloadRemoteEntry(s, entry);
+      void downloadRemoteEntries(s, [entry]);
     });
   } catch (err) {
     callbacks?.showToast(String(err), true);
@@ -1544,6 +1552,7 @@ function renderSftp() {
       <button class="sftp-tool-btn" id="sftp-mkdir" title="${esc(t("term.sftp_mkdir"))}">${SFTP_ICONS.mkdir}</button>
       <button class="sftp-tool-btn" id="sftp-upload" title="${esc(t("term.sftp_upload"))}">${SFTP_ICONS.upload}</button>
       <button class="sftp-tool-btn" id="sftp-download" title="${esc(t("term.sftp_download"))}">${SFTP_ICONS.download}</button>
+      <button class="sftp-tool-btn" id="sftp-open-transfer" title="${esc(t("term.sftp_open_transfer"))}">${SFTP_ICONS.transfer}</button>
       <button class="sftp-tool-btn ${s.showHidden ? "active" : ""}" id="sftp-hidden" title="${esc(t("term.sftp_hidden"))}">${s.showHidden ? SFTP_ICONS.eye : SFTP_ICONS.eyeOff}</button>
       <input type="file" id="sftp-file-input" multiple class="hidden" />
     </div>
@@ -1647,9 +1656,10 @@ function renderSftp() {
       callbacks?.showToast(t("term.sftp_select_first"), true);
       return;
     }
-    for (const item of selectedList) {
-      await downloadRemoteEntry(s, item);
-    }
+    await downloadRemoteEntries(s, selectedList);
+  });
+  sftpWrap.querySelector("#sftp-open-transfer")?.addEventListener("click", () => {
+    callbacks?.onOpenFileTransferSession?.(s.id, s.cwd);
   });
 
   const fileInput = sftpWrap.querySelector<HTMLInputElement>("#sftp-file-input");
@@ -1680,20 +1690,6 @@ function renderSftp() {
     e.preventDefault();
     e.stopPropagation();
     openSftpBlankContextMenu(s, e.clientX, e.clientY);
-  });
-  dropZone?.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropZone.classList.add("drag-over");
-  });
-  dropZone?.addEventListener("dragleave", () => dropZone.classList.remove("drag-over"));
-  dropZone?.addEventListener("drop", async (e) => {
-    e.preventDefault();
-    dropZone.classList.remove("drag-over");
-    const files = e.dataTransfer?.files;
-    if (!files) return;
-    for (const file of Array.from(files)) {
-      await uploadLocalFile(s, file);
-    }
   });
 
   sftpWrap.querySelectorAll<HTMLElement>("[data-sftp-idx]").forEach((row) => {
@@ -1785,7 +1781,7 @@ function renderSftp() {
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const entry = visibleEntries[Number(btn.dataset.sftpDl)];
-      if (entry) await downloadRemoteEntry(s, entry);
+      if (entry) await downloadRemoteEntries(s, [entry]);
     });
   });
 
@@ -4331,16 +4327,127 @@ async function uploadLocalFile(s: TermSession, file: File) {
   }
 }
 
-async function downloadRemoteEntry(s: TermSession, entry: SftpEntry) {
-  try {
-    const saved = await invoke<string>("sftp_download_entry", {
-      sessionId: s.id,
-      remotePath: entry.path,
-      isDir: entry.isDir,
+function resolveSessionHistoryKey(s: TermSession): string {
+  const saved = callbacks?.getVault()?.sessions ?? [];
+  const match = saved.find(
+    (x) =>
+      x.protocol === "ssh" &&
+      x.host === s.host &&
+      x.port === s.port &&
+      (!s.username || !x.username || x.username === s.username)
+  );
+  return match ? match.id : `${s.username}@${s.host}:${s.port}`;
+}
+
+function askSftpDownloadDirModal(
+  s: TermSession,
+  initialDir: string,
+  defaultDir: string,
+  count: number
+): Promise<{ dir: string; noPrompt: boolean } | null> {
+  return new Promise((resolve) => {
+    const host = showSubModal(`
+      <div class="modal-dialog" style="width:min(480px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <div>
+            <h3 class="modal-title">${esc(t("term.sftp_dl_modal_title"))}</h3>
+            <p class="modal-sub">${esc(t("term.sftp_dl_modal_sub", { count, label: s.label }))}</p>
+          </div>
+          <button type="button" class="icon-btn" id="sftp-dl-x">×</button>
+        </div>
+        <div class="modal-body" style="gap:10px">
+          <div class="field">
+            <label for="sftp-dl-path">${esc(t("term.sftp_dl_path_label"))}</label>
+            <div class="input-with-actions">
+              <input id="sftp-dl-path" class="mono" type="text" value="${esc(initialDir)}" />
+              <button type="button" class="btn btn-sm" id="sftp-dl-browse">${esc(t("term.sftp_dl_browse"))}</button>
+              <button type="button" class="btn btn-sm" id="sftp-dl-reset">${esc(t("term.sftp_dl_reset_default"))}</button>
+            </div>
+          </div>
+          <label class="check-row" style="font-size:12.5px">
+            <input type="checkbox" id="sftp-dl-sess-noprompt" />
+            <span>${esc(t("term.sftp_dl_session_no_prompt"))}</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="sftp-dl-cancel">${esc(t("term.btn_cancel"))}</button>
+          <button type="button" class="btn btn-primary" id="sftp-dl-ok">${esc(t("term.sftp_dl_confirm"))}</button>
+        </div>
+      </div>
+    `);
+    if (!host) {
+      resolve(null);
+      return;
+    }
+    const finish = (val: { dir: string; noPrompt: boolean } | null) => {
+      closeSubModal();
+      resolve(val);
+    };
+    const pathInp = host.querySelector<HTMLInputElement>("#sftp-dl-path");
+    const noPromptChk = host.querySelector<HTMLInputElement>("#sftp-dl-sess-noprompt");
+    host.querySelector("#sftp-dl-x")?.addEventListener("click", () => finish(null));
+    host.querySelector("#sftp-dl-cancel")?.addEventListener("click", () => finish(null));
+    host.querySelector("#sftp-dl-reset")?.addEventListener("click", () => {
+      if (pathInp) pathInp.value = defaultDir;
     });
-    callbacks?.showToast(t("term.sftp_downloaded", { path: saved }));
-  } catch (err) {
-    callbacks?.showToast(String(err), true);
+    host.querySelector("#sftp-dl-browse")?.addEventListener("click", async () => {
+      const picked = await invoke<string | null>("pick_local_folder", {
+        initialDir: pathInp?.value.trim() || defaultDir || null,
+      });
+      if (picked && pathInp) pathInp.value = picked;
+    });
+    host.querySelector("#sftp-dl-ok")?.addEventListener("click", () => {
+      const dir = (pathInp?.value ?? "").trim();
+      if (!dir) {
+        callbacks?.showToast(t("term.sftp_dl_empty_err"), true);
+        return;
+      }
+      finish({ dir, noPrompt: noPromptChk?.checked ?? false });
+    });
+  });
+}
+
+async function resolveTargetDownloadDir(s: TermSession, count: number): Promise<string | null> {
+  const prefs = callbacks?.getSftpDownloadPrefs?.();
+  if (!prefs) return "";
+  const sessionKey = resolveSessionHistoryKey(s);
+  const sessPref = prefs.sessionPrefs[sessionKey];
+  const effectiveGlobal = (prefs.globalDir || "").trim() || prefs.defaultDir;
+  const effectiveDir = (sessPref?.downloadDir || "").trim() || effectiveGlobal;
+
+  if (sessPref?.noPrompt && effectiveDir) {
+    return effectiveDir;
+  }
+  if (prefs.globalNoPrompt && (prefs.globalDir || "").trim().length > 0) {
+    return effectiveDir;
+  }
+  const picked = await askSftpDownloadDirModal(s, effectiveDir, prefs.defaultDir, count);
+  if (!picked) return null;
+  if (callbacks?.saveSftpSessionDownloadPref) {
+    await callbacks.saveSftpSessionDownloadPref(sessionKey, {
+      downloadDir: picked.dir,
+      noPrompt: picked.noPrompt,
+    });
+  }
+  return picked.dir;
+}
+
+async function downloadRemoteEntries(s: TermSession, entries: SftpEntry[]) {
+  if (entries.length === 0) return;
+  const targetDir = await resolveTargetDownloadDir(s, entries.length);
+  if (targetDir === null) return;
+  for (const entry of entries) {
+    try {
+      const saved = await invoke<string>("sftp_download_entry", {
+        sessionId: s.id,
+        remotePath: entry.path,
+        isDir: entry.isDir,
+        targetDir: targetDir || null,
+      });
+      callbacks?.showToast(t("term.sftp_downloaded", { path: saved }));
+    } catch (err) {
+      callbacks?.showToast(String(err), true);
+    }
   }
 }
 

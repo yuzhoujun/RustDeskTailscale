@@ -60,15 +60,10 @@ const FT_ICONS = {
   close: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
 };
 
-interface DragItem {
+interface TransferItem {
   path: string;
   name: string;
   isDir: boolean;
-}
-
-interface DragPayload {
-  side: "local" | "remote";
-  items: DragItem[];
 }
 
 interface TransferCandidate {
@@ -121,7 +116,6 @@ let remoteShowHidden = false;
 let remoteLoading = false;
 
 const transfers = new Map<string, TransferProgressEvent>();
-let activeDrag: DragPayload | null = null;
 
 function esc(raw: string): string {
   return raw
@@ -1014,14 +1008,14 @@ async function loadRemoteDir(path: string, silent = false) {
   }
 }
 
-async function syncRemoteSessions(preferSessionId?: string) {
+async function syncRemoteSessions(preferSessionId?: string, preferCwd?: string) {
   const list = cbs?.getActiveSshSessions() ?? [];
   if (preferSessionId && list.some((s) => s.id === preferSessionId)) {
     userDetached = false;
     const picked = list.find((s) => s.id === preferSessionId)!;
     activeSessionId = picked.id;
     remoteHome = picked.homeDir || picked.cwd || "/";
-    await loadRemoteDir(picked.cwd || remoteHome);
+    await loadRemoteDir(preferCwd || picked.cwd || remoteHome);
     return;
   }
   if (activeSessionId && list.some((s) => s.id === activeSessionId)) {
@@ -1044,7 +1038,7 @@ async function syncRemoteSessions(preferSessionId?: string) {
   }
 }
 
-async function startUpload(item: DragItem) {
+async function startUpload(item: TransferItem) {
   if (!activeSessionId || !remoteCwd) {
     cbs?.showToast(t("ft.remote_empty_title"), true);
     return;
@@ -1090,7 +1084,7 @@ async function startUpload(item: DragItem) {
   }
 }
 
-async function startDownload(item: DragItem) {
+async function startDownload(item: TransferItem) {
   if (!activeSessionId || !localCwd) return;
   let targetName = item.name;
   let localTarget = joinLocalPath(localCwd, targetName);
@@ -1425,7 +1419,7 @@ function render() {
     : visibleLocal
         .map(
           (e, idx) => `
-          <div class="ft-row ${localSelected.has(e.path) ? "selected" : ""}" draggable="true" data-ft-draggable="true" data-ft-side="local" data-ft-idx="${idx}" data-ft-path="${esc(e.path)}" data-ft-name="${esc(e.name)}" data-ft-dir="${e.isDir ? "1" : "0"}">
+          <div class="ft-row ${localSelected.has(e.path) ? "selected" : ""}" data-ft-side="local" data-ft-idx="${idx}" data-ft-path="${esc(e.path)}" data-ft-name="${esc(e.name)}" data-ft-dir="${e.isDir ? "1" : "0"}">
             <input type="checkbox" class="ft-check" ${localSelected.has(e.path) ? "checked" : ""} />
             <span class="ft-row-icon ${e.isDir ? "dir" : ""}">${e.isDir ? FT_ICONS.folderOpen : FT_ICONS.file}</span>
             <span class="ft-row-name" title="${esc(e.name)}">${esc(e.name)}</span>
@@ -1444,7 +1438,7 @@ function render() {
     : visibleRemote
         .map(
           (e, idx) => `
-          <div class="ft-row ${remoteSelected.has(e.path) ? "selected" : ""}" draggable="true" data-ft-draggable="true" data-ft-side="remote" data-ft-idx="${idx}" data-ft-path="${esc(e.path)}" data-ft-name="${esc(e.name)}" data-ft-dir="${e.isDir ? "1" : "0"}">
+          <div class="ft-row ${remoteSelected.has(e.path) ? "selected" : ""}" data-ft-side="remote" data-ft-idx="${idx}" data-ft-path="${esc(e.path)}" data-ft-name="${esc(e.name)}" data-ft-dir="${e.isDir ? "1" : "0"}">
             <input type="checkbox" class="ft-check" ${remoteSelected.has(e.path) ? "checked" : ""} />
             <span class="ft-row-icon ${e.isDir ? "dir" : ""}">${e.isDir ? FT_ICONS.folderOpen : FT_ICONS.file}</span>
             <span class="ft-row-name" title="${esc(e.name)}">${esc(e.name)}</span>
@@ -1512,7 +1506,6 @@ function render() {
             <span class="ft-sel-count" id="ft-local-sel-count">${localSelected.size > 0 ? esc(t("ft.selected_count", { count: localSelected.size })) : ""}</span>
           </div>
           <div class="ft-list" id="ft-local-list">
-            <div class="ft-drop-banner">${esc(t("ft.drag_download_hint"))}</div>
             ${localRowsHtml}
           </div>
         </div>
@@ -1542,7 +1535,6 @@ function render() {
               : ""
           }
           <div class="ft-list" id="ft-remote-list">
-            <div class="ft-drop-banner">${esc(t("ft.drag_upload_hint"))}</div>
             ${remoteBodyHtml}
           </div>
         </div>
@@ -1735,12 +1727,11 @@ function bindEvents(visibleLocal: LocalFsEntry[], visibleRemote: SftpEntry[]) {
     for (const item of items) await startDownload(item);
   });
 
-  // File rows: checkbox, click (single/ctrl/shift), dblclick, contextmenu, multi-drag
+  // File rows: checkbox, click (single/ctrl/shift), dblclick, contextmenu
   mountEl.querySelectorAll<HTMLElement>(".ft-row").forEach((row) => {
     const side = row.dataset.ftSide as "local" | "remote";
     const idx = Number(row.dataset.ftIdx ?? "0");
     const path = row.dataset.ftPath ?? "";
-    const name = row.dataset.ftName ?? "";
     const isDir = row.dataset.ftDir === "1";
     const selSet = side === "local" ? localSelected : remoteSelected;
     const visList = side === "local" ? visibleLocal : visibleRemote;
@@ -1814,69 +1805,7 @@ function bindEvents(visibleLocal: LocalFsEntry[], visibleRemote: SftpEntry[]) {
           : remoteEntries.find((x) => x.path === path);
       if (entry) openFtContextMenu(e.clientX, e.clientY, side, entry);
     });
-
-    row.addEventListener("dragstart", (e) => {
-      const fullList = side === "local" ? localEntries : remoteEntries;
-      const items: DragItem[] = selSet.has(path)
-        ? fullList
-            .filter((x) => selSet.has(x.path))
-            .map((x) => ({ path: x.path, name: x.name, isDir: x.isDir }))
-        : [{ path, name, isDir }];
-      const payload: DragPayload = { side, items };
-      activeDrag = payload;
-      try {
-        e.dataTransfer?.setData("text/plain", JSON.stringify(payload));
-        if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
-      } catch {
-        // Fallback uses activeDrag
-      }
-    });
-
-    row.addEventListener("dragend", () => {
-      activeDrag = null;
-      mountEl?.querySelectorAll(".ft-pane.drag-over").forEach((el) => el.classList.remove("drag-over"));
-    });
   });
-
-  // Drop zones between panes
-  const bindDropPane = (id: string, targetSide: "local" | "remote") => {
-    const pane = mountEl?.querySelector<HTMLElement>(id);
-    if (!pane) return;
-    pane.addEventListener("dragover", (e) => {
-      const src = activeDrag;
-      if (!src || src.side === targetSide) return;
-      if (targetSide === "remote" && !activeSessionId) return;
-      e.preventDefault();
-      pane.classList.add("drag-over");
-    });
-    pane.addEventListener("dragleave", (e) => {
-      if (!pane.contains(e.relatedTarget as Node | null)) {
-        pane.classList.remove("drag-over");
-      }
-    });
-    pane.addEventListener("drop", async (e) => {
-      pane.classList.remove("drag-over");
-      let payload = activeDrag;
-      if (!payload) {
-        try {
-          const raw = e.dataTransfer?.getData("text/plain");
-          if (raw) payload = JSON.parse(raw) as DragPayload;
-        } catch {
-          payload = null;
-        }
-      }
-      activeDrag = null;
-      if (!payload || payload.side === targetSide || !Array.isArray(payload.items)) return;
-      e.preventDefault();
-      if (targetSide === "remote" && payload.side === "local") {
-        for (const item of payload.items) await startUpload(item);
-      } else if (targetSide === "local" && payload.side === "remote") {
-        for (const item of payload.items) await startDownload(item);
-      }
-    });
-  };
-  bindDropPane("#ft-pane-local", "local");
-  bindDropPane("#ft-pane-remote", "remote");
 
   // Queue controls
   mountEl.querySelector("#ft-clear-queue")?.addEventListener("click", () => {
@@ -1966,9 +1895,9 @@ export function refreshFileTransferSessions() {
   void syncRemoteSessions();
 }
 
-export function openFileTransferForSession(sessionId: string) {
+export function openFileTransferForSession(sessionId: string, cwd?: string) {
   userDetached = false;
-  void syncRemoteSessions(sessionId);
+  void syncRemoteSessions(sessionId, cwd);
 }
 
 export function updateFileTransferLocale() {

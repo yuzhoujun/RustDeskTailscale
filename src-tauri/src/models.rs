@@ -90,6 +90,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub peer_transfer_defaults: HashMap<String, TransferDefaultPref>,
     #[serde(default)]
+    pub sftp_download_dir: String,
+    #[serde(default)]
+    pub sftp_download_no_prompt: bool,
+    #[serde(default)]
+    pub sftp_session_download_prefs: HashMap<String, SftpSessionDownloadPref>,
+    #[serde(default)]
     pub connection_mode: ConnectionMode,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
@@ -138,6 +144,9 @@ impl Default for AppConfig {
             peer_ssh_users: HashMap::new(),
             peer_aliases: HashMap::new(),
             peer_transfer_defaults: HashMap::new(),
+            sftp_download_dir: String::new(),
+            sftp_download_no_prompt: false,
+            sftp_session_download_prefs: HashMap::new(),
             connection_mode: ConnectionMode::TailscaleDirect,
             close_to_tray: default_close_to_tray(),
             theme: default_theme(),
@@ -888,6 +897,15 @@ pub struct TransferRequest {
     pub local_path: String,
     pub remote_path: String,
     pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpSessionDownloadPref {
+    #[serde(default)]
+    pub download_dir: String,
+    #[serde(default)]
+    pub no_prompt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
