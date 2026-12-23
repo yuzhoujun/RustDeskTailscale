@@ -2944,6 +2944,52 @@ tbody tr:last-child td {
   white-space: nowrap;
 }
 
+/* v0.6.0-beta.11 Companion component update strip & clickable env chips */
+.chip-link {
+  border: 1px solid currentColor;
+  cursor: pointer;
+  font-family: inherit;
+  background: transparent;
+}
+
+.chip-link:hover {
+  filter: brightness(0.95);
+}
+
+.companion-ver-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.companion-ver-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.companion-ver-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--warn, #b45309);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.companion-ver-link:hover {
+  filter: brightness(0.9);
+}
+
 .ft-row:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }

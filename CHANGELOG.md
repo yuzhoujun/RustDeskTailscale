@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.11] - 2026-12-23
+
+### Added
+- **Tailscale & RustDesk Companion Update Detection & Upgrade Chain**:
+  - Detects installed versions of Tailscale (`tailscale status --json` / `tailscale version`) and RustDesk (`rustdesk --version` / PE version fallback on Windows, `dpkg-query` on Linux, `Info.plist` on macOS) and compares them numerically against official stable releases (`pkgs.tailscale.com/stable/?mode=json` and `rustdesk/rustdesk` via GitHub API + Atom/mirror fallback).
+  - **Unified Notification Stack**: Emits a single combined notification (`Updates available: ...`) with session deduplication and a **Open Setup Wizard →** quick jump.
+  - **Settings → Environment → Host Readiness**: Highlights `TS: Update ↑` / `RD: Update ↑` in amber when outdated (clickable to jump to Setup Wizard, with version tooltips).
+  - **Settings → About → Updates**: Shows a compact **Companion Components** version strip below the app update box linking directly to Setup Wizard when updates exist (keeping install/upgrade actions centralized in Setup Wizard).
+  - **Setup Wizard Step 1 & Step 2**: Shows current version badges, `Update vX` indicators, highlighted **Update Tailscale / RustDesk to vX** primary buttons, and a brief service-restart notice. On Linux, upgrading Tailscale uses `apt-get install --only-upgrade -y tailscale` when installed via apt.
+- **Expanded Startup Tips (`tip.1`–`tip.15`)**: Added 10 bilingual tips covering `v0.6.0` features (Virtual Screen/RDP, Terminal Workbench & editor, File Transfer multi-select, Quick History Picker, custom aliases, vault soft lock, multi-user whitelist, SFTP download folder, periodic update checks, and local OpenSSH/RDP setup) with no back-to-back repeats.
+
 ## [0.6.0-beta.10] - 2026-12-23
 
 ### Changed

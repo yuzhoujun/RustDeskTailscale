@@ -257,9 +257,29 @@ pub struct DownloadProgressEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct CompanionComponentUpdate {
+    pub name: String,
+    pub installed: bool,
+    pub current_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_page_url: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionUpdateCheckResult {
+    pub tailscale: CompanionComponentUpdate,
+    pub rustdesk: CompanionComponentUpdate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct TailscaleStatus {
     pub installed: bool,
     pub binary_path: Option<String>,
+    pub version: Option<String>,
     pub running: bool,
     pub logged_in: bool,
     pub backend_state: String,
@@ -286,6 +306,7 @@ pub struct RustDeskServerConfig {
 pub struct RustDeskStatus {
     pub installed: bool,
     pub binary_path: Option<String>,
+    pub version: Option<String>,
     pub service_running: bool,
     pub direct_ip_enabled: bool,
     pub direct_access_port: Option<u16>,

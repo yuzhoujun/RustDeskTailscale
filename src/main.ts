@@ -27,6 +27,7 @@ import type {
   ActionResult,
   AppConfig,
   ClashBypassSnippets,
+  CompanionUpdateCheckResult,
   ConnectionMode,
   DetectedEditor,
   DetectedProxyClient,
@@ -108,6 +109,9 @@ interface UiState {
   activeTransferCount: number;
   updateResult: UpdateCheckResult | null;
   checkingUpdate: boolean;
+  companionUpdates: CompanionUpdateCheckResult | null;
+  companionUpdatesCheckedAt: number;
+  notifiedCompanionSig: string;
   config: AppConfig;
   locales: LocaleSummary[];
   autostart: boolean;
@@ -181,6 +185,9 @@ const state: UiState = {
   activeTransferCount: 0,
   updateResult: null,
   checkingUpdate: false,
+  companionUpdates: null,
+  companionUpdatesCheckedAt: 0,
+  notifiedCompanionSig: "",
   config: {
     language: "auto",
     defaultPort: 21118,
@@ -543,12 +550,69 @@ function renderDownloadProgress(ev: DownloadProgressEvent) {
 
 function showStartupTip() {
   if (!state.config.showStartupTips) return;
-  const idx = Math.floor(Math.random() * 5) + 1;
+  const totalTips = 15;
+  let lastIdx = 0;
+  try {
+    lastIdx = Number(localStorage.getItem("rt_last_tip_idx") || "0");
+  } catch {
+    lastIdx = 0;
+  }
+  let idx = Math.floor(Math.random() * totalTips) + 1;
+  if (totalTips > 1 && idx === lastIdx) {
+    idx = (idx % totalTips) + 1;
+  }
+  try {
+    localStorage.setItem("rt_last_tip_idx", String(idx));
+  } catch {
+    // Ignore storage errors
+  }
   pushNotification({
     kind: "tip",
     text: t(`tip.${idx}`),
     durationMs: 6500,
   });
+}
+
+function showCompanionUpdateNotification(cu: CompanionUpdateCheckResult, forceNotify = false) {
+  const items: string[] = [];
+  if (cu.tailscale.hasUpdate && cu.tailscale.latestVersion) {
+    items.push(`Tailscale v${cu.tailscale.latestVersion}`);
+  }
+  if (cu.rustdesk.hasUpdate && cu.rustdesk.latestVersion) {
+    items.push(`RustDesk v${cu.rustdesk.latestVersion}`);
+  }
+  if (items.length === 0) return;
+  const sig = items.join("|");
+  if (!forceNotify && sig === state.notifiedCompanionSig) return;
+  state.notifiedCompanionSig = sig;
+  pushNotification({
+    id: "companion-update-found",
+    kind: "update",
+    text: t("msg.companion_update_toast", { items: items.join("、") }),
+    durationMs: 12000,
+    actionLabel: t("msg.companion_update_btn"),
+    onClick: () => {
+      state.tab = "wizard";
+      render(true);
+    },
+  });
+}
+
+async function runCompanionUpdateCheck(force = false, silent = true) {
+  if (!force && state.companionUpdates && Date.now() - state.companionUpdatesCheckedAt < 10 * 60_000) {
+    return;
+  }
+  try {
+    const res = await invoke<CompanionUpdateCheckResult>("check_companion_updates");
+    state.companionUpdates = res;
+    state.companionUpdatesCheckedAt = Date.now();
+    showCompanionUpdateNotification(res, !silent);
+    if (state.tab === "wizard" || state.tab === "settings") {
+      render();
+    }
+  } catch {
+    // Keep previous state on transient network errors
+  }
 }
 
 function showUpdateNotification(version: string) {
@@ -1283,6 +1347,7 @@ async function runUpdateCheck(silentIfUpToDate = false) {
   if (!silentIfUpToDate) {
     showToast(t("msg.update_checking"));
   }
+  const companionTask = runCompanionUpdateCheck(!silentIfUpToDate, silentIfUpToDate);
   try {
     const res = await invoke<UpdateCheckResult>("check_app_update");
     state.updateResult = res;
@@ -1291,11 +1356,12 @@ async function runUpdateCheck(silentIfUpToDate = false) {
     } else if (res.hasUpdate) {
       showUpdateNotification(res.latestVersion);
     } else if (!silentIfUpToDate) {
-      showToast(t("settings.updates.up_to_date", { version: res.latestVersion }));
+      showToast(t("settings.updates.up_to_date", { version: res.currentVersion || res.latestVersion }));
     }
   } catch (err) {
     if (!silentIfUpToDate) showToast(String(err), true);
   } finally {
+    await companionTask;
     state.checkingUpdate = false;
     render();
   }
@@ -1595,6 +1661,12 @@ function renderWizard(env: EnvOverview): string {
       : t("wizard.step3.self_hosted_none");
 
   const updateFieldsClass = state.wizardServerMode === "update" ? "form-grid" : "form-grid hidden";
+  const tsCu = state.companionUpdates?.tailscale;
+  const rdCu = state.companionUpdates?.rustdesk;
+  const tsCurVer = env.tailscale.version || tsCu?.currentVersion || null;
+  const rdCurVer = env.rustdesk.version || rdCu?.currentVersion || null;
+  const tsHasUp = !!(env.tailscale.installed && tsCu?.hasUpdate && tsCu.latestVersion);
+  const rdHasUp = !!(env.rustdesk.installed && rdCu?.hasUpdate && rdCu.latestVersion);
   const linuxNote =
     env.os === "linux"
       ? `<div class="banner banner-info"><span>${escapeHtml(t("wizard.linux_priv_note"))}</span></div>`
@@ -1610,7 +1682,11 @@ function renderWizard(env: EnvOverview): string {
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("wizard.step1.title"))}</h2>
-        ${renderTailscaleBadge(env, true)}
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${tsCurVer ? `<span class="badge badge-muted mono">v${escapeHtml(tsCurVer)}</span>` : ""}
+          ${tsHasUp ? `<span class="badge badge-warn">${escapeHtml(t("wizard.badge_update_avail", { version: tsCu!.latestVersion! }))}</span>` : ""}
+          ${renderTailscaleBadge(env, true)}
+        </div>
       </div>
       <p class="panel-desc">${escapeHtml(t("wizard.step1.desc"))}</p>
       <div class="guide-box">
@@ -1620,31 +1696,47 @@ function renderWizard(env: EnvOverview): string {
         <p>${escapeHtml(t("wizard.step1.guide_3"))}</p>
       </div>
       <div class="toolbar">
-        <button class="btn ${env.tailscale.installed ? "" : "btn-primary"}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "install-ts", t("wizard.step1.btn_install"))}</button>
+        <button class="btn ${!env.tailscale.installed || tsHasUp ? "btn-primary" : ""}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${btnContent(
+          state.activeAction === "install-ts",
+          tsHasUp
+            ? t("wizard.step1.btn_upgrade", { version: tsCu!.latestVersion! })
+            : t("wizard.step1.btn_install")
+        )}</button>
         <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
         <button class="btn" data-action="open-guide">${escapeHtml(t("wizard.step1.btn_guide"))}</button>
         <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
         <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
       </div>
+      ${tsHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
     </div>
 
     <div class="panel-card">
       <div class="panel-head">
         <h2 class="panel-title">${escapeHtml(t("wizard.step2.title"))}</h2>
-        ${
-          rdOk
-            ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
-            : env.rustdesk.installed
-            ? `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`
-            : `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
-        }
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${rdCurVer ? `<span class="badge badge-muted mono">v${escapeHtml(rdCurVer)}</span>` : ""}
+          ${rdHasUp ? `<span class="badge badge-warn">${escapeHtml(t("wizard.badge_update_avail", { version: rdCu!.latestVersion! }))}</span>` : ""}
+          ${
+            rdOk
+              ? `<span class="badge badge-ok">${escapeHtml(t("status.running"))}</span>`
+              : env.rustdesk.installed
+              ? `<span class="badge badge-warn">${escapeHtml(t("status.stopped"))}</span>`
+              : `<span class="badge badge-err">${escapeHtml(t("status.not_installed"))}</span>`
+          }
+        </div>
       </div>
       <p class="panel-desc">${escapeHtml(t("wizard.step2.desc"))}</p>
       <div class="toolbar">
-        <button class="btn ${env.rustdesk.installed ? "" : "btn-primary"}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "install-rd", t("wizard.step2.btn_install"))}</button>
+        <button class="btn ${!env.rustdesk.installed || rdHasUp ? "btn-primary" : ""}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${btnContent(
+          state.activeAction === "install-rd",
+          rdHasUp
+            ? t("wizard.step2.btn_upgrade", { version: rdCu!.latestVersion! })
+            : t("wizard.step2.btn_install")
+        )}</button>
         <button class="btn" data-action="restart-rustdesk" ${state.busy || !env.rustdesk.installed ? "disabled" : ""}>${btnContent(state.activeAction === "restart-rustdesk", t("wizard.step2.btn_restart"))}</button>
         <button class="btn" data-action="open-rd" ${!env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_open_rustdesk"))}</button>
       </div>
+      ${rdHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
     </div>
 
     <div class="panel-card">
@@ -2285,6 +2377,30 @@ function renderUpdatesCard(): string {
       </div>
 
       ${updateBox}
+      ${
+        state.companionUpdates
+          ? (() => {
+              const cu = state.companionUpdates!;
+              const renderItem = (comp: typeof cu.tailscale) => {
+                const verTxt = comp.currentVersion ? `v${comp.currentVersion}` : "";
+                if (!comp.installed) {
+                  return `<span class="companion-ver-item"><strong class="mono">${escapeHtml(comp.name)}</strong><span class="badge badge-muted">${escapeHtml(t("settings.updates.companion_not_installed"))}</span></span>`;
+                }
+                if (comp.hasUpdate && comp.latestVersion) {
+                  return `<span class="companion-ver-item"><strong class="mono">${escapeHtml(comp.name)}</strong><span class="mono" style="color:var(--text-muted)">${escapeHtml(verTxt)}</span><button type="button" class="companion-ver-link" data-nav="wizard">${escapeHtml(t("settings.updates.companion_update_link", { version: comp.latestVersion }))}</button></span>`;
+                }
+                return `<span class="companion-ver-item"><strong class="mono">${escapeHtml(comp.name)}</strong><span class="mono" style="color:var(--text-muted)">${escapeHtml(verTxt)}</span><span class="badge badge-ok">${escapeHtml(t("settings.updates.companion_up_to_date"))}</span></span>`;
+              };
+              return `
+                <div class="companion-ver-strip">
+                  <span style="color:var(--text-muted);font-weight:600">${escapeHtml(t("settings.updates.companions_label"))}</span>
+                  ${renderItem(cu.tailscale)}
+                  ${renderItem(cu.rustdesk)}
+                </div>
+              `;
+            })()
+          : ""
+      }
     </div>
   `;
 }
@@ -2548,8 +2664,16 @@ function renderEnvOverviewCards(): string {
           <button class="btn btn-sm" data-nav="wizard">${escapeHtml(t("settings.env.btn_goto_wizard"))}</button>
         </div>
         <div class="env-mini-chips">
-          <span class="badge ${tsOk ? "badge-ok" : "badge-warn"}">TS: ${escapeHtml(tsOk ? t("status.ready") : t("status.needs_login"))}</span>
-          <span class="badge ${rdOk ? "badge-ok" : "badge-warn"}">RD: ${escapeHtml(rdOk ? t("status.running") : t("status.stopped"))}</span>
+          ${
+            state.companionUpdates?.tailscale.hasUpdate && state.companionUpdates.tailscale.latestVersion
+              ? `<button type="button" class="badge badge-warn chip-link" data-nav="wizard" title="${escapeHtml(`${state.companionUpdates.tailscale.currentVersion ?? "?"} → ${state.companionUpdates.tailscale.latestVersion}`)}">${escapeHtml(t("settings.env.chip_update_avail", { name: "TS" }))}</button>`
+              : `<span class="badge ${tsOk ? "badge-ok" : "badge-warn"}" title="${escapeHtml(env?.tailscale.version ? `v${env.tailscale.version}` : "")}">TS: ${escapeHtml(tsOk ? t("status.ready") : t("status.needs_login"))}</span>`
+          }
+          ${
+            state.companionUpdates?.rustdesk.hasUpdate && state.companionUpdates.rustdesk.latestVersion
+              ? `<button type="button" class="badge badge-warn chip-link" data-nav="wizard" title="${escapeHtml(`${state.companionUpdates.rustdesk.currentVersion ?? "?"} → ${state.companionUpdates.rustdesk.latestVersion}`)}">${escapeHtml(t("settings.env.chip_update_avail", { name: "RD" }))}</button>`
+              : `<span class="badge ${rdOk ? "badge-ok" : "badge-warn"}" title="${escapeHtml(env?.rustdesk.version ? `v${env.rustdesk.version}` : "")}">RD: ${escapeHtml(rdOk ? t("status.running") : t("status.stopped"))}</span>`
+          }
           <span class="badge ${portOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_port"))}: ${escapeHtml(portOk ? String(env?.rustdesk.directAccessPort ?? "") : t("status.not_listening"))}</span>
           <span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>
           <span class="badge ${pwdOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_pwd"))}: ${escapeHtml(pwdOk ? t("status.configured") : t("status.not_configured"))}</span>
@@ -2960,7 +3084,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.10")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.11")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3696,7 +3820,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.10")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.11")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3722,6 +3846,8 @@ function renderSidebar() {
         render(changed);
         if (target === "diagnostics") {
           void refreshDiagnostics();
+        } else if (target === "wizard" || target === "settings") {
+          void runCompanionUpdateCheck(false, true);
         }
       }
     });
@@ -3824,6 +3950,8 @@ function bindEvents() {
         render(changed);
         if (target === "diagnostics") {
           void refreshDiagnostics();
+        } else if (target === "wizard" || target === "settings") {
+          void runCompanionUpdateCheck(false, true);
         }
       }
     });
@@ -5125,6 +5253,11 @@ function bindEvents() {
         try {
           const res = await invoke<ActionResult>("install_tailscale");
           await handleActionResult(res);
+          if (res.success) {
+            state.companionUpdatesCheckedAt = 0;
+            state.notifiedCompanionSig = "";
+            void runCompanionUpdateCheck(true, true);
+          }
         } finally {
           state.busy = false;
           state.activeAction = null;
@@ -5183,6 +5316,11 @@ function bindEvents() {
         try {
           const res = await invoke<ActionResult>("install_rustdesk");
           await handleActionResult(res);
+          if (res.success) {
+            state.companionUpdatesCheckedAt = 0;
+            state.notifiedCompanionSig = "";
+            void runCompanionUpdateCheck(true, true);
+          }
         } finally {
           state.busy = false;
           state.activeAction = null;

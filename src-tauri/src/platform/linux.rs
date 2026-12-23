@@ -227,9 +227,11 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         host_state.has_root_password
     };
 
+    let version = detect_rustdesk_version(binary_path.as_deref());
     RustDeskStatus {
         installed,
         binary_path,
+        version,
         service_running,
         direct_ip_enabled,
         direct_access_port,
@@ -328,7 +330,69 @@ pub fn get_power_health() -> PowerHealthStatus {
     }
 }
 
+pub fn detect_rustdesk_version(binary_path: Option<&str>) -> Option<String> {
+    if let Ok(out) = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "rustdesk"])
+        .output()
+    {
+        if out.status.success() {
+            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let clean = raw
+                .trim_start_matches('v')
+                .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !clean.is_empty()
+                && clean
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
+            {
+                return Some(clean);
+            }
+        }
+    }
+    let bin = binary_path?;
+    let out = Command::new(bin).arg("--version").output().ok()?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let clean = raw
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('v')
+        .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !clean.is_empty()
+        && clean
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
 pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
+    let apt_installed = Command::new("dpkg")
+        .args(["-s", "tailscale"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let shell_cmd = if apt_installed {
+        "apt-get update && apt-get install --only-upgrade -y tailscale"
+    } else {
+        "curl -fsSL https://tailscale.com/install.sh | sh"
+    };
     updater::emit_progress(
         app,
         DownloadProgressEvent {
@@ -339,10 +403,10 @@ pub fn install_tailscale(app: Option<&AppHandle>) -> ActionResult {
             percent: None,
             speed_bps: 0.0,
             stage: "installing".to_string(),
-            message: Some("curl -fsSL https://tailscale.com/install.sh | sh".to_string()),
+            message: Some(shell_cmd.to_string()),
         },
     );
-    let res = run_elevated_shell("curl -fsSL https://tailscale.com/install.sh | sh");
+    let res = run_elevated_shell(shell_cmd);
     updater::emit_progress(
         app,
         DownloadProgressEvent {

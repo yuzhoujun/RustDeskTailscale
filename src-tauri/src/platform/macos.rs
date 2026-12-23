@@ -84,6 +84,40 @@ pub fn get_configured_direct_port(fallback_port: u16) -> u16 {
         .unwrap_or(fallback_port)
 }
 
+pub fn detect_rustdesk_version(_binary_path: Option<&str>) -> Option<String> {
+    let out = Command::new("defaults")
+        .args([
+            "read",
+            "/Applications/RustDesk.app/Contents/Info.plist",
+            "CFBundleShortVersionString",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let clean = raw
+        .trim()
+        .trim_start_matches('v')
+        .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !clean.is_empty()
+        && clean
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
 pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
     let binary_path = find_rustdesk_binary();
     let installed = binary_path.is_some();
@@ -106,9 +140,11 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         .map(|raw| rustdesk_toml::has_permanent_password(&raw))
         .unwrap_or(false);
 
+    let version = detect_rustdesk_version(binary_path.as_deref());
     RustDeskStatus {
         installed,
         binary_path,
+        version,
         service_running: installed,
         direct_ip_enabled: parsed.direct_ip_enabled,
         direct_access_port: parsed.direct_access_port,

@@ -32,6 +32,14 @@ pub fn find_tailscale_binary() -> Option<String> {
     imp::find_tailscale_binary()
 }
 
+pub fn find_rustdesk_binary() -> Option<String> {
+    imp::find_rustdesk_binary()
+}
+
+pub fn detect_rustdesk_version(binary_path: Option<&str>) -> Option<String> {
+    imp::detect_rustdesk_version(binary_path)
+}
+
 pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
     imp::get_rustdesk_status(fallback_port)
 }

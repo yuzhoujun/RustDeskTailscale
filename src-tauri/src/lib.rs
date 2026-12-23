@@ -420,6 +420,7 @@ pub fn run() {
             commands::get_tailscale_netcheck,
             commands::detect_external_editors,
             commands::check_app_update,
+            commands::check_companion_updates,
             commands::download_and_apply_update,
             commands::get_app_config,
             commands::save_app_config,

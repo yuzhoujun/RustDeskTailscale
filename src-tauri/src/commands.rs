@@ -1,7 +1,8 @@
 use crate::config;
 use crate::i18n;
 use crate::models::{
-    ActionResult, AppConfig, ClashBypassSnippets, DetectedEditor, EnvOverview, FirewallStatus,
+    ActionResult, AppConfig, ClashBypassSnippets, CompanionUpdateCheckResult, DetectedEditor,
+    EnvOverview, FirewallStatus,
     LocalePack, LocaleSummary, LocalFsListResult, LocalFsRoot, LocalShellProfile,
     LocalShellStartRequest, LocalShellStartResponse, NetcheckReport, OpenSshStatus, PeerInfo,
     PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus, RuntimeInfo,
@@ -217,6 +218,32 @@ pub async fn check_app_update() -> Result<UpdateCheckResult, String> {
     tauri::async_runtime::spawn_blocking(move || updater::check_app_update(&cfg))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_companion_updates() -> Result<CompanionUpdateCheckResult, String> {
+    let cfg = config::load_config();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ts_bin = platform::find_tailscale_binary();
+        let ts_installed = ts_bin.is_some();
+        let ts_ver = ts_bin
+            .as_deref()
+            .and_then(tailscale::detect_tailscale_version);
+
+        let rd_bin = platform::find_rustdesk_binary();
+        let rd_installed = rd_bin.is_some();
+        let rd_ver = platform::detect_rustdesk_version(rd_bin.as_deref());
+
+        updater::check_companion_updates(
+            &cfg,
+            ts_installed,
+            ts_ver.as_deref(),
+            rd_installed,
+            rd_ver.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

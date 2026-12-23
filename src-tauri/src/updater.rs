@@ -1,5 +1,8 @@
 use crate::config::{detect_runtime_mode, exe_dir};
-use crate::models::{ActionResult, AppConfig, DownloadProgressEvent, RuntimeMode, UpdateCheckResult};
+use crate::models::{
+    ActionResult, AppConfig, CompanionComponentUpdate, CompanionUpdateCheckResult,
+    DownloadProgressEvent, RuntimeMode, UpdateCheckResult,
+};
 #[cfg(not(target_os = "windows"))]
 use crate::platform;
 use reqwest::blocking::Client;
@@ -829,6 +832,169 @@ fn check_github_atom_update(
         }
     }
     None
+}
+
+pub fn normalize_semver_triple(raw: &str) -> Option<(String, Version)> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('v')
+        .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
+        .next()?
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = trimmed.split('.').filter(|s| !s.is_empty());
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let ver = Version::new(major, minor, patch);
+    Some((ver.to_string(), ver))
+}
+
+pub fn parse_tailscale_pkgs_latest(body: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(body).ok()?;
+    let raw = val
+        .get("Version")
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("TarballsVersion").and_then(|v| v.as_str()))?;
+    normalize_semver_triple(raw).map(|(s, _)| s)
+}
+
+fn build_companion_component(
+    name: &str,
+    installed: bool,
+    current_raw: Option<&str>,
+    latest_res: Result<String, String>,
+    release_page_url: &str,
+) -> CompanionComponentUpdate {
+    let cur_norm = current_raw.and_then(normalize_semver_triple);
+    let cur_str = cur_norm.as_ref().map(|(s, _)| s.clone());
+    match latest_res {
+        Ok(latest_raw) => {
+            let latest_norm = normalize_semver_triple(&latest_raw);
+            let latest_str = latest_norm.as_ref().map(|(s, _)| s.clone());
+            let has_update = match (&cur_norm, &latest_norm) {
+                (Some((_, cur_v)), Some((_, lat_v))) if installed => lat_v > cur_v,
+                _ => false,
+            };
+            CompanionComponentUpdate {
+                name: name.to_string(),
+                installed,
+                current_version: cur_str,
+                latest_version: latest_str,
+                has_update,
+                release_page_url: release_page_url.to_string(),
+                error: None,
+            }
+        }
+        Err(e) => CompanionComponentUpdate {
+            name: name.to_string(),
+            installed,
+            current_version: cur_str,
+            latest_version: None,
+            has_update: false,
+            release_page_url: release_page_url.to_string(),
+            error: Some(e),
+        },
+    }
+}
+
+fn fetch_latest_rustdesk_version(client: &Client, cfg: &AppConfig) -> Result<String, String> {
+    let api_url = format!("https://api.github.com/repos/{}/releases/latest", RUSTDESK_REPO);
+    if let Ok(resp) = client.get(&api_url).send() {
+        if resp.status().is_success() {
+            if let Ok(rel) = resp.json::<Value>() {
+                let pre = rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+                let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !pre && !draft {
+                    if let Some(tag) = rel.get("tag_name").and_then(|v| v.as_str()) {
+                        if let Some((ver, _)) = normalize_semver_triple(tag) {
+                            return Ok(ver);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let atom_raw = format!("https://github.com/{}/releases.atom", RUSTDESK_REPO);
+    for atom_url in build_mirror_candidates(&atom_raw, cfg) {
+        if let Ok(resp) = client.get(&atom_url).send() {
+            if resp.status().is_success() {
+                if let Ok(xml) = resp.text() {
+                    if let Some(atom) = parse_atom_releases(&xml, false) {
+                        if let Some((ver, _)) = normalize_semver_triple(&atom.tag) {
+                            return Ok(ver);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err("Failed to fetch latest RustDesk release version.".to_string())
+}
+
+pub fn check_companion_updates(
+    cfg: &AppConfig,
+    ts_installed: bool,
+    ts_local: Option<&str>,
+    rd_installed: bool,
+    rd_local: Option<&str>,
+) -> CompanionUpdateCheckResult {
+    let client = match http_client(10) {
+        Ok(c) => c,
+        Err(e) => {
+            return CompanionUpdateCheckResult {
+                tailscale: build_companion_component(
+                    "Tailscale",
+                    ts_installed,
+                    ts_local,
+                    Err(e.clone()),
+                    "https://tailscale.com/changelog",
+                ),
+                rustdesk: build_companion_component(
+                    "RustDesk",
+                    rd_installed,
+                    rd_local,
+                    Err(e),
+                    "https://github.com/rustdesk/rustdesk/releases/latest",
+                ),
+            };
+        }
+    };
+
+    let ts_latest = match client
+        .get("https://pkgs.tailscale.com/stable/?mode=json")
+        .send()
+    {
+        Ok(resp) if resp.status().is_success() => match resp.text() {
+            Ok(body) => parse_tailscale_pkgs_latest(&body)
+                .ok_or_else(|| "Failed to parse Tailscale version metadata.".to_string()),
+            Err(e) => Err(e.to_string()),
+        },
+        Ok(resp) => Err(format!("Tailscale metadata HTTP {}", resp.status().as_u16())),
+        Err(e) => Err(e.to_string()),
+    };
+
+    let rd_latest = fetch_latest_rustdesk_version(&client, cfg);
+
+    CompanionUpdateCheckResult {
+        tailscale: build_companion_component(
+            "Tailscale",
+            ts_installed,
+            ts_local,
+            ts_latest,
+            "https://tailscale.com/changelog",
+        ),
+        rustdesk: build_companion_component(
+            "RustDesk",
+            rd_installed,
+            rd_local,
+            rd_latest,
+            "https://github.com/rustdesk/rustdesk/releases/latest",
+        ),
+    }
 }
 
 pub fn check_app_update(cfg: &AppConfig) -> UpdateCheckResult {
@@ -1803,6 +1969,67 @@ mod tests {
         assert!(!res.has_update);
         assert_eq!(res.latest_version, "0.6.0-beta.7");
         assert!(res.asset_url.is_none());
+    }
+
+    #[test]
+    fn normalize_semver_triple_handles_tailscale_and_rustdesk_formats() {
+        let (s1, v1) = normalize_semver_triple("1.104.7-tfb3b9b296-g0651cc45e").unwrap();
+        let (s2, v2) = normalize_semver_triple("1.106.6").unwrap();
+        assert_eq!(s1, "1.104.7");
+        assert_eq!(s2, "1.106.6");
+        assert!(v2 > v1);
+
+        let (s3, v3) = normalize_semver_triple("1.5.3+71").unwrap();
+        let (s4, v4) = normalize_semver_triple("v1.4.9").unwrap();
+        assert_eq!(s3, "1.5.3");
+        assert_eq!(s4, "1.4.9");
+        assert!(v3 > v4);
+
+        let (_, v9) = normalize_semver_triple("1.9.9").unwrap();
+        let (_, v10) = normalize_semver_triple("1.10.0").unwrap();
+        assert!(v10 > v9);
+    }
+
+    #[test]
+    fn parse_tailscale_pkgs_latest_extracts_version() {
+        let body = r#"{"Version":"1.106.6","TarballsVersion":"1.106.6"}"#;
+        assert_eq!(
+            parse_tailscale_pkgs_latest(body).as_deref(),
+            Some("1.106.6")
+        );
+        assert!(parse_tailscale_pkgs_latest("{}").is_none());
+    }
+
+    #[test]
+    fn companion_update_comparison_skips_uninstalled_and_detects_newer() {
+        let not_inst = build_companion_component(
+            "Tailscale",
+            false,
+            None,
+            Ok("1.106.6".to_string()),
+            "https://tailscale.com/changelog",
+        );
+        assert!(!not_inst.has_update);
+
+        let outdated = build_companion_component(
+            "Tailscale",
+            true,
+            Some("1.104.7-tfb3b9b296"),
+            Ok("1.106.6".to_string()),
+            "https://tailscale.com/changelog",
+        );
+        assert!(outdated.has_update);
+        assert_eq!(outdated.current_version.as_deref(), Some("1.104.7"));
+        assert_eq!(outdated.latest_version.as_deref(), Some("1.106.6"));
+
+        let current = build_companion_component(
+            "RustDesk",
+            true,
+            Some("1.5.3+71"),
+            Ok("1.5.3".to_string()),
+            "https://github.com/rustdesk/rustdesk/releases/latest",
+        );
+        assert!(!current.has_update);
     }
 
     #[test]

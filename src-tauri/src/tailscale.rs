@@ -43,6 +43,12 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
 
+    let version = root
+        .get("Version")
+        .and_then(|v| v.as_str())
+        .map(clean_cli_version)
+        .filter(|s| !s.is_empty());
+
     let self_obj = root.get("Self").and_then(|v| v.as_object());
     let self_hostname = self_obj
         .and_then(|s| s.get("HostName"))
@@ -152,6 +158,7 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
     Ok(TailscaleStatus {
         installed: true,
         binary_path: None,
+        version,
         running,
         logged_in,
         backend_state,
@@ -161,6 +168,31 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         peers,
         error: None,
     })
+}
+
+fn clean_cli_version(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('v');
+    trimmed
+        .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+pub fn detect_tailscale_version(bin: &str) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("version");
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next().unwrap_or("");
+    let ver = clean_cli_version(first);
+    if ver.is_empty() || !ver.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        None
+    } else {
+        Some(ver)
+    }
 }
 
 fn query_status_once(bin: &str, cfg: &AppConfig) -> TailscaleStatus {
@@ -174,6 +206,9 @@ fn query_status_once(bin: &str, cfg: &AppConfig) -> TailscaleStatus {
             match parse_status_json(&stdout, cfg) {
                 Ok(mut st) => {
                     st.binary_path = Some(bin.to_string());
+                    if st.version.is_none() {
+                        st.version = detect_tailscale_version(bin);
+                    }
                     st
                 }
                 Err(e) => TailscaleStatus {
@@ -234,14 +269,19 @@ pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
     };
 
     let first = query_status_once(&bin, cfg);
-    if !first.running
+    let mut res = if !first.running
         && first.backend_state != "NeedsLogin"
         && first.backend_state != "Starting"
     {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        return query_status_once(&bin, cfg);
+        query_status_once(&bin, cfg)
+    } else {
+        first
+    };
+    if res.version.is_none() {
+        res.version = detect_tailscale_version(&bin);
     }
-    first
+    res
 }
 
 pub fn parse_ping_output(ip: &str, raw: &str) -> PingResult {

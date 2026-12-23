@@ -110,9 +110,25 @@ export interface DownloadProgressEvent {
   message: string | null;
 }
 
+export interface CompanionComponentUpdate {
+  name: string;
+  installed: boolean;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releasePageUrl: string;
+  error: string | null;
+}
+
+export interface CompanionUpdateCheckResult {
+  tailscale: CompanionComponentUpdate;
+  rustdesk: CompanionComponentUpdate;
+}
+
 export interface TailscaleStatus {
   installed: boolean;
   binaryPath: string | null;
+  version: string | null;
   running: boolean;
   loggedIn: boolean;
   backendState: string;
@@ -135,6 +151,7 @@ export interface RustDeskServerConfig {
 export interface RustDeskStatus {
   installed: boolean;
   binaryPath: string | null;
+  version: string | null;
   serviceRunning: boolean;
   directIpEnabled: boolean;
   directAccessPort: number | null;
