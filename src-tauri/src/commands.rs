@@ -9,7 +9,7 @@ use crate::models::{
     SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint, SshConnectRequest,
     SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
     SystemHealthResult, TailscaleStatus, TcpEndpointProbeResult, TcpEndpointTarget,
-    TransferRequest, UpdateCheckResult,
+    TransferRequest, UpdateCheckResult, UserAccessPolicy, UserAccessStatus,
     VaultLockPolicy, VaultSnapshot,
 };
 use crate::local_fs;
@@ -1011,6 +1011,20 @@ pub async fn pick_local_folder(initial_dir: Option<String>) -> Option<String> {
         .await
         .ok()
         .flatten()
+}
+
+#[tauri::command]
+pub async fn get_user_access_status() -> Result<UserAccessStatus, String> {
+    tauri::async_runtime::spawn_blocking(platform::get_user_access_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn apply_user_access_policy(policy: UserAccessPolicy) -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || platform::apply_user_access_policy(policy))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

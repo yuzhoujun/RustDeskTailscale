@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.0-beta.8",
+    "version": "0.6.0-beta.9",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -655,5 +655,17 @@
   "settings.updates.interval_24h": "每 24 小时",
   "settings.updates.interval_7d": "每 7 天",
   "ft.rd_headless_tip": "无物理显示器或未登录物理桌面（RustDesk 传输需要插屏或 HDMI/DP 诱骗器，建议改用 SFTP）。",
-  "dashboard.btn.files_headless_tip": "SSH 未开放且无物理显示器（RustDesk 传输需要插屏/诱骗器，或先开启 OpenSSH）。"
+  "dashboard.btn.files_headless_tip": "SSH 未开放且无物理显示器（RustDesk 传输需要插屏/诱骗器，或先开启 OpenSSH）。",
+  "settings.adv.access_title": "多用户访问限制（需管理员授权）",
+  "settings.adv.access_desc": "在多用户电脑/服务器上，限定仅白名单内的系统用户可启动本软件及查看应用图标。",
+  "settings.adv.access_badge_on": "仅限 {count} 位用户",
+  "settings.adv.access_badge_off": "所有系统用户可用",
+  "settings.adv.access_enable": "启用允许使用的系统用户白名单",
+  "settings.adv.access_users_label": "允许使用的系统用户（默认勾选当前登录用户）",
+  "settings.adv.access_current_tag": "当前用户",
+  "settings.adv.access_extra_ph": "手动补充用户名（可选，逗号分隔）",
+  "settings.adv.access_restrict_shortcuts": "同时限制桌面 / 应用菜单快捷方式对其他用户的可见性",
+  "settings.adv.access_btn_apply": "应用权限限制（需管理员授权）",
+  "settings.adv.access_empty_err": "请至少勾选或填写一位允许使用的系统用户。",
+  "settings.adv.access_policy_path": "策略文件"
 }

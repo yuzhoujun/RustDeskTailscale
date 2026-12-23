@@ -260,6 +260,11 @@ pub fn run() {
         std::process::exit(exit_code);
     }
 
+    if let Err(msg) = platform::enforce_user_access_on_startup() {
+        eprintln!("{}", msg);
+        std::process::exit(13);
+    }
+
     let args: Vec<String> = std::env::args().collect();
     let start_in_tray = args.iter().any(|a| a == "--tray");
 
@@ -437,6 +442,8 @@ pub fn run() {
             commands::local_fs_exists,
             commands::get_default_download_dir,
             commands::pick_local_folder,
+            commands::get_user_access_status,
+            commands::apply_user_access_policy,
             commands::local_fs_open_folder,
             commands::sftp_start_transfer,
             commands::sftp_pause_transfer,

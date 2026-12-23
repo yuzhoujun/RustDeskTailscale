@@ -937,6 +937,37 @@ pub struct TcpEndpointProbeResult {
     pub latency_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserAccessPolicy {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allowed_users: Vec<String>,
+    #[serde(default = "default_true")]
+    pub restrict_shortcuts: bool,
+}
+
+impl Default for UserAccessPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allowed_users: Vec::new(),
+            restrict_shortcuts: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserAccessStatus {
+    pub supported: bool,
+    pub current_user: String,
+    pub system_users: Vec<String>,
+    pub policy: UserAccessPolicy,
+    pub policy_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferProgressEvent {

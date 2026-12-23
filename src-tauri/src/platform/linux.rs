@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
     ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, OpenSshStatus,
-    PowerHealthStatus, RdpServerStatus, RustDeskDeployOptions, RustDeskStatus,
+    PowerHealthStatus, RdpServerStatus, RustDeskDeployOptions, RustDeskStatus, UserAccessPolicy,
 };
 use crate::rustdesk_toml;
 use crate::updater;
@@ -929,13 +929,181 @@ pub fn is_system_tray_available() -> bool {
     false
 }
 
+pub fn current_os_username() -> String {
+    if let Ok(out) = Command::new("id").arg("-un").output() {
+        if out.status.success() {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    std::env::var("USER").unwrap_or_default().trim().to_string()
+}
+
+pub fn list_system_users() -> Vec<String> {
+    let mut users = Vec::new();
+    if let Ok(raw) = fs::read_to_string("/etc/passwd") {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split(':').collect();
+            if parts.len() < 7 {
+                continue;
+            }
+            let name = parts[0].trim();
+            let uid = parts[2].trim().parse::<u32>().unwrap_or(0);
+            let shell = parts[6].trim();
+            if uid >= 1000
+                && uid < 65534
+                && !shell.ends_with("/nologin")
+                && !shell.ends_with("/false")
+                && !name.is_empty()
+                && !users.iter().any(|u: &String| u == name)
+            {
+                users.push(name.to_string());
+            }
+        }
+    }
+    users.sort();
+    users
+}
+
+pub fn show_access_denied_dialog(user: &str) {
+    let msg = format!(
+        "当前系统用户 \"{}\" 无权启动 RustDeskTailscale。请联系管理员将此账户加入白名单。",
+        user
+    );
+    let ok = Command::new("zenity")
+        .args(["--error", "--title=RustDeskTailscale", "--text", &msg])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        let _ = Command::new("kdialog")
+            .args(["--title", "RustDeskTailscale", "--error", &msg])
+            .status();
+    }
+}
+
+fn build_linux_access_shell_script(policy: &UserAccessPolicy) -> String {
+    let policy_json = serde_json::to_string_pretty(policy).unwrap_or_else(|_| "{}".to_string());
+    let policy_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        policy_json.as_bytes(),
+    );
+    let mut script = format!(
+        "mkdir -p /etc/rustdesk-tailscale\n\
+printf '%s' '{b64}' | base64 -d > /etc/rustdesk-tailscale/allowed-users.json\n\
+chown root:root /etc/rustdesk-tailscale/allowed-users.json\n\
+chmod 0644 /etc/rustdesk-tailscale/allowed-users.json\n\
+TARGETS=''\n\
+for b in /usr/bin/rustdesk-tailscale /usr/bin/RustDeskTailscale; do\n\
+  [ -f \"$b\" ] && TARGETS=\"$TARGETS $b\"\n\
+done\n\
+DESKTOPS=''\n\
+for d in /usr/share/applications/*RustDeskTailscale*.desktop /usr/share/applications/*rustdesk-tailscale*.desktop; do\n\
+  [ -f \"$d\" ] && DESKTOPS=\"$DESKTOPS $d\"\n\
+done\n",
+        b64 = policy_b64
+    );
+
+    if policy.enabled {
+        let members = policy.allowed_users.join(",");
+        script.push_str(&format!(
+            "groupadd -f rustdesktailscale\n\
+if command -v gpasswd >/dev/null 2>&1; then gpasswd -M '{members}' rustdesktailscale || true; fi\n\
+for b in $TARGETS; do\n\
+  chown root:rustdesktailscale \"$b\"\n\
+  chmod 0750 \"$b\"\n\
+  if command -v setfacl >/dev/null 2>&1; then\n\
+    setfacl -b \"$b\" || true\n",
+            members = members
+        ));
+        for u in &policy.allowed_users {
+            script.push_str(&format!(
+                "    setfacl -m 'u:{u}:rx' \"$b\" || true\n",
+                u = u
+            ));
+        }
+        script.push_str("  fi\ndone\n");
+
+        if policy.restrict_shortcuts {
+            script.push_str(
+                "for d in $DESKTOPS; do\n\
+  chown root:rustdesktailscale \"$d\"\n\
+  chmod 0640 \"$d\"\n\
+  if command -v setfacl >/dev/null 2>&1; then\n\
+    setfacl -b \"$d\" || true\n",
+            );
+            for u in &policy.allowed_users {
+                script.push_str(&format!(
+                    "    setfacl -m 'u:{u}:r' \"$d\" || true\n",
+                    u = u
+                ));
+            }
+            script.push_str("  fi\ndone\n");
+        } else {
+            script.push_str(
+                "for d in $DESKTOPS; do\n\
+  chown root:root \"$d\"\n\
+  chmod 0644 \"$d\"\n\
+  if command -v setfacl >/dev/null 2>&1; then setfacl -b \"$d\" || true; fi\n\
+done\n",
+            );
+        }
+    } else {
+        script.push_str(
+            "for b in $TARGETS; do\n\
+  chown root:root \"$b\"\n\
+  chmod 0755 \"$b\"\n\
+  if command -v setfacl >/dev/null 2>&1; then setfacl -b \"$b\" || true; fi\n\
+done\n\
+for d in $DESKTOPS; do\n\
+  chown root:root \"$d\"\n\
+  chmod 0644 \"$d\"\n\
+  if command -v setfacl >/dev/null 2>&1; then setfacl -b \"$d\" || true; fi\n\
+done\n",
+        );
+    }
+
+    script.push_str(
+        "if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n",
+    );
+    script
+}
+
+pub fn apply_user_access_policy(policy: &UserAccessPolicy) -> ActionResult {
+    let script = build_linux_access_shell_script(policy);
+    let res = run_elevated_shell(&script);
+    if res.success {
+        ActionResult::ok(
+            if policy.enabled {
+                "User access restriction applied."
+            } else {
+                "User access restriction disabled."
+            },
+            None,
+        )
+    } else {
+        res
+    }
+}
+
 /// Installs/upgrades a downloaded local `.deb` package in-place using app-branded `pkexec`.
 pub fn install_local_deb_package(deb_path: &Path) -> ActionResult {
     let escaped = deb_path.to_string_lossy().replace('\'', "'\\''");
-    let cmd = format!(
+    let mut cmd = format!(
         "dpkg -i '{deb}' || (apt-get update && apt-get install -f -y)",
         deb = escaped
     );
+    let policy = super::load_user_access_policy();
+    if policy.enabled {
+        cmd.push('\n');
+        cmd.push_str(&build_linux_access_shell_script(&policy));
+    }
     let res = run_elevated_shell(&cmd);
     if res.success {
         ActionResult::ok("Package upgraded successfully.", None)

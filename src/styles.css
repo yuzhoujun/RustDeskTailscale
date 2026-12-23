@@ -2871,6 +2871,36 @@ tbody tr:last-child td {
   }
 }
 
+/* v0.6.0-beta.9 Multi-user access whitelist chips */
+.access-user-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.access-user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.access-user-chip.selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--bg));
+}
+
+.access-user-chip input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
 .ft-row:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }

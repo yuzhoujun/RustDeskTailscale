@@ -48,6 +48,7 @@ import type {
   TcpEndpointProbeResult,
   TransferDefaultPref,
   UpdateCheckResult,
+  UserAccessStatus,
   VaultLockPolicy,
   VaultSnapshot,
 } from "./types";
@@ -137,6 +138,14 @@ interface UiState {
   rdpInstalling: boolean;
   rdpTailscaleOnlyFw: boolean;
   localSshKeys: string[];
+  userAccess: UserAccessStatus | null;
+  userAccessDraft: {
+    enabled: boolean;
+    allowedUsers: string[];
+    restrictShortcuts: boolean;
+    extraUsers: string;
+  } | null;
+  userAccessApplying: boolean;
   headlessConfirmPeer: PeerInfo | null;
   aliasModal: { key: string; original: string } | null;
   vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
@@ -230,6 +239,9 @@ const state: UiState = {
   rdpInstalling: false,
   rdpTailscaleOnlyFw: true,
   localSshKeys: [],
+  userAccess: null,
+  userAccessDraft: null,
+  userAccessApplying: false,
   headlessConfirmPeer: null,
   aliasModal: null,
   vaultModal: null,
@@ -2558,6 +2570,104 @@ function renderEnvOverviewCards(): string {
   `;
 }
 
+function syncUserAccessDraft(status: UserAccessStatus) {
+  state.userAccess = status;
+  const initialUsers =
+    status.policy.allowedUsers.length > 0
+      ? [...status.policy.allowedUsers]
+      : status.currentUser
+      ? [status.currentUser]
+      : [];
+  state.userAccessDraft = {
+    enabled: status.policy.enabled,
+    allowedUsers: initialUsers,
+    restrictShortcuts: status.policy.restrictShortcuts ?? true,
+    extraUsers: "",
+  };
+}
+
+async function loadUserAccessStatus() {
+  try {
+    const st = await invoke<UserAccessStatus>("get_user_access_status");
+    syncUserAccessDraft(st);
+    if (state.tab === "settings" && state.settingsSection === "advanced") render();
+  } catch {
+    // Ignore transient read error
+  }
+}
+
+function renderUserAccessCard(): string {
+  const st = state.userAccess;
+  const draft = state.userAccessDraft;
+  const activeCount = st?.policy.enabled ? st.policy.allowedUsers.length : 0;
+  const badgeHtml = !st
+    ? `<span class="badge badge-muted">...</span>`
+    : st.policy.enabled
+    ? `<span class="badge badge-ok">${escapeHtml(t("settings.adv.access_badge_on", { count: activeCount }))}</span>`
+    : `<span class="badge badge-muted">${escapeHtml(t("settings.adv.access_badge_off"))}</span>`;
+
+  if (!st || !draft) {
+    return `
+      <div class="panel-card">
+        <div class="panel-head">
+          <h2 class="panel-title">${escapeHtml(t("settings.adv.access_title"))}</h2>
+          ${badgeHtml}
+        </div>
+        <p class="panel-desc">${escapeHtml(t("settings.adv.access_desc"))}</p>
+      </div>
+    `;
+  }
+
+  const allUsers = Array.from(new Set([...st.systemUsers, ...draft.allowedUsers]));
+  const chipsHtml = allUsers
+    .map((u) => {
+      const checked = draft.allowedUsers.includes(u);
+      const isCur = u === st.currentUser;
+      return `
+        <label class="access-user-chip ${checked ? "selected" : ""}">
+          <input type="checkbox" data-access-user="${escapeHtml(u)}" ${checked ? "checked" : ""} />
+          <span class="mono">${escapeHtml(u)}</span>
+          ${isCur ? `<span class="badge badge-muted" style="font-size:10px">${escapeHtml(t("settings.adv.access_current_tag"))}</span>` : ""}
+        </label>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("settings.adv.access_title"))}</h2>
+        ${badgeHtml}
+      </div>
+      <p class="panel-desc">${escapeHtml(t("settings.adv.access_desc"))}</p>
+      <label class="check-row">
+        <input type="checkbox" id="set-access-enabled" ${draft.enabled ? "checked" : ""} />
+        <span>${escapeHtml(t("settings.adv.access_enable"))}</span>
+      </label>
+      <div class="${draft.enabled ? "" : "hidden"}" id="set-access-options" style="display:flex;flex-direction:column;gap:10px;padding-left:2px">
+        <div class="field">
+          <label>${escapeHtml(t("settings.adv.access_users_label"))}</label>
+          <div class="access-user-grid">${chipsHtml}</div>
+        </div>
+        <div class="field" style="max-width:360px">
+          <input id="set-access-extra" type="text" value="${escapeHtml(draft.extraUsers)}" placeholder="${escapeHtml(t("settings.adv.access_extra_ph"))}" />
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="set-access-shortcuts" ${draft.restrictShortcuts ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.adv.access_restrict_shortcuts"))}</span>
+        </label>
+      </div>
+      <div class="runtime-pill">
+        <span style="color:var(--text-muted)">${escapeHtml(t("settings.adv.access_policy_path"))}</span>
+        <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(st.policyPath)}</span>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="btn btn-primary" data-action="apply-user-access" ${state.userAccessApplying ? "disabled" : ""}>${btnContent(state.userAccessApplying, t("settings.adv.access_btn_apply"))}</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderAdvancedDownloadCard(): string {
   const globalVal = state.config.sftpDownloadDir ?? "";
   const effectiveDefault = state.defaultDownloadDir || "";
@@ -2795,6 +2905,7 @@ function renderSettings(): string {
   } else if (sec === "advanced") {
     const rt = state.runtime;
     sectionHtml = `
+      ${renderUserAccessCard()}
       ${renderAdvancedDownloadCard()}
       <div class="panel-card">
         <h2 class="panel-title">${escapeHtml(t("settings.adv.dirs_title"))}</h2>
@@ -2822,7 +2933,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.8")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.9")} • MIT</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3436,7 +3547,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.8")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.9")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3934,6 +4045,9 @@ function bindEvents() {
           });
         }
       }
+      if (sec === "advanced") {
+        void loadUserAccessStatus();
+      }
       if (sec === "vault") {
         void invoke<DetectedEditor[]>("detect_external_editors")
     .then((list) => {
@@ -3963,6 +4077,44 @@ function bindEvents() {
     state.sidebarCollapsed = setSidebarDef.checked;
     await saveConfig({ ...state.config, sidebarCollapsed: setSidebarDef.checked }, true);
     render();
+  });
+
+  // Settings → Advanced: Multi-user access whitelist
+  const setAccessEnabled = document.getElementById("set-access-enabled") as HTMLInputElement | null;
+  setAccessEnabled?.addEventListener("change", () => {
+    if (!state.userAccessDraft) return;
+    state.userAccessDraft.enabled = setAccessEnabled.checked;
+    if (
+      setAccessEnabled.checked &&
+      state.userAccessDraft.allowedUsers.length === 0 &&
+      state.userAccess?.currentUser
+    ) {
+      state.userAccessDraft.allowedUsers = [state.userAccess.currentUser];
+    }
+    render();
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-access-user]").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      if (!state.userAccessDraft) return;
+      const u = chk.dataset.accessUser ?? "";
+      if (!u) return;
+      if (chk.checked) {
+        if (!state.userAccessDraft.allowedUsers.includes(u)) {
+          state.userAccessDraft.allowedUsers.push(u);
+        }
+      } else {
+        state.userAccessDraft.allowedUsers = state.userAccessDraft.allowedUsers.filter((x) => x !== u);
+      }
+      chk.closest(".access-user-chip")?.classList.toggle("selected", chk.checked);
+    });
+  });
+  const setAccessExtra = document.getElementById("set-access-extra") as HTMLInputElement | null;
+  setAccessExtra?.addEventListener("input", () => {
+    if (state.userAccessDraft) state.userAccessDraft.extraUsers = setAccessExtra.value;
+  });
+  const setAccessShortcuts = document.getElementById("set-access-shortcuts") as HTMLInputElement | null;
+  setAccessShortcuts?.addEventListener("change", () => {
+    if (state.userAccessDraft) state.userAccessDraft.restrictShortcuts = setAccessShortcuts.checked;
   });
 
   // Settings → Advanced: SFTP side-pane download preferences
@@ -4574,6 +4726,39 @@ function bindEvents() {
       }
       if (action === "open-locales") {
         await invoke("open_locales_dir");
+        return;
+      }
+      if (action === "apply-user-access") {
+        if (!state.userAccessDraft) return;
+        const extra = state.userAccessDraft.extraUsers
+          .split(/[,，]/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+        const merged = Array.from(new Set([...state.userAccessDraft.allowedUsers, ...extra]));
+        if (state.userAccessDraft.enabled && merged.length === 0) {
+          showToast(t("settings.adv.access_empty_err"), true);
+          return;
+        }
+        state.userAccessApplying = true;
+        render();
+        try {
+          const res = await invoke<ActionResult>("apply_user_access_policy", {
+            policy: {
+              enabled: state.userAccessDraft.enabled,
+              allowedUsers: merged,
+              restrictShortcuts: state.userAccessDraft.restrictShortcuts,
+            },
+          });
+          await handleActionResult(res, false);
+          if (res.success) {
+            await loadUserAccessStatus();
+          }
+        } catch (err) {
+          showToast(String(err), true);
+        } finally {
+          state.userAccessApplying = false;
+          render();
+        }
         return;
       }
       if (action === "open-config-dir") {

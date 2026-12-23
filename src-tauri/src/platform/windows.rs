@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
     ActionResult, AppConfig, DownloadProgressEvent, FirewallStatus, OpenSshStatus,
-    PowerHealthStatus, RdpServerStatus, RustDeskDeployOptions, RustDeskStatus,
+    PowerHealthStatus, RdpServerStatus, RustDeskDeployOptions, RustDeskStatus, UserAccessPolicy,
 };
 use crate::rustdesk_toml;
 use crate::tailscale::configure_hidden_command;
@@ -1386,6 +1386,128 @@ pub fn open_folder(path: &Path) -> ActionResult {
 
 pub fn is_system_tray_available() -> bool {
     true
+}
+
+pub fn current_os_username() -> String {
+    let mut cmd = Command::new("whoami");
+    configure_hidden_command(&mut cmd);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Some(name) = raw.rsplit('\\').next() {
+                if !name.trim().is_empty() {
+                    return name.trim().to_string();
+                }
+            }
+        }
+    }
+    std::env::var("USERNAME")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+pub fn list_system_users() -> Vec<String> {
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-Command",
+        "Get-LocalUser | Where-Object { $_.Enabled } | Select-Object -ExpandProperty Name",
+    ]);
+    configure_hidden_command(&mut cmd);
+    let mut users = Vec::new();
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let u = line.trim();
+                if !u.is_empty() && !users.iter().any(|x: &String| x.eq_ignore_ascii_case(u)) {
+                    users.push(u.to_string());
+                }
+            }
+        }
+    }
+    users.sort();
+    users
+}
+
+pub fn show_access_denied_dialog(user: &str) {
+    let escaped = user.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         [System.Windows.Forms.MessageBox]::Show(\
+           'OS user \"{u}\" is not authorized to launch RustDeskTailscale. Ask an administrator to add this account to the whitelist.', \
+           'RustDeskTailscale', 'OK', 'Error') | Out-Null",
+        u = escaped
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+    configure_hidden_command(&mut cmd);
+    let _ = cmd.status();
+}
+
+pub fn apply_user_access_policy(policy: &UserAccessPolicy) -> ActionResult {
+    let policy_json = serde_json::to_string_pretty(policy).unwrap_or_else(|_| "{}".to_string());
+    let policy_escaped = policy_json.replace('\'', "''");
+    let exe_dir_str = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+        .unwrap_or_default()
+        .replace('\'', "''");
+    let users_ps = policy
+        .allowed_users
+        .iter()
+        .map(|u| format!("'{}'", u.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let enabled_ps = if policy.enabled { "$true" } else { "$false" };
+    let restrict_sc_ps = if policy.restrict_shortcuts { "$true" } else { "$false" };
+
+    let script = format!(
+        r#"$policyDir = 'C:\ProgramData\RustDeskTailscale'
+$policyPath = Join-Path $policyDir 'allowed-users.json'
+New-Item -ItemType Directory -Force -Path $policyDir | Out-Null
+@'
+{policy_json}
+'@ | Set-Content -Path $policyPath -Encoding UTF8
+icacls $policyDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
+
+$enabled = {enabled}
+$restrictSc = {restrict_sc}
+$allowed = @({users})
+$exeDir = '{exe_dir}'
+$isProgramFiles = $exeDir -and ($exeDir.ToLower().Contains('\program files'))
+
+if ($isProgramFiles -and (Test-Path -LiteralPath $exeDir)) {{
+    if ($enabled) {{
+        $args = @($exeDir, '/inheritance:r', '/grant:r', 'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F')
+        foreach ($u in $allowed) {{ $args += "$($u):(OI)(CI)RX" }}
+        & icacls @args | Out-Null
+    }} else {{
+        & icacls $exeDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX' | Out-Null
+    }}
+}}
+
+$shortcuts = @()
+$shortcuts += Get-ChildItem -Path 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs' -Filter 'RustDeskTailscale*' -ErrorAction SilentlyContinue
+$shortcuts += Get-ChildItem -Path 'C:\Users\Public\Desktop' -Filter 'RustDeskTailscale*.lnk' -ErrorAction SilentlyContinue
+foreach ($sc in $shortcuts) {{
+    if ($enabled -and $restrictSc) {{
+        $args = @($sc.FullName, '/inheritance:r', '/grant:r', 'SYSTEM:F', 'Administrators:F')
+        foreach ($u in $allowed) {{ $args += "$($u):R" }}
+        & icacls @args | Out-Null
+    }} else {{
+        & icacls $sc.FullName /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' 'Users:R' | Out-Null
+    }}
+}}
+Write-Result $true $(if ($enabled) {{ 'User access restriction applied.' }} else {{ 'User access restriction disabled.' }}) $null"#,
+        policy_json = policy_escaped,
+        enabled = enabled_ps,
+        restrict_sc = restrict_sc_ps,
+        users = users_ps,
+        exe_dir = exe_dir_str
+    );
+
+    run_elevated_powershell(&script)
 }
 
 #[cfg(test)]

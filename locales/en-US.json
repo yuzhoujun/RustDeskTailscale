@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.0-beta.8",
+    "version": "0.6.0-beta.9",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -655,5 +655,17 @@
   "settings.updates.interval_24h": "Every 24h",
   "settings.updates.interval_7d": "Every 7d",
   "ft.rd_headless_tip": "No active physical display/console session (RustDesk transfer requires a monitor or HDMI/DP dummy plug; use SFTP instead).",
-  "dashboard.btn.files_headless_tip": "SSH closed and no physical display detected (RustDesk transfer requires a monitor/dummy plug or enable OpenSSH)."
+  "dashboard.btn.files_headless_tip": "SSH closed and no physical display detected (RustDesk transfer requires a monitor/dummy plug or enable OpenSSH).",
+  "settings.adv.access_title": "Multi-User Access Restriction",
+  "settings.adv.access_desc": "Restrict which OS accounts can launch this system-wide installation and see its app shortcuts.",
+  "settings.adv.access_badge_on": "{count} allowed user(s)",
+  "settings.adv.access_badge_off": "All OS users",
+  "settings.adv.access_enable": "Enable OS user whitelist",
+  "settings.adv.access_users_label": "Allowed OS users (current user is selected by default)",
+  "settings.adv.access_current_tag": "current",
+  "settings.adv.access_extra_ph": "Add username (optional, comma-separated)",
+  "settings.adv.access_restrict_shortcuts": "Also hide desktop / application menu shortcuts from other users",
+  "settings.adv.access_btn_apply": "Apply Restriction (Admin)",
+  "settings.adv.access_empty_err": "Select at least one allowed OS user.",
+  "settings.adv.access_policy_path": "Policy File"
 }

@@ -585,6 +585,20 @@ export interface TcpEndpointProbeResult {
   latencyMs: number | null;
 }
 
+export interface UserAccessPolicy {
+  enabled: boolean;
+  allowedUsers: string[];
+  restrictShortcuts: boolean;
+}
+
+export interface UserAccessStatus {
+  supported: boolean;
+  currentUser: string;
+  systemUsers: string[];
+  policy: UserAccessPolicy;
+  policyPath: string;
+}
+
 export interface ActiveSshSessionSummary {
   id: string;
   label: string;

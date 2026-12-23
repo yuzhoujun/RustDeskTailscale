@@ -1,6 +1,6 @@
 use crate::models::{
     ActionResult, AppConfig, FirewallStatus, OpenSshStatus, PowerHealthStatus, RdpServerStatus,
-    RustDeskDeployOptions, RustDeskStatus,
+    RustDeskDeployOptions, RustDeskStatus, UserAccessPolicy,
 };
 use crate::rustdesk_toml;
 use std::fs;
@@ -347,4 +347,59 @@ pub fn open_folder(path: &Path) -> ActionResult {
         Ok(_) => ActionResult::ok("Opened folder.", None),
         Err(e) => ActionResult::err("Failed to open folder.", Some(e.to_string())),
     }
+}
+
+pub fn current_os_username() -> String {
+    if let Ok(out) = Command::new("id").arg("-un").output() {
+        if out.status.success() {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    std::env::var("USER").unwrap_or_default().trim().to_string()
+}
+
+pub fn list_system_users() -> Vec<String> {
+    let mut users = Vec::new();
+    if let Ok(out) = Command::new("dscl").args([".", "-list", "/Users", "UniqueID"]).output() {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut it = line.split_whitespace();
+                let (Some(name), Some(uid_s)) = (it.next(), it.next()) else {
+                    continue;
+                };
+                if let Ok(uid) = uid_s.parse::<u32>() {
+                    if uid >= 500 && !name.starts_with('_') {
+                        users.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    users.sort();
+    users
+}
+
+pub fn show_access_denied_dialog(user: &str) {
+    let escaped = user.replace('"', "'");
+    let script = format!(
+        "display alert \"RustDeskTailscale\" message \"OS user {} is not authorized to launch this application.\" as critical",
+        escaped
+    );
+    let _ = Command::new("osascript").args(["-e", &script]).status();
+}
+
+pub fn apply_user_access_policy(policy: &UserAccessPolicy) -> ActionResult {
+    let json = serde_json::to_string_pretty(policy).unwrap_or_else(|_| "{}".to_string());
+    let b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        json.as_bytes(),
+    );
+    let script = format!(
+        "mkdir -p '/Library/Application Support/RustDeskTailscale' && printf '%s' '{}' | base64 -d > '/Library/Application Support/RustDeskTailscale/allowed-users.json' && chmod 0644 '/Library/Application Support/RustDeskTailscale/allowed-users.json'",
+        b64
+    );
+    run_elevated_shell(&script)
 }

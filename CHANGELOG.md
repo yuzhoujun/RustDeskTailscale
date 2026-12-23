@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.9] - 2026-12-23
+
+### Added
+- **Multi-User Access Whitelist & Shortcut Visibility Restriction (`Settings → Advanced`)**:
+  - Added a system-wide read-only policy file (`/etc/rustdesk-tailscale/allowed-users.json` on Linux, `C:\ProgramData\RustDeskTailscale\allowed-users.json` on Windows, `/Library/Application Support/RustDeskTailscale/allowed-users.json` on macOS) verified at early startup using the real OS username (`id -un` / `whoami`).
+  - Defaults to pre-selecting the current login user and enabling **Also hide desktop / application menu shortcuts from other users**.
+  - On **Linux**, applies elevated group (`rustdesktailscale`) + `chmod 0750` + `setfacl` on system binaries and `0640` + `setfacl` on `/usr/share/applications/*.desktop` (plus `update-desktop-database`), and automatically re-applies restrictions after in-app `.deb` upgrades.
+  - On **Windows**, applies elevated `icacls` restrictions to `Program Files` install directory and public Start Menu / Desktop shortcuts (`C:\ProgramData\Microsoft\Windows\Start Menu\Programs` & `C:\Users\Public\Desktop`).
+
 ## [0.6.0-beta.8] - 2026-12-23
 
 ### Fixed

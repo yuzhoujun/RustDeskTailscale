@@ -1,6 +1,6 @@
 use crate::models::{
     ActionResult, AppConfig, FirewallStatus, OpenSshStatus, PowerHealthStatus, RdpServerStatus,
-    RustDeskDeployOptions, RustDeskStatus,
+    RustDeskDeployOptions, RustDeskStatus, UserAccessPolicy, UserAccessStatus,
 };
 use tauri::AppHandle;
 
@@ -193,6 +193,131 @@ pub fn is_system_tray_available() -> bool {
     imp::is_system_tray_available()
 }
 
+pub fn policy_file_path() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        std::path::PathBuf::from(r"C:\ProgramData\RustDeskTailscale\allowed-users.json")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::path::PathBuf::from("/etc/rustdesk-tailscale/allowed-users.json")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::path::PathBuf::from(
+            "/Library/Application Support/RustDeskTailscale/allowed-users.json",
+        )
+    }
+}
+
+pub fn sanitize_allowed_users(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let u = item.trim();
+        if u.is_empty() || u.len() > 64 {
+            continue;
+        }
+        let valid = u.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == '.'
+                || c == '_'
+                || c == '-'
+                || (cfg!(target_os = "windows") && c == ' ')
+        });
+        if !valid {
+            continue;
+        }
+        let exists = if cfg!(target_os = "windows") {
+            out.iter().any(|x: &String| x.eq_ignore_ascii_case(u))
+        } else {
+            out.iter().any(|x: &String| x == u)
+        };
+        if !exists {
+            out.push(u.to_string());
+        }
+    }
+    out
+}
+
+pub fn is_user_allowed(policy: &UserAccessPolicy, current_user: &str) -> bool {
+    if !policy.enabled {
+        return true;
+    }
+    let cur = current_user.trim();
+    if cur.is_empty() {
+        return false;
+    }
+    #[cfg(not(target_os = "windows"))]
+    if cur == "root" {
+        return true;
+    }
+    if cfg!(target_os = "windows") {
+        policy
+            .allowed_users
+            .iter()
+            .any(|u| u.eq_ignore_ascii_case(cur))
+    } else {
+        policy.allowed_users.iter().any(|u| u == cur)
+    }
+}
+
+pub fn load_user_access_policy() -> UserAccessPolicy {
+    let path = policy_file_path();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return UserAccessPolicy::default();
+    };
+    serde_json::from_str::<UserAccessPolicy>(&raw).unwrap_or_default()
+}
+
+pub fn get_user_access_status() -> UserAccessStatus {
+    let current_user = imp::current_os_username();
+    let mut system_users = imp::list_system_users();
+    if !current_user.is_empty() {
+        let has_cur = if cfg!(target_os = "windows") {
+            system_users
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&current_user))
+        } else {
+            system_users.iter().any(|u| u == &current_user)
+        };
+        if !has_cur {
+            system_users.insert(0, current_user.clone());
+        }
+    }
+    UserAccessStatus {
+        supported: true,
+        current_user,
+        system_users,
+        policy: load_user_access_policy(),
+        policy_path: policy_file_path().to_string_lossy().to_string(),
+    }
+}
+
+pub fn apply_user_access_policy(mut policy: UserAccessPolicy) -> ActionResult {
+    policy.allowed_users = sanitize_allowed_users(&policy.allowed_users);
+    if policy.enabled && policy.allowed_users.is_empty() {
+        return ActionResult::err("Select at least one allowed OS user.", None);
+    }
+    imp::apply_user_access_policy(&policy)
+}
+
+pub fn enforce_user_access_on_startup() -> Result<(), String> {
+    let policy = load_user_access_policy();
+    if !policy.enabled {
+        return Ok(());
+    }
+    let current_user = imp::current_os_username();
+    if is_user_allowed(&policy, &current_user) {
+        return Ok(());
+    }
+    let msg = format!(
+        "Access denied: OS user '{}' is not authorized to launch RustDeskTailscale.",
+        current_user
+    );
+    imp::show_access_denied_dialog(&current_user);
+    Err(msg)
+}
+
 #[cfg(target_os = "linux")]
 pub fn install_local_deb_package(deb_path: &std::path::Path) -> ActionResult {
     imp::install_local_deb_package(deb_path)
@@ -201,6 +326,59 @@ pub fn install_local_deb_package(deb_path: &std::path::Path) -> ActionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_allowed_users_filters_unsafe_chars() {
+        let raw = vec![
+            "alice".to_string(),
+            " bob ".to_string(),
+            "bad;rm -rf".to_string(),
+            "../root".to_string(),
+            "alice".to_string(),
+            "".to_string(),
+            "dev-user_1.2".to_string(),
+        ];
+        let clean = sanitize_allowed_users(&raw);
+        assert_eq!(clean, vec!["alice", "bob", "dev-user_1.2"]);
+    }
+
+    #[test]
+    fn is_user_allowed_enforces_whitelist_and_allows_root() {
+        let disabled = UserAccessPolicy {
+            enabled: false,
+            allowed_users: vec!["alice".to_string()],
+            restrict_shortcuts: true,
+        };
+        assert!(is_user_allowed(&disabled, "bob"));
+
+        let enabled = UserAccessPolicy {
+            enabled: true,
+            allowed_users: vec!["alice".to_string()],
+            restrict_shortcuts: true,
+        };
+        assert!(is_user_allowed(&enabled, "alice"));
+        assert!(!is_user_allowed(&enabled, "bob"));
+        #[cfg(not(target_os = "windows"))]
+        assert!(is_user_allowed(&enabled, "root"));
+    }
+
+    #[test]
+    fn user_access_policy_defaults_and_roundtrip() {
+        let def = UserAccessPolicy::default();
+        assert!(!def.enabled);
+        assert!(def.allowed_users.is_empty());
+        assert!(def.restrict_shortcuts);
+        let parsed: UserAccessPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed, def);
+        let policy = UserAccessPolicy {
+            enabled: true,
+            allowed_users: vec!["alice".to_string(), "bob".to_string()],
+            restrict_shortcuts: true,
+        };
+        let json = serde_json::to_string(&policy).unwrap();
+        let roundtrip: UserAccessPolicy = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, policy);
+    }
 
     #[test]
     fn builds_rdp_profiles_without_passwords() {
