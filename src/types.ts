@@ -20,6 +20,7 @@ export interface AppConfig {
   peerSshPorts: Record<string, number>;
   peerSshUsers: Record<string, string>;
   peerAliases?: Record<string, string>;
+  peerTransferDefaults?: Record<string, TransferDefaultPref>;
   connectionMode: ConnectionMode;
   closeToTray: boolean;
   theme: string;
@@ -559,6 +560,19 @@ export interface TransferProgressEvent {
   speedBps: number;
   status: "running" | "paused" | "done" | "cancelled" | "error";
   error: string | null;
+}
+
+export interface TransferDefaultPref {
+  protocol: "sftp" | "rustdesk" | string;
+  host: string;
+  port: number;
+  savedSessionId?: string | null;
+  username?: string | null;
+}
+
+export interface TcpEndpointProbeResult {
+  open: boolean;
+  latencyMs: number | null;
 }
 
 export interface ActiveSshSessionSummary {

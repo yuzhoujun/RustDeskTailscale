@@ -455,22 +455,42 @@ domain:tailscale.io
     }
 }
 
-pub async fn tcp_port_open(ip: &str, port: u16) -> bool {
+pub async fn tcp_port_probe(ip: &str, port: u16) -> crate::models::TcpEndpointProbeResult {
     if port == 0 || ip.trim().is_empty() {
-        return false;
+        return crate::models::TcpEndpointProbeResult {
+            open: false,
+            latency_ms: None,
+        };
     }
     let addr = if ip.contains(':') && !ip.starts_with('[') {
         format!("[{}]:{}", ip.trim(), port)
     } else {
         format!("{}:{}", ip.trim(), port)
     };
-    tokio::time::timeout(
+    let started = std::time::Instant::now();
+    let ok = tokio::time::timeout(
         Duration::from_millis(750),
         tokio::net::TcpStream::connect(&addr),
     )
     .await
     .map(|r| r.is_ok())
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if ok {
+        let ms = started.elapsed().as_millis().max(1) as u64;
+        crate::models::TcpEndpointProbeResult {
+            open: true,
+            latency_ms: Some(ms),
+        }
+    } else {
+        crate::models::TcpEndpointProbeResult {
+            open: false,
+            latency_ms: None,
+        }
+    }
+}
+
+pub async fn tcp_port_open(ip: &str, port: u16) -> bool {
+    tcp_port_probe(ip, port).await.open
 }
 
 pub async fn probe_peer_channels(
@@ -495,6 +515,16 @@ pub async fn probe_peer_channels(
 pub async fn probe_tcp_endpoints(
     endpoints: Vec<crate::models::TcpEndpointTarget>,
 ) -> std::collections::HashMap<String, bool> {
+    probe_tcp_endpoints_detailed(endpoints)
+        .await
+        .into_iter()
+        .map(|(k, v)| (k, v.open))
+        .collect()
+}
+
+pub async fn probe_tcp_endpoints_detailed(
+    endpoints: Vec<crate::models::TcpEndpointTarget>,
+) -> std::collections::HashMap<String, crate::models::TcpEndpointProbeResult> {
     use std::collections::{HashMap, HashSet};
     let mut seen = HashSet::<(String, u16)>::new();
     let mut join_set = tokio::task::JoinSet::new();
@@ -508,14 +538,14 @@ pub async fn probe_tcp_endpoints(
         }
         let port = ep.port;
         join_set.spawn(async move {
-            let open = tcp_port_open(&host, port).await;
-            (format!("{}:{}", host, port), open)
+            let res = tcp_port_probe(&host, port).await;
+            (format!("{}:{}", host, port), res)
         });
     }
     let mut out = HashMap::new();
     while let Some(res) = join_set.join_next().await {
-        if let Ok((key, open)) = res {
-            out.insert(key, open);
+        if let Ok((key, probe)) = res {
+            out.insert(key, probe);
         }
     }
     out
@@ -592,5 +622,42 @@ End of search: 2 match(es) found.
 "#;
         let names = parse_reg_display_names(raw);
         assert_eq!(names, vec!["Clash Verge", "v2rayN 7.x"]);
+    }
+
+    #[test]
+    fn app_config_peer_transfer_defaults_roundtrip() {
+        let def = crate::models::AppConfig::default();
+        assert!(def.peer_transfer_defaults.is_empty());
+        let parsed: crate::models::AppConfig =
+            serde_json::from_str(r#"{"defaultPort":21118}"#).unwrap();
+        assert!(parsed.peer_transfer_defaults.is_empty());
+        let mut with_pref = def;
+        with_pref.peer_transfer_defaults.insert(
+            "demo-host".to_string(),
+            crate::models::TransferDefaultPref {
+                protocol: "sftp".to_string(),
+                host: "100.64.0.10".to_string(),
+                port: 22,
+                saved_session_id: Some("sess-1".to_string()),
+                username: Some("demo".to_string()),
+            },
+        );
+        let json = serde_json::to_string(&with_pref).unwrap();
+        let roundtrip: crate::models::AppConfig = serde_json::from_str(&json).unwrap();
+        let pref = roundtrip.peer_transfer_defaults.get("demo-host").unwrap();
+        assert_eq!(pref.protocol, "sftp");
+        assert_eq!(pref.host, "100.64.0.10");
+        assert_eq!(pref.port, 22);
+        assert_eq!(pref.saved_session_id.as_deref(), Some("sess-1"));
+        assert_eq!(pref.username.as_deref(), Some("demo"));
+    }
+
+    #[tokio::test]
+    async fn tcp_port_probe_measures_local_listener() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let res = tcp_port_probe("127.0.0.1", port).await;
+        assert!(res.open);
+        assert!(res.latency_ms.is_some());
     }
 }

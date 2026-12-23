@@ -8,7 +8,8 @@ use crate::models::{
     RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
     SftpEntryDetails, SftpExternalWatchInfo, SftpListResult, SshConfigHint, SshConnectRequest,
     SshConnectResponse, SshDisplayProbeRequest, SshDisplayProbeResult, SshTunnelInfo,
-    SystemHealthResult, TailscaleStatus, TcpEndpointTarget, TransferRequest, UpdateCheckResult,
+    SystemHealthResult, TailscaleStatus, TcpEndpointProbeResult, TcpEndpointTarget,
+    TransferRequest, UpdateCheckResult,
     VaultLockPolicy, VaultSnapshot,
 };
 use crate::local_fs;
@@ -484,6 +485,13 @@ pub async fn probe_tcp_endpoints(
     endpoints: Vec<TcpEndpointTarget>,
 ) -> Result<std::collections::HashMap<String, bool>, String> {
     Ok(network::probe_tcp_endpoints(endpoints).await)
+}
+
+#[tauri::command]
+pub async fn probe_tcp_endpoints_detailed(
+    endpoints: Vec<TcpEndpointTarget>,
+) -> Result<std::collections::HashMap<String, TcpEndpointProbeResult>, String> {
+    Ok(network::probe_tcp_endpoints_detailed(endpoints).await)
 }
 
 #[tauri::command]

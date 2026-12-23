@@ -1296,6 +1296,42 @@ tbody tr:last-child td {
   user-select: none;
 }
 
+.sftp-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.sftp-select-all-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sftp-check,
+.ft-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+}
+
+.sftp-sel-count,
+.ft-sel-count {
+  font-size: 11px;
+  color: var(--primary);
+  font-weight: 600;
+}
+
 .sftp-row:hover {
   background: var(--bg-hover);
 }
@@ -2500,7 +2536,7 @@ tbody tr:last-child td {
 
 .ft-row {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) 74px 118px;
+  grid-template-columns: 18px 20px minmax(0, 1fr) 74px 118px;
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
@@ -2508,6 +2544,210 @@ tbody tr:last-child td {
   font-size: 12.5px;
   cursor: default;
   user-select: none;
+}
+
+.ft-session-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ft-session-select {
+  min-width: 240px;
+  max-width: 440px;
+  width: auto;
+  padding: 5px 30px 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.ft-close-session-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.ft-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+}
+
+.ft-sel-all-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ft-host-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ft-host-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ft-host-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ft-host-actions {
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.ft-default-tag {
+  font-size: 10px;
+}
+
+.ft-modal-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ft-modal-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ft-picker-tabs {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.ft-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ft-picker-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.ft-picker-card.selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--bg));
+}
+
+.ft-picker-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ft-picker-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ft-lat-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+
+/* v0.6.0-beta.5 Network Optimization host-grouped channel strips */
+.diag-host-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diag-host-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.diag-host-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.diag-chan-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+}
+
+.diag-chan-tag {
+  font-size: 10px;
+  min-width: 34px;
+  text-align: center;
+}
+
+.diag-chan-addr {
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.diag-port-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.diag-port-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--bg-card);
+  white-space: nowrap;
+}
+
+.diag-port-pill.open {
+  border-color: color-mix(in srgb, var(--primary) 45%, transparent);
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.diag-port-pill.closed {
+  opacity: 0.65;
 }
 
 .ft-row:hover {
@@ -2695,6 +2935,6 @@ tbody tr:last-child td {
     display: none;
   }
   .ft-row {
-    grid-template-columns: 20px minmax(0, 1fr) 70px;
+    grid-template-columns: 18px 20px minmax(0, 1fr) 70px;
   }
 }

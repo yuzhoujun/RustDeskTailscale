@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.5] - 2026-12-23
+
+### Added
+- **Dedicated `+ New Transfer` Flow**: Replaced the duplicate empty-state connect button with a lightweight **New File Transfer** modal showing active SFTP sessions and existing hosts with only their available transfer channels (`SFTP` / `RustDesk`), plus a footer shortcut to the unified **New Connection** modal for new devices or custom ports.
+- **Merged Host Rows & Transfer Channel Picker**: Merged Tailscale peers and linked `NET` endpoints into single host cards in File Transfer with side-by-side available **SFTP** / **RustDesk** buttons, an **Edit** pencil button, a live endpoint latency test picker (`ping_peer` + TCP RTT), and a persistent **Set as default for this host** checkbox (`peerTransferDefaults`).
+- **Multi-Selection Across All File Panes**: Added left checkboxes, **Select All** header checkboxes (with indeterminate state), `Ctrl/Cmd+click` toggle, and `Shift+click` range selection to File Transfer **Local**, File Transfer **Remote SFTP**, and Terminal Workbench **SFTP**, with batch **Send / Receive (N)**, multi-item drag-and-drop, and batch Download/Delete context menu actions.
+- **Host-Grouped Network Optimization Strips**: Upgraded Network Optimization's live link diagnostics into compact per-host cards showing `TS` (IPv4/IPv6, P2P/DERP) and linked/standalone `NET` endpoint rows with real TCP connect latency pills (`probe_tcp_endpoints_detailed`), fastest-link summary badge, and per-host **Retest**.
+
+### Fixed
+- **File Transfer Dropdown Overlap & Quick Close (`×`)**: Expanded the remote session selector (`min-width: 240px; max-width: 440px; padding-right: 30px`) so the native caret never overlaps text, added a quick close **`×`** button beside the selector to detach back to the host list, and added individual **`×`** dismiss buttons on completed/cancelled/errored transfer queue rows.
+
 ## [0.6.0-beta.4] - 2026-12-23
 
 ### Added

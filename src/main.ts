@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import {
   applyTerminalFontSize,
+  connectSavedSshForTransfer,
   getActiveSshSessions,
   initTerminalWorkbench,
   openRdpConnectModal,
@@ -42,6 +43,8 @@ import type {
   SshDisplayStateEvent,
   SystemHealthResult,
   TailscaleStatus,
+  TcpEndpointProbeResult,
+  TransferDefaultPref,
   UpdateCheckResult,
   VaultLockPolicy,
   VaultSnapshot,
@@ -92,6 +95,8 @@ interface UiState {
   pingMap: Record<string, PingResult>;
   probeMap: Record<string, PeerProbeResult>;
   endpointProbeMap: Record<string, boolean>;
+  endpointLatencyMap: Record<string, TcpEndpointProbeResult>;
+  retestingHosts: Record<string, boolean>;
   activeSshCount: number;
   activeTransferCount: number;
   updateResult: UpdateCheckResult | null;
@@ -153,6 +158,8 @@ const state: UiState = {
   pingMap: {},
   probeMap: {},
   endpointProbeMap: {},
+  endpointLatencyMap: {},
+  retestingHosts: {},
   activeSshCount: 0,
   activeTransferCount: 0,
   updateResult: null,
@@ -165,6 +172,7 @@ const state: UiState = {
     peerSshPorts: {},
     peerSshUsers: {},
     peerAliases: {},
+    peerTransferDefaults: {},
     connectionMode: "tailscaleDirect",
     closeToTray: true,
     theme: "system",
@@ -516,32 +524,120 @@ function renderHostAliasModal(): string {
 async function probeCustomEndpoints() {
   const endpoints: Array<{ host: string; port: number }> = [];
   const seen = new Set<string>();
-  const peers = state.overview?.tailscale.peers ?? [];
-  for (const s of state.vault.sessions) {
-    const h = (s.host || "").trim();
-    if (!h || !s.port || s.port <= 0) continue;
-    const isTs = isTailscaleIpAddr(h);
-    if (isTs) {
-      const peer = peers.find((p) => p.tailscaleIp === h);
-      if (peer) {
-        const rdP = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
-        const rdpP = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
-        const sshP = state.config.peerSshPorts?.[peer.hostname] ?? 22;
-        if (s.port === rdP || s.port === rdpP || s.port === sshP) continue;
-      }
-    }
-    const key = `${h}:${s.port}`;
-    if (seen.has(key)) continue;
+  const addEp = (host: string, port: number) => {
+    const h = (host || "").trim();
+    if (!h || !port || port <= 0) return;
+    const key = `${h}:${port}`;
+    if (seen.has(key)) return;
     seen.add(key);
-    endpoints.push({ host: h, port: s.port });
+    endpoints.push({ host: h, port });
+  };
+  const peers = state.overview?.tailscale.peers ?? [];
+  for (const p of peers) {
+    if (!p.online) continue;
+    const rdP = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
+    const rdpP = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
+    const sshP = state.config.peerSshPorts?.[p.hostname] ?? 22;
+    addEp(p.tailscaleIp, rdP);
+    addEp(p.tailscaleIp, rdpP);
+    addEp(p.tailscaleIp, sshP);
+  }
+  for (const s of state.vault.sessions) {
+    addEp(s.host, s.port);
   }
   if (endpoints.length === 0) return;
   try {
-    const res = await invoke<Record<string, boolean>>("probe_tcp_endpoints", { endpoints });
-    state.endpointProbeMap = { ...state.endpointProbeMap, ...res };
+    const res = await invoke<Record<string, TcpEndpointProbeResult>>("probe_tcp_endpoints_detailed", {
+      endpoints,
+    });
+    state.endpointLatencyMap = { ...state.endpointLatencyMap, ...res };
+    const bools: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(res)) {
+      bools[k] = v.open;
+    }
+    state.endpointProbeMap = { ...state.endpointProbeMap, ...bools };
+    if (state.tab === "diagnostics") render();
     refreshTerminalHome();
   } catch {
     // Ignore transient probe errors
+  }
+}
+
+async function retestDiagHost(hostKey: string) {
+  if (state.retestingHosts[hostKey]) return;
+  state.retestingHosts[hostKey] = true;
+  if (state.tab === "diagnostics") render();
+  try {
+    const peers = state.overview?.tailscale.peers ?? [];
+    const peer = peers.find((p) => p.hostname === hostKey);
+    const linked = state.vault.sessions.filter(
+      (s) =>
+        s.linkedHost === hostKey ||
+        s.hostname === hostKey ||
+        (peer && s.host === peer.tailscaleIp)
+    );
+    const endpoints: Array<{ host: string; port: number }> = [];
+    const seen = new Set<string>();
+    const addEp = (h: string, p: number) => {
+      const ch = (h || "").trim();
+      if (!ch || !p || p <= 0) return;
+      const k = `${ch}:${p}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      endpoints.push({ host: ch, port: p });
+    };
+    if (peer) {
+      addEp(peer.tailscaleIp, state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort);
+      addEp(peer.tailscaleIp, state.config.peerRdpPorts?.[peer.hostname] ?? 3389);
+      addEp(peer.tailscaleIp, state.config.peerSshPorts?.[peer.hostname] ?? 22);
+    }
+    for (const s of linked) addEp(s.host, s.port);
+
+    const tasks: Array<Promise<unknown>> = [];
+    if (peer) {
+      tasks.push(
+        invoke<PingResult>("ping_peer", { ip: peer.tailscaleIp })
+          .then((res) => {
+            state.pingMap[peer.tailscaleIp] = res;
+            if (res.reachable) {
+              peer.connectionType = res.mode;
+              if (res.mode === "direct" && res.endpoint) peer.curAddr = res.endpoint;
+              else if (res.mode === "relay" && res.endpoint) {
+                peer.relay = res.endpoint.replace(/^DERP\(/, "").replace(/\)$/, "");
+              }
+            }
+          })
+          .catch(() => {})
+      );
+    }
+    if (endpoints.length > 0) {
+      tasks.push(
+        invoke<Record<string, TcpEndpointProbeResult>>("probe_tcp_endpoints_detailed", { endpoints })
+          .then((res) => {
+            state.endpointLatencyMap = { ...state.endpointLatencyMap, ...res };
+            for (const [k, v] of Object.entries(res)) {
+              state.endpointProbeMap[k] = v.open;
+            }
+            if (peer) {
+              const rdP = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
+              const rdpP = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
+              const sshP = state.config.peerSshPorts?.[peer.hostname] ?? 22;
+              state.probeMap[peer.tailscaleIp] = {
+                ip: peer.tailscaleIp,
+                rustdeskOpen: res[`${peer.tailscaleIp}:${rdP}`]?.open ?? state.probeMap[peer.tailscaleIp]?.rustdeskOpen ?? false,
+                rdpOpen: res[`${peer.tailscaleIp}:${rdpP}`]?.open ?? state.probeMap[peer.tailscaleIp]?.rdpOpen ?? false,
+                sshOpen: res[`${peer.tailscaleIp}:${sshP}`]?.open ?? state.probeMap[peer.tailscaleIp]?.sshOpen ?? false,
+              };
+            }
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.all(tasks);
+  } finally {
+    state.retestingHosts[hostKey] = false;
+    if (state.tab === "diagnostics") render();
+    refreshTerminalHome();
   }
 }
 
@@ -1566,29 +1662,171 @@ function renderProxyRulePanel(clientId: string, diag: ClashBypassSnippets): stri
   `;
 }
 
+function renderDiagPortPill(label: string, host: string, port: number, fallbackOpen?: boolean): string {
+  const detail = state.endpointLatencyMap[`${host}:${port}`];
+  const open = detail ? detail.open : fallbackOpen;
+  if (open === true) {
+    const msText = detail?.latencyMs != null ? ` ${detail.latencyMs}ms` : "";
+    return `<span class="diag-port-pill open mono">${escapeHtml(label)}:${port}${escapeHtml(msText)} ✓</span>`;
+  }
+  if (open === false) {
+    return `<span class="diag-port-pill closed mono">${escapeHtml(label)}:${port} ✕</span>`;
+  }
+  return `<span class="diag-port-pill mono">${escapeHtml(label)}:${port} —</span>`;
+}
+
 function renderDiagnostics(env: EnvOverview): string {
   const diag = state.diagnostics;
   const onlinePeers = env.tailscale.peers.filter((p) => p.online);
+  const peerKeySet = new Set(onlinePeers.map((p) => p.hostname));
+
+  interface DiagHostCard {
+    hostKey: string;
+    displayName: string;
+    os: string;
+    peer?: PeerInfo;
+    netGroups: Array<{ host: string; ports: Array<{ proto: string; port: number }> }>;
+  }
+
+  const hostCards: DiagHostCard[] = [];
+  for (const p of onlinePeers) {
+    const linked = state.vault.sessions.filter(
+      (s) =>
+        !isTailscaleIpAddr(s.host) &&
+        (s.linkedHost === p.hostname || s.hostname === p.hostname)
+    );
+    const netMap = new Map<string, Array<{ proto: string; port: number }>>();
+    for (const s of linked) {
+      const h = (s.host || "").trim();
+      if (!h || !s.port) continue;
+      const list = netMap.get(h) ?? [];
+      const proto = s.protocol === "direct" ? "RD" : s.protocol.toUpperCase();
+      if (!list.some((x) => x.proto === proto && x.port === s.port)) {
+        list.push({ proto, port: s.port });
+      }
+      netMap.set(h, list);
+    }
+    hostCards.push({
+      hostKey: p.hostname,
+      displayName: getHostDisplayName(p.hostname, p.hostname),
+      os: p.os || "",
+      peer: p,
+      netGroups: Array.from(netMap.entries()).map(([host, ports]) => ({ host, ports })),
+    });
+  }
+
+  const customMap = new Map<string, DiagHostCard>();
+  for (const s of state.vault.sessions) {
+    if (!s.isCustomHost) continue;
+    if (s.linkedHost && peerKeySet.has(s.linkedHost)) continue;
+    const h = (s.host || "").trim();
+    if (!h || !s.port) continue;
+    const hk = s.linkedHost || s.hostname || h;
+    if (peerKeySet.has(hk)) continue;
+    let card = customMap.get(hk);
+    if (!card) {
+      card = {
+        hostKey: hk,
+        displayName: getHostDisplayName(hk, s.hostname || s.label || h),
+        os: "",
+        netGroups: [],
+      };
+      customMap.set(hk, card);
+    }
+    let grp = card.netGroups.find((g) => g.host === h);
+    if (!grp) {
+      grp = { host: h, ports: [] };
+      card.netGroups.push(grp);
+    }
+    const proto = s.protocol === "direct" ? "RD" : s.protocol.toUpperCase();
+    if (!grp.ports.some((x) => x.proto === proto && x.port === s.port)) {
+      grp.ports.push({ proto, port: s.port });
+    }
+  }
+  for (const c of customMap.values()) hostCards.push(c);
+
   const peerRows =
-    onlinePeers.length === 0
-      ? `<div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("dashboard.empty"))}</div>`
-      : `<div class="checklist">
-          ${onlinePeers
-            .map((p) => {
-              const idx = env.tailscale.peers.findIndex((x) => x.tailscaleIp === p.tailscaleIp);
-              const ping = state.pingMap[p.tailscaleIp];
-              const endpoint = ping?.endpoint ?? p.curAddr ?? (p.relay ? `DERP(${p.relay})` : "-");
+    hostCards.length === 0
+      ? `<div style="color:var(--text-muted);font-size:13px">${escapeHtml(t("diag.no_hosts"))}</div>`
+      : `<div class="diag-host-list">
+          ${hostCards
+            .map((hc) => {
+              const p = hc.peer;
+              const isBusy = !!state.retestingHosts[hc.hostKey] || (p ? !!state.pingingIps[p.tailscaleIp] : false);
+
+              let bestMs: number | null = null;
+              let bestVia = "";
+              if (p) {
+                const ping = state.pingMap[p.tailscaleIp];
+                if (ping?.reachable && ping.latencyMs != null) {
+                  const ms = Math.round(ping.latencyMs);
+                  bestMs = ms;
+                  bestVia = ping.mode === "direct" ? "TS P2P" : "TS DERP";
+                }
+              }
+              for (const ng of hc.netGroups) {
+                for (const pt of ng.ports) {
+                  const d = state.endpointLatencyMap[`${ng.host}:${pt.port}`];
+                  if (d?.open && d.latencyMs != null && (bestMs === null || d.latencyMs < bestMs)) {
+                    bestMs = d.latencyMs;
+                    bestVia = "NET";
+                  }
+                }
+              }
+
+              const fastestBadge =
+                bestMs !== null
+                  ? `<span class="badge badge-ok mono" style="font-size:11px">${escapeHtml(t("diag.fastest_badge", { ms: bestMs, via: bestVia }))}</span>`
+                  : "";
+
+              const tsStrip = p
+                ? (() => {
+                    const rdP = state.config.peerPorts[p.hostname] ?? p.effectivePort ?? state.config.defaultPort;
+                    const rdpP = state.config.peerRdpPorts?.[p.hostname] ?? 3389;
+                    const sshP = state.config.peerSshPorts?.[p.hostname] ?? 22;
+                    const probe = state.probeMap[p.tailscaleIp];
+                    return `
+                      <div class="diag-chan-row">
+                        <span class="badge badge-muted mono diag-chan-tag">${escapeHtml(t("diag.channel_ts"))}</span>
+                        <span class="mono diag-chan-addr">${escapeHtml(p.tailscaleIp)}${p.ipv6 ? ` <span style="opacity:0.65">${escapeHtml(p.ipv6)}</span>` : ""}</span>
+                        ${renderRouteBadge(p)}
+                        <div class="diag-port-pills">
+                          ${renderDiagPortPill("RD", p.tailscaleIp, rdP, probe?.rustdeskOpen)}
+                          ${renderDiagPortPill("SSH", p.tailscaleIp, sshP, probe?.sshOpen)}
+                          ${renderDiagPortPill("RDP", p.tailscaleIp, rdpP, probe?.rdpOpen)}
+                        </div>
+                      </div>
+                    `;
+                  })()
+                : "";
+
+              const netStrips = hc.netGroups
+                .map(
+                  (ng) => `
+                  <div class="diag-chan-row">
+                    <span class="badge badge-muted mono diag-chan-tag">${escapeHtml(t("diag.channel_net"))}</span>
+                    <span class="mono diag-chan-addr">${escapeHtml(ng.host)}</span>
+                    <div class="diag-port-pills">
+                      ${ng.ports.map((pt) => renderDiagPortPill(pt.proto, ng.host, pt.port)).join("")}
+                    </div>
+                  </div>
+                `
+                )
+                .join("");
+
               return `
-                <div class="check-item">
-                  <div style="min-width:0">
-                    <strong>${escapeHtml(p.hostname)}</strong>
-                    <span class="mono" style="color:var(--text-muted);margin-left:8px">${escapeHtml(p.tailscaleIp)}</span>
-                    <span class="mono" style="color:var(--text-muted);margin-left:8px">${escapeHtml(endpoint)}</span>
+                <div class="diag-host-card">
+                  <div class="diag-host-head">
+                    <div class="toolbar" style="gap:8px;flex-wrap:wrap">
+                      <span class="status-dot ${p ? "online" : ""}" style="${p ? "" : "background:var(--primary)"}"></span>
+                      <strong>${escapeHtml(hc.displayName)}</strong>
+                      ${hc.os ? `<span class="badge badge-muted" style="font-size:10.5px">${escapeHtml(hc.os)}</span>` : ""}
+                      ${fastestBadge}
+                    </div>
+                    <button class="btn btn-sm" data-diag-retest-host="${escapeHtml(hc.hostKey)}" ${isBusy ? "disabled" : ""}>${btnContent(isBusy, t("diag.retest_host"))}</button>
                   </div>
-                  <div class="toolbar" style="gap:8px;flex-wrap:nowrap">
-                    ${renderRouteBadge(p)}
-                    <button class="btn btn-sm" data-ping-idx="${idx}" ${state.pingingIps[p.tailscaleIp] ? "disabled" : ""}>${btnContent(!!state.pingingIps[p.tailscaleIp], t("dashboard.btn.ping"))}</button>
-                  </div>
+                  ${tsStrip}
+                  ${netStrips}
                 </div>
               `;
             })
@@ -2681,14 +2919,24 @@ function ensureLayoutShell() {
         ssh: state.config.peerSshPorts?.[hostname] ?? 22,
       }),
       getPeerProbe: (ip) => state.probeMap[ip],
+      getEndpointProbe: (host, port) => state.endpointLatencyMap[`${host}:${port}`],
       getSavedSessions: () => state.vault.sessions,
       getHostDisplayName: (key, fallback) => getHostDisplayName(key, fallback),
+      getTransferDefault: (hostKey) => state.config.peerTransferDefaults?.[hostKey],
+      setTransferDefault: async (hostKey, pref: TransferDefaultPref | null) => {
+        const next = { ...(state.config.peerTransferDefaults ?? {}) };
+        if (pref) next[hostKey] = pref;
+        else delete next[hostKey];
+        await saveConfig({ ...state.config, peerTransferDefaults: next }, true);
+      },
+      connectSavedSshForTransfer: (sess) => connectSavedSshForTransfer(sess),
       openConnectForTransfer: (prefill) => {
         void openTerminalConnectModal({
           protocol: "ssh",
           hostname: prefill?.hostname,
           ip: prefill?.ip,
           port: prefill?.port,
+          username: prefill?.username,
           isCustomHost: prefill?.isCustomHost,
           onConnected: (sid) => {
             state.tab = "transfer";
@@ -2835,7 +3083,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.4")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.5")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3124,6 +3372,14 @@ function bindEvents() {
       const idx = Number(el.dataset.pingIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (peer) await runPingPeer(peer);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-diag-retest-host]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const hk = el.dataset.diagRetestHost;
+      if (hk) void retestDiagHost(hk);
     });
   });
 
@@ -3800,6 +4056,7 @@ function bindEvents() {
       if (action === "refresh-diag") {
         bootPollAttempts = 0;
         void refreshDiagnostics();
+        void probeCustomEndpoints();
         await refreshAll({ pingPeers: true });
         return;
       }
@@ -4192,6 +4449,7 @@ async function bootstrap() {
   state.config = {
     ...cfg,
     peerAliases: cfg.peerAliases ?? {},
+    peerTransferDefaults: cfg.peerTransferDefaults ?? {},
     headlessPeers: cfg.headlessPeers ?? {},
     terminalFontSize: cfg.terminalFontSize || 13,
     rdpQuality: cfg.rdpQuality || "smooth",

@@ -88,6 +88,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub peer_aliases: HashMap<String, String>,
     #[serde(default)]
+    pub peer_transfer_defaults: HashMap<String, TransferDefaultPref>,
+    #[serde(default)]
     pub connection_mode: ConnectionMode,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
@@ -135,6 +137,7 @@ impl Default for AppConfig {
             peer_ssh_ports: HashMap::new(),
             peer_ssh_users: HashMap::new(),
             peer_aliases: HashMap::new(),
+            peer_transfer_defaults: HashMap::new(),
             connection_mode: ConnectionMode::TailscaleDirect,
             close_to_tray: default_close_to_tray(),
             theme: default_theme(),
@@ -885,6 +888,25 @@ pub struct TransferRequest {
     pub local_path: String,
     pub remote_path: String,
     pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferDefaultPref {
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub saved_session_id: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpEndpointProbeResult {
+    pub open: bool,
+    pub latency_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

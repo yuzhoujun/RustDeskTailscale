@@ -443,6 +443,7 @@ pub fn run() {
             commands::connect_rustdesk_id,
             commands::probe_peer_channels,
             commands::probe_tcp_endpoints,
+            commands::probe_tcp_endpoints_detailed,
             commands::get_ssh_config_hint,
             commands::list_local_ssh_keys,
             commands::ssh_connect,
