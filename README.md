@@ -6,7 +6,7 @@ An open-source, lightweight **Tauri v2 + Rust** orchestrator and tray launcher f
 
 It provides a beginner-friendly Setup Wizard to deploy official Tailscale & RustDesk, guide personal Tailscale account creation, harden direct-access ports with **Tailscale-only firewall rules**, diagnose and bypass proxy/TUN interference, and preserve compatibility with **self-hosted RustDesk public servers** (`hbbs` / `hbbr`).
 
-> **License & Compliance**: This repository contains only the orchestrator GUI and automation code (MIT). It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+> **License & Compliance**: This repository contains only the orchestrator GUI and automation code (**AGPL-3.0** starting from `v0.6.0`; `v0.5.5` and earlier releases remain MIT). It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -113,7 +113,7 @@ Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --t
 
 ## Author Statement & Disclaimer
 
-1. **Open-Source Scope & Third-Party Rights**: The **MIT License** in this repository covers only the RustDeskTailscale orchestrator GUI, automation scripts, and documentation. This project **does not bundle, modify, or redistribute** RustDesk or Tailscale binaries. Both remain independent projects governed by their respective licenses, digital signatures, and trademarks.
+1. **Open-Source Scope & Third-Party Rights**: The **AGPL-3.0 License** in this repository (`v0.6.0+`; `v0.5.5` and earlier remain MIT) covers only the RustDeskTailscale orchestrator GUI, automation scripts, and documentation, matching upstream RustDesk's license. This project **does not bundle, modify, or redistribute** RustDesk or Tailscale binaries. Both remain independent projects governed by their respective licenses, digital signatures, and trademarks.
 2. **Product Positioning**: RustDeskTailscale is designed as a **personal remote-control workbench**. Because actual remote screen streaming relies on RustDesk's native engine, its out-of-the-box experience (frame rate, image quality, and weak-network optimization) does **not** necessarily outperform mature commercial remote-desktop products. Its primary value lies in providing a free, transparent, and self-controlled setup for personal devices without relying on public relay servers.
 3. **Authorized Use & Responsibility**: This project is provided strictly for **personal learning, technical exchange, and legally authorized management of your own devices** (provided as-is, without warranty). **Never share or distribute** your personal Tailscale account, auth keys, or RustDesk device passwords. Unauthorized access to others' devices or any unlawful use is strictly prohibited; users assume full legal responsibility for their own usage.
 
@@ -122,4 +122,4 @@ Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --t
 ## Versioning & License
 
 - Versioning follows **SemVer 2.0.0** and release notes follow **Keep a Changelog 1.1.0** in [CHANGELOG.md](CHANGELOG.md).
-- Licensed under the **MIT License** — see [LICENSE](LICENSE).
+- Licensed under the **AGPL-3.0 License** starting from `v0.6.0` (`v0.5.5` and earlier remain MIT) — see [LICENSE](LICENSE).

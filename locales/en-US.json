@@ -203,7 +203,7 @@
   "settings.updates.new_available": "Update available: v{version}",
   "settings.updates.source": "{source}",
   "settings.about.title": "About",
-  "settings.about.body": "MIT open-source orchestrator. Official Tailscale and RustDesk installers keep their original signatures and licenses.",
+  "settings.about.body": "AGPL-3.0 open-source orchestrator (v0.6.0+; v0.5.5 and earlier remain MIT). Official Tailscale and RustDesk installers keep their original signatures and licenses.",
   "tip.1": "Double-click any online device row to launch RustDesk.",
   "tip.2": "Click any IPv4 or IPv6 address to copy it directly.",
   "tip.3": "Collapse the sidebar for a compact status view.",
@@ -667,5 +667,15 @@
   "settings.adv.access_restrict_shortcuts": "Also hide desktop / application menu shortcuts from other users",
   "settings.adv.access_btn_apply": "Apply Restriction (Admin)",
   "settings.adv.access_empty_err": "Select at least one allowed OS user.",
-  "settings.adv.access_policy_path": "Policy File"
+  "settings.adv.access_policy_path": "Policy File",
+  "dashboard.picker.title_rdp": "Virtual Screen (RDP)",
+  "dashboard.picker.title_ssh": "Terminal (SSH)",
+  "dashboard.picker.title_transfer": "File Transfer",
+  "dashboard.picker.active_badge": "Active",
+  "dashboard.picker.rd_ft_label": "RustDesk File Transfer",
+  "dashboard.picker.btn_open": "Open",
+  "dashboard.picker.btn_connect": "Connect",
+  "dashboard.picker.btn_new_rdp": "+ New RDP Connection",
+  "dashboard.picker.btn_new_ssh": "+ New SSH Connection",
+  "dashboard.picker.btn_new_transfer": "+ New Transfer Connection"
 }

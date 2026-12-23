@@ -3,10 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import {
+  activateActiveSshSession,
   applyTerminalFontSize,
   connectSavedSshForTransfer,
   getActiveSshSessions,
   initTerminalWorkbench,
+  launchSavedRdpSession,
+  launchSavedSshSession,
   openRdpConnectModal,
   openTerminalConnectModal,
   refreshTerminalHome,
@@ -147,6 +150,7 @@ interface UiState {
   } | null;
   userAccessApplying: boolean;
   headlessConfirmPeer: PeerInfo | null;
+  dashboardPicker: { kind: "rdp" | "ssh" | "transfer"; peer: PeerInfo } | null;
   aliasModal: { key: string; original: string } | null;
   vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
   vaultEditId: string | null;
@@ -243,6 +247,7 @@ const state: UiState = {
   userAccessDraft: null,
   userAccessApplying: false,
   headlessConfirmPeer: null,
+  dashboardPicker: null,
   aliasModal: null,
   vaultModal: null,
   vaultEditId: null,
@@ -440,6 +445,11 @@ function installNativeDesktopGuards() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.dashboardPicker) {
+      state.dashboardPicker = null;
+      render();
+      return;
+    }
     if (e.key === "Escape" && state.showOnboardingGuide) {
       state.showOnboardingGuide = false;
       render();
@@ -2177,7 +2187,7 @@ function renderUpdatesCard(): string {
       ? `<span class="badge badge-err">${escapeHtml(up.error)}</span>`
       : up.hasUpdate
       ? `<span class="badge badge-ok">${escapeHtml(t("settings.updates.new_available", { version: up.latestVersion }))}</span>`
-      : `<span class="badge badge-ok">${escapeHtml(t("settings.updates.up_to_date", { version: up.latestVersion }))}</span>`;
+      : `<span class="badge badge-ok">${escapeHtml(t("settings.updates.up_to_date", { version: up.currentVersion || up.latestVersion }))}</span>`;
     const actionBtn =
       up.assetUrl && up.assetName
         ? `<button class="btn btn-primary" data-action="apply-update" ${state.busy ? "disabled" : ""}>${btnContent(
@@ -2596,6 +2606,23 @@ async function loadUserAccessStatus() {
   }
 }
 
+function sameOsUser(a: string, b: string): boolean {
+  const isWin = (state.runtime?.os ?? state.overview?.os ?? "").toLowerCase() === "windows";
+  return isWin ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function dedupeOsUsers(list: string[]): string[] {
+  const out: string[] = [];
+  for (const item of list) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (!out.some((x) => sameOsUser(x, trimmed))) {
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 function renderUserAccessCard(): string {
   const st = state.userAccess;
   const draft = state.userAccessDraft;
@@ -2618,11 +2645,11 @@ function renderUserAccessCard(): string {
     `;
   }
 
-  const allUsers = Array.from(new Set([...st.systemUsers, ...draft.allowedUsers]));
+  const allUsers = dedupeOsUsers([...st.systemUsers, ...draft.allowedUsers]);
   const chipsHtml = allUsers
     .map((u) => {
-      const checked = draft.allowedUsers.includes(u);
-      const isCur = u === st.currentUser;
+      const checked = draft.allowedUsers.some((x) => sameOsUser(x, u));
+      const isCur = sameOsUser(u, st.currentUser);
       return `
         <label class="access-user-chip ${checked ? "selected" : ""}">
           <input type="checkbox" data-access-user="${escapeHtml(u)}" ${checked ? "checked" : ""} />
@@ -2933,7 +2960,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.9")} • MIT</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.10")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3179,6 +3206,128 @@ function renderOnboardingModal(): string {
         </div>
         <div class="modal-footer">
           <button class="btn btn-primary" data-action="close-guide">${escapeHtml(t("guide.modal.btn_close"))}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function getPeerMatchingSavedSessions(peer: PeerInfo, protocol: "rdp" | "ssh"): SavedSession[] {
+  return state.vault.sessions
+    .filter(
+      (s) =>
+        s.protocol === protocol &&
+        (s.host === peer.tailscaleIp ||
+          s.hostname === peer.hostname ||
+          s.linkedHost === peer.hostname)
+    )
+    .sort((a, b) => {
+      const aAuth = Number(!!(a.credentialId || a.deviceKeyId));
+      const bAuth = Number(!!(b.credentialId || b.deviceKeyId));
+      if (bAuth !== aAuth) return bAuth - aAuth;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+}
+
+function getPeerActiveSshSessions(peer: PeerInfo) {
+  return getActiveSshSessions().filter(
+    (s) => s.host === peer.tailscaleIp || s.hostname === peer.hostname
+  );
+}
+
+function renderDashboardPickerModal(): string {
+  const picker = state.dashboardPicker;
+  if (!picker) return "";
+  const { kind, peer } = picker;
+  const displayName = getHostDisplayName(peer.hostname, peer.hostname);
+  const titleKey =
+    kind === "rdp"
+      ? "dashboard.picker.title_rdp"
+      : kind === "ssh"
+      ? "dashboard.picker.title_ssh"
+      : "dashboard.picker.title_transfer";
+  const newBtnKey =
+    kind === "rdp"
+      ? "dashboard.picker.btn_new_rdp"
+      : kind === "ssh"
+      ? "dashboard.picker.btn_new_ssh"
+      : "dashboard.picker.btn_new_transfer";
+  const probe = state.probeMap[peer.tailscaleIp];
+  const isHeadless = !!state.config.headlessPeers?.[peer.hostname];
+  const rdPort = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
+
+  const rows: string[] = [];
+
+  if (kind === "ssh" || kind === "transfer") {
+    for (const act of getPeerActiveSshSessions(peer)) {
+      const target = `${act.username ? `${act.username}@` : ""}${act.host}:${act.port}`;
+      rows.push(`
+        <div class="picker-row">
+          <div class="picker-row-main">
+            <div class="picker-row-title">
+              <span class="badge badge-ok" style="font-size:10px">${escapeHtml(t("dashboard.picker.active_badge"))}</span>
+              <span>${escapeHtml(act.label || displayName)}</span>
+            </div>
+            <div class="picker-row-sub mono">${escapeHtml(target)}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" data-picker-active-id="${escapeHtml(act.id)}">${escapeHtml(t("dashboard.picker.btn_open"))}</button>
+        </div>
+      `);
+    }
+  }
+
+  const savedProto: "rdp" | "ssh" = kind === "rdp" ? "rdp" : "ssh";
+  for (const s of getPeerMatchingSavedSessions(peer, savedProto)) {
+    const netTag = s.isCustomHost ? "NET" : "TS";
+    const netCls = s.isCustomHost ? "badge-warn" : "badge-muted";
+    const target = `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`;
+    const remark = (s.label || "").trim();
+    const rowTitle = remark && remark !== s.host && remark !== s.hostname ? remark : s.hostname || displayName;
+    rows.push(`
+      <div class="picker-row">
+        <div class="picker-row-main">
+          <div class="picker-row-title">
+            <span class="badge ${netCls}" style="font-size:10px">${escapeHtml(netTag)}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(rowTitle)}</span>
+          </div>
+          <div class="picker-row-sub mono">${escapeHtml(target)}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" data-picker-saved-id="${escapeHtml(s.id)}">${escapeHtml(t(kind === "transfer" ? "dashboard.picker.btn_open" : "dashboard.picker.btn_connect"))}</button>
+      </div>
+    `);
+  }
+
+  if (kind === "transfer" && peer.online && (probe ? probe.rustdeskOpen : true) && !isHeadless) {
+    rows.push(`
+      <div class="picker-row">
+        <div class="picker-row-main">
+          <div class="picker-row-title">
+            <span class="badge badge-muted" style="font-size:10px">RD</span>
+            <span>${escapeHtml(t("dashboard.picker.rd_ft_label"))}</span>
+          </div>
+          <div class="picker-row-sub mono">${escapeHtml(`${peer.tailscaleIp}:${rdPort}`)}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" data-picker-rd-ft="1">${escapeHtml(t("dashboard.picker.btn_open"))}</button>
+      </div>
+    `);
+  }
+
+  return `
+    <div class="modal-backdrop" id="picker-modal-backdrop">
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="width:min(460px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <div>
+            <h3 class="modal-title">${escapeHtml(t(titleKey))}</h3>
+            <p class="modal-sub">${escapeHtml(displayName)} <span class="mono">(${escapeHtml(peer.tailscaleIp)})</span></p>
+          </div>
+          <button type="button" class="icon-btn" data-picker-close="1" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="picker-list">${rows.join("")}</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-picker-close="1">${escapeHtml(t("term.btn_cancel"))}</button>
+          <button type="button" class="btn btn-primary" data-picker-new="1">${escapeHtml(t(newBtnKey))}</button>
         </div>
       </div>
     </div>
@@ -3547,7 +3696,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.9")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.0-beta.10")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -3655,6 +3804,7 @@ function render(resetScroll = false) {
     renderOnboardingModal() +
     renderVaultModal() +
     renderHeadlessConfirmModal() +
+    renderDashboardPickerModal() +
     renderHostAliasModal();
 
   updateTerminalLocale();
@@ -3769,28 +3919,17 @@ function bindEvents() {
       const idx = Number(el.dataset.rdpIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (!peer) return;
+      const matching = getPeerMatchingSavedSessions(peer, "rdp");
+      if (matching.length > 0) {
+        state.dashboardPicker = { kind: "rdp", peer };
+        render();
+        return;
+      }
       const port = state.config.peerRdpPorts?.[peer.hostname] ?? 3389;
-      const matching = state.vault.sessions
-        .filter(
-          (s) =>
-            s.protocol === "rdp" &&
-            (s.host === peer.tailscaleIp ||
-              s.hostname === peer.hostname ||
-              s.linkedHost === peer.hostname)
-        )
-        .sort((a, b) => {
-          const aHasCred = Number(!!a.credentialId);
-          const bHasCred = Number(!!b.credentialId);
-          if (bHasCred !== aHasCred) return bHasCred - aHasCred;
-          return (b.updatedAt || 0) - (a.updatedAt || 0);
-        });
-      const savedRdp = matching[0];
       void openRdpConnectModal({
         hostname: peer.hostname,
         ip: peer.tailscaleIp,
         port,
-        username: savedRdp?.username || undefined,
-        credentialId: savedRdp?.credentialId || undefined,
       });
     });
   });
@@ -3801,6 +3940,13 @@ function bindEvents() {
       const idx = Number(el.dataset.sshIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (!peer || !peer.online) return;
+      const active = getPeerActiveSshSessions(peer);
+      const matching = getPeerMatchingSavedSessions(peer, "ssh");
+      if (active.length + matching.length > 0) {
+        state.dashboardPicker = { kind: "ssh", peer };
+        render();
+        return;
+      }
       void openTerminalConnectModal({
         hostname: peer.hostname,
         ip: peer.tailscaleIp,
@@ -3815,6 +3961,13 @@ function bindEvents() {
       const idx = Number(el.dataset.transferIdx);
       const peer = state.overview?.tailscale.peers[idx];
       if (!peer) return;
+      const active = getPeerActiveSshSessions(peer);
+      const matching = getPeerMatchingSavedSessions(peer, "ssh");
+      if (active.length + matching.length > 0) {
+        state.dashboardPicker = { kind: "transfer", peer };
+        render();
+        return;
+      }
       const probe = state.probeMap[peer.tailscaleIp];
       const rdPort = state.config.peerPorts[peer.hostname] ?? peer.effectivePort ?? state.config.defaultPort;
       const sshPort = state.config.peerSshPorts?.[peer.hostname] ?? 22;
@@ -4099,11 +4252,13 @@ function bindEvents() {
       const u = chk.dataset.accessUser ?? "";
       if (!u) return;
       if (chk.checked) {
-        if (!state.userAccessDraft.allowedUsers.includes(u)) {
+        if (!state.userAccessDraft.allowedUsers.some((x) => sameOsUser(x, u))) {
           state.userAccessDraft.allowedUsers.push(u);
         }
       } else {
-        state.userAccessDraft.allowedUsers = state.userAccessDraft.allowedUsers.filter((x) => x !== u);
+        state.userAccessDraft.allowedUsers = state.userAccessDraft.allowedUsers.filter(
+          (x) => !sameOsUser(x, u)
+        );
       }
       chk.closest(".access-user-chip")?.classList.toggle("selected", chk.checked);
     });
@@ -4237,6 +4392,141 @@ function bindEvents() {
     state.aliasModal = null;
     if (m) await setHostAlias(m.key, val, m.original);
     else render();
+  });
+
+  // Dashboard quick history picker modal
+  document.getElementById("picker-modal-backdrop")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "picker-modal-backdrop") {
+      state.dashboardPicker = null;
+      render();
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-picker-close]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.dashboardPicker = null;
+      render();
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-picker-active-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const picker = state.dashboardPicker;
+      const sid = btn.dataset.pickerActiveId;
+      state.dashboardPicker = null;
+      if (!picker || !sid) {
+        render();
+        return;
+      }
+      if (picker.kind === "transfer") {
+        state.tab = "transfer";
+        render(true);
+        openFileTransferForSession(sid);
+      } else {
+        render();
+        activateActiveSshSession(sid);
+      }
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-picker-saved-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const picker = state.dashboardPicker;
+      const savedId = btn.dataset.pickerSavedId;
+      state.dashboardPicker = null;
+      render();
+      if (!picker || !savedId) return;
+      const sess = state.vault.sessions.find((s) => s.id === savedId);
+      if (!sess) return;
+      if (picker.kind === "rdp") {
+        void launchSavedRdpSession(sess);
+        return;
+      }
+      if (picker.kind === "ssh") {
+        void launchSavedSshSession(sess);
+        return;
+      }
+      const sid = await connectSavedSshForTransfer(sess);
+      if (sid) {
+        state.tab = "transfer";
+        render(true);
+        openFileTransferForSession(sid);
+      } else {
+        void openTerminalConnectModal({
+          protocol: "ssh",
+          hostname: sess.hostname || picker.peer.hostname,
+          ip: sess.host,
+          port: sess.port,
+          username: sess.username || undefined,
+          label: sess.label || undefined,
+          credentialId: sess.credentialId || undefined,
+          deviceKeyId: sess.deviceKeyId || undefined,
+          isCustomHost: sess.isCustomHost,
+          linkedHost: sess.linkedHost ?? null,
+          onConnected: (newSid) => {
+            state.tab = "transfer";
+            render(true);
+            openFileTransferForSession(newSid);
+          },
+        });
+      }
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-picker-rd-ft]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const picker = state.dashboardPicker;
+      state.dashboardPicker = null;
+      render();
+      if (!picker) return;
+      const rdPort =
+        state.config.peerPorts[picker.peer.hostname] ??
+        picker.peer.effectivePort ??
+        state.config.defaultPort;
+      const res = await invoke<ActionResult>("connect_rustdesk_file_transfer", {
+        ip: picker.peer.tailscaleIp,
+        port: rdPort,
+      });
+      showToast(
+        res.success
+          ? t("msg.rd_ft_launching", { target: `${picker.peer.tailscaleIp}:${rdPort}` })
+          : res.details
+          ? `${res.message} (${res.details})`
+          : res.message,
+        !res.success
+      );
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-picker-new]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const picker = state.dashboardPicker;
+      state.dashboardPicker = null;
+      render();
+      if (!picker) return;
+      const { kind, peer } = picker;
+      if (kind === "rdp") {
+        void openRdpConnectModal({
+          hostname: peer.hostname,
+          ip: peer.tailscaleIp,
+          port: state.config.peerRdpPorts?.[peer.hostname] ?? 3389,
+        });
+      } else if (kind === "ssh") {
+        void openTerminalConnectModal({
+          hostname: peer.hostname,
+          ip: peer.tailscaleIp,
+          port: state.config.peerSshPorts?.[peer.hostname] ?? 22,
+        });
+      } else {
+        void openTerminalConnectModal({
+          protocol: "ssh",
+          hostname: peer.hostname,
+          ip: peer.tailscaleIp,
+          port: state.config.peerSshPorts?.[peer.hostname] ?? 22,
+          isCustomHost: false,
+          onConnected: (sid) => {
+            state.tab = "transfer";
+            render(true);
+            openFileTransferForSession(sid);
+          },
+        });
+      }
+    });
   });
 
   // Headless click-guard modal actions
@@ -4734,7 +5024,7 @@ function bindEvents() {
           .split(/[,，]/)
           .map((x) => x.trim())
           .filter(Boolean);
-        const merged = Array.from(new Set([...state.userAccessDraft.allowedUsers, ...extra]));
+        const merged = dedupeOsUsers([...state.userAccessDraft.allowedUsers, ...extra]);
         if (state.userAccessDraft.enabled && merged.length === 0) {
           showToast(t("settings.adv.access_empty_err"), true);
           return;

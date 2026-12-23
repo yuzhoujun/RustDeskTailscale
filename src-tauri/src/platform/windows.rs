@@ -1466,9 +1466,10 @@ pub fn apply_user_access_policy(policy: &UserAccessPolicy) -> ActionResult {
         r#"$policyDir = 'C:\ProgramData\RustDeskTailscale'
 $policyPath = Join-Path $policyDir 'allowed-users.json'
 New-Item -ItemType Directory -Force -Path $policyDir | Out-Null
-@'
+$policyJson = @'
 {policy_json}
-'@ | Set-Content -Path $policyPath -Encoding UTF8
+'@
+[System.IO.File]::WriteAllText($policyPath, $policyJson, [System.Text.UTF8Encoding]::new($false))
 icacls $policyDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
 
 $enabled = {enabled}

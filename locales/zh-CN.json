@@ -203,7 +203,7 @@
   "settings.updates.new_available": "发现新版 v{version}",
   "settings.updates.source": "{source}",
   "settings.about.title": "关于",
-  "settings.about.body": "MIT 开源编排工具。Tailscale 与 RustDesk 均由官方渠道安装，保留各自原始签名与许可。",
+  "settings.about.body": "AGPL-3.0 开源编排工具（v0.6.0 起；v0.5.5 及更早版本保持 MIT）。Tailscale 与 RustDesk 均由官方渠道安装，保留各自原始签名与许可。",
   "tip.1": "双击任意在线设备行即可直接拉起 RustDesk 直连。",
   "tip.2": "直接点击设备列表里的 IPv4 或 IPv6 地址即可复制。",
   "tip.3": "点击左上角收缩侧栏，小窗口下更清爽。",
@@ -667,5 +667,15 @@
   "settings.adv.access_restrict_shortcuts": "同时限制桌面 / 应用菜单快捷方式对其他用户的可见性",
   "settings.adv.access_btn_apply": "应用权限限制（需管理员授权）",
   "settings.adv.access_empty_err": "请至少勾选或填写一位允许使用的系统用户。",
-  "settings.adv.access_policy_path": "策略文件"
+  "settings.adv.access_policy_path": "策略文件",
+  "dashboard.picker.title_rdp": "虚拟屏 (RDP)",
+  "dashboard.picker.title_ssh": "终端 (SSH)",
+  "dashboard.picker.title_transfer": "文件传输",
+  "dashboard.picker.active_badge": "活跃",
+  "dashboard.picker.rd_ft_label": "RustDesk 文件传输",
+  "dashboard.picker.btn_open": "打开",
+  "dashboard.picker.btn_connect": "连接",
+  "dashboard.picker.btn_new_rdp": "+ 新建 RDP 连接",
+  "dashboard.picker.btn_new_ssh": "+ 新建 SSH 连接",
+  "dashboard.picker.btn_new_transfer": "+ 新建传输连接"
 }

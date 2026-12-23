@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.10] - 2026-12-23
+
+### Changed
+- **Relicensed to AGPL-3.0 (`v0.6.0+`)**: Switched repository license from MIT to **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)** matching upstream RustDesk (`v0.5.5` and earlier releases remain MIT). Updated `LICENSE`, `Cargo.toml`, `package.json`, `README.md`, `README.zh-CN.md`, `THIRD_PARTY_NOTICES.md`, locales, and Settings → About.
+
+### Added
+- **Dashboard Quick History Picker (`RDP` / `SSH` / `Files`)**: Clicking **Virtual Screen (RDP)**, **Terminal (SSH)**, or **Files** on a peer with saved connection history (or active SSH sessions) now opens a compact quick-launch picker listing matching sessions (with `Active` / `TS` / `NET` badges, 1-click connect/open, and RustDesk File Transfer option when non-headless) plus a **+ New** button inheriting the host. Peers with no saved history still jump straight into the prefilled New Connection modal.
+
+### Fixed
+- **Atom Updater Numeric SemVer Sorting & 404 Skip**: Fixed `check_github_atom_update` where a newly tagged, still-building release returning HTTP `404` caused `has_update: false` while still reporting the newer `latest_version` (resulting in a misleading `"Up to date (vX)"` badge and hiding ready older releases). `parse_atom_releases_sorted` now sorts candidates strictly by `semver::Version` descending (so `beta.10 > beta.9 > beta.1` and `alpha.10 > alpha.9`), skips HTTP `404` candidates to fall back to the newest downloadable release, and never reports `"Up to date"` with a mismatched newer version.
+- **Windows Multi-User Policy UTF-8 BOM & Duplicate User Chips**: Fixed `apply_user_access_policy` on Windows writing a UTF-8 BOM via PowerShell 5.1 `Set-Content -Encoding UTF8` (which caused `serde_json` to fail silently and revert both the UI and startup whitelist guard to disabled). Now writes BOM-less UTF-8 via `[System.IO.File]::WriteAllText`, strips any leading UTF-8 BOM in `parse_user_access_policy_str`, and deduplicates/canonicalizes Windows usernames case-insensitively so `Administrator` and `administrator` never appear twice.
+
 ## [0.6.0-beta.9] - 2026-12-23
 
 ### Added

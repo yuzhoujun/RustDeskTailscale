@@ -214,10 +214,67 @@ fn extract_link_href(block: &str) -> Option<String> {
     Some(slice[href_idx..href_end].to_string())
 }
 
-pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRelease> {
+pub fn parse_atom_releases_sorted(xml: &str, include_prerelease: bool) -> Vec<(Version, AtomRelease)> {
     let mut rest = xml;
-    let mut best: Option<(Version, AtomRelease)> = None;
-    let mut fallback: Option<AtomRelease> = None;
+    let mut candidates: Vec<(Version, AtomRelease)> = Vec::new();
+    let mut seen_tags = std::collections::HashSet::new();
+    while let Some(entry_start) = rest.find("<entry>") {
+        let after_start = &rest[entry_start + 7..];
+        let Some(entry_end) = after_start.find("</entry>") else {
+            break;
+        };
+        let entry = &after_start[..entry_end];
+        rest = &after_start[entry_end + 8..];
+
+        let link = extract_link_href(entry).unwrap_or_default();
+        let id_text = extract_tag_text(entry, "id").unwrap_or_default();
+        let title = extract_tag_text(entry, "title").unwrap_or_default();
+
+        let tag = link
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .or_else(|| id_text.rsplit('/').next())
+            .unwrap_or(&title)
+            .trim()
+            .to_string();
+
+        if tag.is_empty() || !seen_tags.insert(tag.clone()) {
+            continue;
+        }
+        let ver_str = tag.trim_start_matches('v');
+        let is_pre = ver_str.contains('-');
+        if is_pre && !include_prerelease {
+            continue;
+        }
+
+        let content_raw = extract_tag_text(entry, "content").unwrap_or_default();
+        let decoded = content_raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"");
+        let notes = strip_html_tags(&decoded);
+        let candidate = AtomRelease { tag: tag.clone(), notes, link };
+
+        if let Some(parsed) = parse_semver(&tag) {
+            candidates.push((parsed, candidate));
+        }
+    }
+    // Sort strictly by SemVer descending so numeric prerelease segments compare as integers
+    // (e.g. 0.6.0-beta.10 > 0.6.0-beta.9 > 0.6.0-beta.1, 0.6.0-alpha.10 > 0.6.0-alpha.9).
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates
+}
+
+pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRelease> {
+    if let Some((_, first)) = parse_atom_releases_sorted(xml, include_prerelease)
+        .into_iter()
+        .next()
+    {
+        return Some(first);
+    }
+    let mut rest = xml;
     while let Some(entry_start) = rest.find("<entry>") {
         let after_start = &rest[entry_start + 7..];
         let Some(entry_end) = after_start.find("</entry>") else {
@@ -243,11 +300,9 @@ pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRe
             continue;
         }
         let ver_str = tag.trim_start_matches('v');
-        let is_pre = ver_str.contains('-');
-        if is_pre && !include_prerelease {
+        if ver_str.contains('-') && !include_prerelease {
             continue;
         }
-
         let content_raw = extract_tag_text(entry, "content").unwrap_or_default();
         let decoded = content_raw
             .replace("&lt;", "<")
@@ -255,21 +310,9 @@ pub fn parse_atom_releases(xml: &str, include_prerelease: bool) -> Option<AtomRe
             .replace("&amp;", "&")
             .replace("&quot;", "\"");
         let notes = strip_html_tags(&decoded);
-        let candidate = AtomRelease { tag: tag.clone(), notes, link };
-
-        if let Some(parsed) = parse_semver(&tag) {
-            let replace = match &best {
-                None => true,
-                Some((best_ver, _)) => parsed > *best_ver,
-            };
-            if replace {
-                best = Some((parsed, candidate));
-            }
-        } else if fallback.is_none() {
-            fallback = Some(candidate);
-        }
+        return Some(AtomRelease { tag, notes, link });
     }
-    best.map(|(_, r)| r).or(fallback)
+    None
 }
 
 pub fn parse_sha256sums(content: &str, filename: &str) -> Option<String> {
@@ -640,6 +683,101 @@ pub fn build_mirror_candidates(url: &str, cfg: &AppConfig) -> Vec<String> {
     list
 }
 
+fn select_best_atom_release(
+    candidates: &[(Version, AtomRelease)],
+    current_str: &str,
+    current_ver: &Version,
+    src_label: &str,
+    releases_page: &str,
+    expected_asset_fn: impl Fn(&str) -> String,
+    asset_exists_fn: impl Fn(&str) -> bool,
+) -> Option<UpdateCheckResult> {
+    if candidates.is_empty() {
+        return None;
+    }
+
+    for (latest_ver, atom) in candidates {
+        let ver_clean = atom.tag.trim_start_matches('v').to_string();
+        let expected_name = expected_asset_fn(&ver_clean);
+        let base_dl = format!(
+            "https://github.com/{}/releases/download/{}",
+            APP_REPO, atom.tag
+        );
+        let raw_asset_url = format!("{}/{}", base_dl, expected_name);
+        let page_url = if atom.link.is_empty() {
+            releases_page.to_string()
+        } else {
+            atom.link.clone()
+        };
+
+        if latest_ver > current_ver {
+            // Skip tags whose asset returns HTTP 404 (e.g. still building or partial-platform release).
+            if !asset_exists_fn(&raw_asset_url) {
+                continue;
+            }
+            return Some(UpdateCheckResult {
+                current_version: current_str.to_string(),
+                latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
+                has_update: true,
+                is_prerelease: atom.tag.contains('-'),
+                source: src_label.to_string(),
+                asset_name: Some(expected_name),
+                asset_url: Some(raw_asset_url),
+                sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
+                release_notes: atom.notes.clone(),
+                release_page_url: page_url,
+                error: None,
+            });
+        }
+
+        if latest_ver == current_ver {
+            return Some(UpdateCheckResult {
+                current_version: current_str.to_string(),
+                latest_version: current_str.to_string(),
+                has_update: false,
+                is_prerelease: current_str.contains('-'),
+                source: src_label.to_string(),
+                asset_name: Some(expected_name),
+                asset_url: Some(raw_asset_url),
+                sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
+                release_notes: atom.notes.clone(),
+                release_page_url: page_url,
+                error: None,
+            });
+        }
+
+        // candidates are strictly sorted descending by SemVer, so once < current_ver no newer release exists.
+        return Some(UpdateCheckResult {
+            current_version: current_str.to_string(),
+            latest_version: current_str.to_string(),
+            has_update: false,
+            is_prerelease: current_str.contains('-'),
+            source: src_label.to_string(),
+            asset_name: None,
+            asset_url: None,
+            sha256sums_url: None,
+            release_notes: String::new(),
+            release_page_url: releases_page.to_string(),
+            error: None,
+        });
+    }
+
+    // All newer candidates returned 404 (not built yet): never report a mismatched newer version as "up to date".
+    Some(UpdateCheckResult {
+        current_version: current_str.to_string(),
+        latest_version: current_str.to_string(),
+        has_update: false,
+        is_prerelease: current_str.contains('-'),
+        source: src_label.to_string(),
+        asset_name: None,
+        asset_url: None,
+        sha256sums_url: None,
+        release_notes: String::new(),
+        release_page_url: releases_page.to_string(),
+        error: None,
+    })
+}
+
 fn check_github_atom_update(
     client: &Client,
     cfg: &AppConfig,
@@ -661,50 +799,30 @@ fn check_github_atom_update(
         }
     }
 
+    let head_client = http_client(4).ok();
+
     for (src_label, url) in attempts {
         if let Ok(resp) = client.get(&url).send() {
             if resp.status().is_success() {
                 if let Ok(xml) = resp.text() {
-                    if let Some(atom) = parse_atom_releases(&xml, cfg.include_prerelease) {
-                        if let Some(latest_ver) = parse_semver(&atom.tag) {
-                            let ver_clean = atom.tag.trim_start_matches('v').to_string();
-                            let expected_name = expected_app_asset_name(&ver_clean);
-                            let base_dl = format!(
-                                "https://github.com/{}/releases/download/{}",
-                                APP_REPO, atom.tag
-                            );
-                            let raw_asset_url = format!("{}/{}", base_dl, expected_name);
-                            let mut has_update = latest_ver > *current_ver;
-                            let mut final_asset_url = Some(raw_asset_url.clone());
-                            // Guard against GitHub Actions tags that appear in Atom before binaries finish building.
-                            if has_update {
-                                if let Ok(head_client) = http_client(4) {
-                                    if let Ok(head_resp) = head_client.head(&raw_asset_url).send() {
-                                        if head_resp.status().as_u16() == 404 {
-                                            has_update = false;
-                                            final_asset_url = None;
-                                        }
-                                    }
+                    let candidates = parse_atom_releases_sorted(&xml, cfg.include_prerelease);
+                    if let Some(result) = select_best_atom_release(
+                        &candidates,
+                        current_str,
+                        current_ver,
+                        &src_label,
+                        &releases_page,
+                        expected_app_asset_name,
+                        |asset_url| {
+                            if let Some(hc) = &head_client {
+                                if let Ok(head_resp) = hc.head(asset_url).send() {
+                                    return head_resp.status().as_u16() != 404;
                                 }
                             }
-                            return Some(UpdateCheckResult {
-                                current_version: current_str.to_string(),
-                                latest_version: strip_platform_tag_suffix(&ver_clean).to_string(),
-                                has_update,
-                                is_prerelease: atom.tag.contains('-'),
-                                source: src_label,
-                                asset_name: final_asset_url.as_ref().map(|_| expected_name.clone()),
-                                asset_url: final_asset_url,
-                                sha256sums_url: Some(format!("{}/SHA256SUMS.txt", base_dl)),
-                                release_notes: atom.notes,
-                                release_page_url: if atom.link.is_empty() {
-                                    releases_page
-                                } else {
-                                    atom.link
-                                },
-                                error: None,
-                            });
-                        }
+                            true
+                        },
+                    ) {
+                        return Some(result);
                     }
                 }
             }
@@ -1578,6 +1696,113 @@ mod tests {
         assert!(list.iter().any(|u| u == url));
         let unique: std::collections::HashSet<&String> = list.iter().collect();
         assert_eq!(unique.len(), list.len());
+    }
+
+    #[test]
+    fn atom_releases_sort_numerically_beta_10_above_beta_9_and_beta_1() {
+        let xml = r#"<feed>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.1-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.1-win-linux"/>
+            <title>v0.6.0-beta.1-win-linux</title>
+            <content>Beta 1</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.9-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.9-win-linux"/>
+            <title>v0.6.0-beta.9-win-linux</title>
+            <content>Beta 9</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.10-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.10-win-linux"/>
+            <title>v0.6.0-beta.10-win-linux</title>
+            <content>Beta 10</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.2-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.2-win-linux"/>
+            <title>v0.6.0-beta.2-win-linux</title>
+            <content>Beta 2</content>
+          </entry>
+        </feed>"#;
+        let sorted = parse_atom_releases_sorted(xml, true);
+        let tags: Vec<&str> = sorted.iter().map(|(_, r)| r.tag.as_str()).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "v0.6.0-beta.10-win-linux",
+                "v0.6.0-beta.9-win-linux",
+                "v0.6.0-beta.2-win-linux",
+                "v0.6.0-beta.1-win-linux",
+            ]
+        );
+    }
+
+    #[test]
+    fn atom_skips_404_unbuilt_release_and_falls_back_to_next_ready_version() {
+        let xml = r#"<feed>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.9-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.9-win-linux"/>
+            <title>v0.6.0-beta.9-win-linux</title>
+            <content>Beta 9</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.8-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.8-win-linux"/>
+            <title>v0.6.0-beta.8-win-linux</title>
+            <content>Beta 8</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.7-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.7-win-linux"/>
+            <title>v0.6.0-beta.7-win-linux</title>
+            <content>Beta 7</content>
+          </entry>
+        </feed>"#;
+        let cur = parse_semver("0.6.0-beta.7").unwrap();
+        let candidates = parse_atom_releases_sorted(xml, true);
+        let res = select_best_atom_release(
+            &candidates,
+            "0.6.0-beta.7",
+            &cur,
+            "github-atom",
+            "https://github.com/example/releases",
+            |v| format!("RustDeskTailscale-{}-win-x64-setup.exe", v),
+            |url| !url.contains("beta.9"),
+        )
+        .unwrap();
+        assert!(res.has_update);
+        assert_eq!(res.latest_version, "0.6.0-beta.8");
+        assert!(res.asset_url.unwrap().contains("beta.8"));
+    }
+
+    #[test]
+    fn atom_never_claims_up_to_date_with_newer_unbuilt_version() {
+        let xml = r#"<feed>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.6.0-beta.9-win-linux</id>
+            <link rel="alternate" href="https://github.com/yuzhoujun/RustDeskTailscale/releases/tag/v0.6.0-beta.9-win-linux"/>
+            <title>v0.6.0-beta.9-win-linux</title>
+            <content>Beta 9</content>
+          </entry>
+        </feed>"#;
+        let cur = parse_semver("0.6.0-beta.7").unwrap();
+        let candidates = parse_atom_releases_sorted(xml, true);
+        let res = select_best_atom_release(
+            &candidates,
+            "0.6.0-beta.7",
+            &cur,
+            "github-atom",
+            "https://github.com/example/releases",
+            |v| format!("RustDeskTailscale-{}-win-x64-setup.exe", v),
+            |_url| false,
+        )
+        .unwrap();
+        assert!(!res.has_update);
+        assert_eq!(res.latest_version, "0.6.0-beta.7");
+        assert!(res.asset_url.is_none());
     }
 
     #[test]

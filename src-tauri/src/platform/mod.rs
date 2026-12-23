@@ -261,34 +261,60 @@ pub fn is_user_allowed(policy: &UserAccessPolicy, current_user: &str) -> bool {
     }
 }
 
+pub fn parse_user_access_policy_str(raw: &str) -> UserAccessPolicy {
+    let cleaned = raw.trim_start_matches('\u{feff}').trim();
+    if cleaned.is_empty() {
+        return UserAccessPolicy::default();
+    }
+    serde_json::from_str::<UserAccessPolicy>(cleaned).unwrap_or_default()
+}
+
 pub fn load_user_access_policy() -> UserAccessPolicy {
     let path = policy_file_path();
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return UserAccessPolicy::default();
     };
-    serde_json::from_str::<UserAccessPolicy>(&raw).unwrap_or_default()
+    parse_user_access_policy_str(&raw)
 }
 
 pub fn get_user_access_status() -> UserAccessStatus {
-    let current_user = imp::current_os_username();
+    let mut current_user = imp::current_os_username();
     let mut system_users = imp::list_system_users();
     if !current_user.is_empty() {
-        let has_cur = if cfg!(target_os = "windows") {
-            system_users
+        if cfg!(target_os = "windows") {
+            if let Some(matched) = system_users
                 .iter()
-                .any(|u| u.eq_ignore_ascii_case(&current_user))
-        } else {
-            system_users.iter().any(|u| u == &current_user)
-        };
-        if !has_cur {
+                .find(|u| u.eq_ignore_ascii_case(&current_user))
+                .cloned()
+            {
+                current_user = matched;
+            } else {
+                system_users.insert(0, current_user.clone());
+            }
+        } else if !system_users.iter().any(|u| u == &current_user) {
             system_users.insert(0, current_user.clone());
         }
+    }
+    let mut policy = load_user_access_policy();
+    if cfg!(target_os = "windows") {
+        let mut deduped = Vec::new();
+        for u in policy.allowed_users {
+            let canonical = system_users
+                .iter()
+                .find(|s| s.eq_ignore_ascii_case(&u))
+                .cloned()
+                .unwrap_or(u);
+            if !deduped.iter().any(|x: &String| x.eq_ignore_ascii_case(&canonical)) {
+                deduped.push(canonical);
+            }
+        }
+        policy.allowed_users = deduped;
     }
     UserAccessStatus {
         supported: true,
         current_user,
         system_users,
-        policy: load_user_access_policy(),
+        policy,
         policy_path: policy_file_path().to_string_lossy().to_string(),
     }
 }
@@ -378,6 +404,15 @@ mod tests {
         let json = serde_json::to_string(&policy).unwrap();
         let roundtrip: UserAccessPolicy = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, policy);
+    }
+
+    #[test]
+    fn parse_user_access_policy_strips_utf8_bom() {
+        let bom_json = "\u{feff}{\"enabled\":true,\"allowedUsers\":[\"Administrator\"],\"restrictShortcuts\":true}";
+        let parsed = parse_user_access_policy_str(bom_json);
+        assert!(parsed.enabled);
+        assert_eq!(parsed.allowed_users, vec!["Administrator"]);
+        assert!(parsed.restrict_shortcuts);
     }
 
     #[test]

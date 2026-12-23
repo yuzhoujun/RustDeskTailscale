@@ -2540,7 +2540,7 @@ function promptInlineUnlock(onUnlocked: () => void, onManual: () => void) {
   draw();
 }
 
-async function launchSavedRdpSession(sess: SavedSession) {
+export async function launchSavedRdpSession(sess: SavedSession) {
   if (!sess.credentialId) {
     void openRdpConnectModal({
       hostname: sess.hostname || sess.host,
@@ -2586,7 +2586,7 @@ export async function openRdpConnectModal(prefill?: {
   });
 }
 
-async function launchSavedSshSession(sess: SavedSession) {
+export async function launchSavedSshSession(sess: SavedSession) {
   if (!sess.credentialId && !sess.deviceKeyId) {
     void openTerminalConnectModal({
       hostname: sess.hostname || sess.label || sess.host,
@@ -4643,6 +4643,12 @@ export function applyTerminalFontSize(size: number) {
     s.term.options.fontSize = clamped;
   });
   fitActiveSession();
+}
+
+export function activateActiveSshSession(sessionId: string) {
+  if (!sessions.has(sessionId)) return;
+  switchToSession(sessionId);
+  callbacks?.onOpenTerminalTab();
 }
 
 export function getActiveSshSessions(): ActiveSshSessionSummary[] {

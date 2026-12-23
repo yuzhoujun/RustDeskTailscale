@@ -1,9 +1,9 @@
 [package]
 name = "rustdesk-tailscale"
-version = "0.6.0-beta.9"
+version = "0.6.0-beta.10"
 description = "Cross-platform Tailscale + RustDesk direct IP orchestrator and tray launcher"
 authors = ["yuzhoujun"]
-license = "MIT"
+license = "AGPL-3.0-only"
 edition = "2021"
 
 [lib]
