@@ -18,6 +18,8 @@ FREEVAULTS_URL = "https://freevaults.com/github-mirror-daily-updates/"
 BASE_CANDIDATES = [
     "https://ghfast.top/",
     "https://gh-proxy.org/",
+    "https://gh-proxy.com/",
+    "https://moeyy.cn/gh-proxy/",
     "https://ghproxy.net/",
     "https://gh.llkk.cc/",
     "https://ghproxy.cc/",
@@ -49,6 +51,25 @@ IGNORED_HOST_SUBSTRINGS = (
 )
 
 
+REJECTED_PATH_EXTS = (
+    ".js",
+    ".css",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".xml",
+    ".json",
+    ".html",
+    ".htm",
+    ".pdf",
+    ".woff",
+    ".woff2",
+)
+
+
 def normalize_prefix(raw: str) -> str | None:
     s = raw.strip()
     if not s.startswith("https://") or len(s) > 80:
@@ -59,7 +80,18 @@ def normalize_prefix(raw: str) -> str | None:
     host = parsed.netloc.lower()
     if any(bad in host for bad in IGNORED_HOST_SUBSTRINGS):
         return None
-    return f"https://{parsed.netloc}/"
+    path = parsed.path.rstrip("/")
+    if path:
+        segments = [seg for seg in path.split("/") if seg]
+        if len(segments) > 2:
+            return None
+        low_path = path.lower()
+        if any(low_path.endswith(ext) for ext in REJECTED_PATH_EXTS):
+            return None
+        normalized_path = "/" + "/".join(segments) + "/"
+    else:
+        normalized_path = "/"
+    return f"https://{parsed.netloc}{normalized_path}"
 
 
 def discover_freevaults_candidates() -> list[str]:
@@ -77,8 +109,8 @@ def discover_freevaults_candidates() -> list[str]:
         return []
 
     found: list[str] = []
-    # Match likely GitHub proxy roots mentioned on the page
-    for match in re.findall(r"https://[A-Za-z0-9.-]+/?", html):
+    # Match likely GitHub proxy roots (including short sub-paths such as /gh-proxy/)
+    for match in re.findall(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._-]+){0,2}/?", html):
         prefix = normalize_prefix(match)
         if not prefix:
             continue

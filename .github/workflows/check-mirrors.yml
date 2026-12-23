@@ -13,14 +13,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Probe mirrors and update docs/mirrors.json
         run: python3 .github/scripts/check-mirrors.py --out docs/mirrors.json
 
       - name: Commit updated mirrors.json if changed
+        id: commit
         run: |
           if git diff --quiet docs/mirrors.json; then
             echo "docs/mirrors.json unchanged."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git config user.name "github-actions[bot]"
@@ -28,3 +32,20 @@ jobs:
           git add docs/mirrors.json
           git commit -m "chore: update verified GitHub mirrors list"
           git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Sync updated mirrors.json to AtomGit (GitCode)
+        if: steps.commit.outputs.changed == 'true'
+        continue-on-error: true
+        env:
+          ATOMGIT: ${{ secrets.ATOMGIT }}
+          GITCODE_OWNER: yuzhoujun111
+          GITCODE_REPO: RustDeskTailscale
+        run: |
+          if [ -z "$ATOMGIT" ]; then
+            echo "ATOMGIT secret is not configured; skipping GitCode sync."
+            exit 0
+          fi
+          git remote remove gitcode 2>/dev/null || true
+          git remote add gitcode "https://${GITCODE_OWNER}:${ATOMGIT}@gitcode.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
+          git push --force gitcode HEAD:refs/heads/main
