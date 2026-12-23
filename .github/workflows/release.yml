@@ -270,6 +270,7 @@ jobs:
       - name: Sync Release & Assets to AtomGit (GitCode)
         if: needs.plan.outputs.is_prerelease != 'true'
         continue-on-error: true
+        timeout-minutes: 15
         env:
           GITCODE_TOKEN: ${{ secrets.ATOMGIT }}
           GITCODE_OWNER: yuzhoujun111
@@ -283,7 +284,7 @@ jobs:
           git remote remove gitcode 2>/dev/null || true
           git remote add gitcode "https://${GITCODE_OWNER}:${GITCODE_TOKEN}@gitcode.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
           git push --force --tags gitcode || true
-          python3 .github/scripts/sync-gitcode-release.py \
+          python3 -u .github/scripts/sync-gitcode-release.py \
             --owner "$GITCODE_OWNER" \
             --repo "$GITCODE_REPO" \
             --tag "$RELEASE_TAG" \

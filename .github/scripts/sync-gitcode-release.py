@@ -106,27 +106,49 @@ def upload_asset(base_api: str, token: str, tag: str, filepath: Path, max_attemp
         if not upload_url:
             raise RuntimeError(f"upload_url response missing 'url' for {filename}: {u_data}")
 
-        cmd = ["curl", "-fsSL", "-X", "PUT", "--upload-file", str(filepath)]
+        cmd = [
+            "curl",
+            "-fsSL",
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "10240",
+            "--speed-time",
+            "60",
+            "--max-time",
+            "300",
+            "-X",
+            "PUT",
+            "--upload-file",
+            str(filepath),
+        ]
         extra_headers = u_data.get("headers")
         if isinstance(extra_headers, dict):
             for k, v in extra_headers.items():
                 cmd.extend(["-H", f"{k}: {v}"])
         cmd.append(upload_url)
 
-        print(f"[gitcode] Uploading {filename} ({size_mb:.2f} MiB, attempt {attempt}/{max_attempts})...")
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode == 0:
-            print(f"[gitcode] Uploaded {filename}.")
-            return
-        last_err = f"curl upload failed for {filename} (exit {res.returncode}): {res.stderr.strip()}"
+        print(f"[gitcode] Uploading {filename} ({size_mb:.2f} MiB, attempt {attempt}/{max_attempts})...", flush=True)
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=330)
+            if res.returncode == 0:
+                print(f"[gitcode] Uploaded {filename}.", flush=True)
+                return
+            last_err = f"curl upload failed for {filename} (exit {res.returncode}): {res.stderr.strip()}"
+        except subprocess.TimeoutExpired:
+            last_err = f"curl upload timed out after 330s for {filename}"
         if attempt < max_attempts:
-            print(f"[gitcode] Transient error for {filename}, retrying in {attempt * 3}s: {last_err}")
+            print(f"[gitcode] Transient error for {filename}, retrying in {attempt * 3}s: {last_err}", flush=True)
             time.sleep(attempt * 3)
 
     raise RuntimeError(last_err or f"Failed to upload {filename}")
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Sync Release & assets to AtomGit/GitCode.")
     parser.add_argument("--owner", default=os.environ.get("GITCODE_OWNER", "yuzhoujun111"))
     parser.add_argument("--repo", default=os.environ.get("GITCODE_REPO", "RustDeskTailscale"))
@@ -157,7 +179,10 @@ def main() -> int:
         if not adir.is_dir():
             print(f"[gitcode] Assets directory not found: {adir}", file=sys.stderr)
             return 2
-        files = sorted(p for p in adir.iterdir() if p.is_file())
+        files = sorted(
+            (p for p in adir.iterdir() if p.is_file()),
+            key=lambda p: (p.stat().st_size, p.name),
+        )
         print(f"[gitcode] Found {len(files)} asset(s) to upload.")
         for f in files:
             try:

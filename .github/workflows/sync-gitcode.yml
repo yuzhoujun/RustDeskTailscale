@@ -45,6 +45,7 @@ jobs:
       - name: Backfill GitHub Release assets to AtomGit (optional)
         if: github.event_name == 'workflow_dispatch' && inputs.sync_release_tag != ''
         continue-on-error: true
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           GITCODE_TOKEN: ${{ secrets.ATOMGIT }}
@@ -58,7 +59,7 @@ jobs:
           gh release download "$TAG" --dir backfill-assets
           gh release view "$TAG" --json body -q '.body // ""' > release-notes.md || true
           ls -lh backfill-assets
-          python3 .github/scripts/sync-gitcode-release.py \
+          python3 -u .github/scripts/sync-gitcode-release.py \
             --owner "$GITCODE_OWNER" \
             --repo "$GITCODE_REPO" \
             --tag "$TAG" \
