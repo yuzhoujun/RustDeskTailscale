@@ -6,7 +6,7 @@ An open-source, lightweight **Tauri v2 + Rust** orchestrator and tray launcher f
 
 It provides a beginner-friendly Setup Wizard to deploy official Tailscale & RustDesk, guide personal Tailscale account creation, harden direct-access ports with **Tailscale-only firewall rules**, diagnose and bypass proxy/TUN interference, and preserve compatibility with **self-hosted RustDesk public servers** (`hbbs` / `hbbr`).
 
-> **License & Compliance**: This repository contains only the orchestrator GUI and automation code (**AGPL-3.0** starting from `v0.6.0`; `v0.5.5` and earlier releases remain MIT). It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+> **License & Compliance**: This repository contains only the orchestrator GUI and automation code. **Versions 0.5.5 and earlier are licensed under the MIT License; version 0.6.0 and later versions are licensed under the AGPL-3.0 License.** It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -46,7 +46,17 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
   - Scans running processes and Windows installed apps (parallel `tasklist` + `reg.exe`) for Clash Verge / Mihomo / sing-box / v2rayN, rendering instant clickable bubbles with tailored bypass rules & 3-step guides.
 - **Auto-Best Mirror & Dual-Mode Self-Updater**
   - Supports **Installed** (NSIS `/UPDATE`) and **Portable** (`.portable` / `data/` + zip self-replace) runtime modes.
-  - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, and custom prefix, with `SHA256SUMS.txt` and signature verification.
+  - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, dynamic weekly-probed mirrors, and custom prefix, with `SHA256SUMS.txt` and signature verification.
+- **Built-in Terminal Workbench & SFTP**
+  - Multi-tab SSH and local shells (`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`), integrated SFTP file side pane, remote text editor (`CRLF` / `LF` / `CR` + external editor watch), and quick-connect history picker.
+- **Virtual Screen (RDP) & Headless Detection**
+  - Multi-channel probing (`Direct` / `RDP` / `SSH` / `Files`), automatic headless display detection & warnings, and a Dashboard Quick History Picker for saved sessions.
+- **Dual-Pane File Transfer Workbench**
+  - Local + Remote SFTP and RustDesk transfer with checkbox & `Ctrl`/`Shift` multi-select, merged host rows, live latency picker, and configurable global / per-session download directories.
+- **Encrypted Credential Vault & Multi-User Access Whitelist**
+  - Argon2id + AES-256-GCM vault with optional master password, soft-lock mode, and auto-lock policy; OS-level multi-user whitelist and shortcut visibility restriction (`Windows` / `Linux` / `macOS`).
+- **Companion Update Chain & Unified Notification Stack**
+  - Detects and upgrades official Tailscale & RustDesk directly from Setup Wizard (Windows MSI-first + Authenticode signature verification, Linux `apt`/`.deb`), periodic background update checks, PCL/VS Code-style bottom-right notification stack, and 15 startup tips.
 - **Open JSON Language Packs**
   - Built-in `en-US` and `zh-CN` (with `_meta.shortCode`) plus zero-recompile external `locales/*.json` hot reload. See [locales/README.md](locales/README.md).
 - **Safe Windows Uninstall**
@@ -113,7 +123,7 @@ Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --t
 
 ## Author Statement & Disclaimer
 
-1. **Open-Source Scope & Third-Party Rights**: The **AGPL-3.0 License** in this repository (`v0.6.0+`; `v0.5.5` and earlier remain MIT) covers only the RustDeskTailscale orchestrator GUI, automation scripts, and documentation, matching upstream RustDesk's license. This project **does not bundle, modify, or redistribute** RustDesk or Tailscale binaries. Both remain independent projects governed by their respective licenses, digital signatures, and trademarks.
+1. **Open-Source Scope & Third-Party Rights**: **Versions 0.5.5 and earlier are licensed under the MIT License; version 0.6.0 and later versions are licensed under the AGPL-3.0 License** (matching upstream RustDesk's license). This covers only the RustDeskTailscale orchestrator GUI, automation scripts, and documentation. This project **does not bundle, modify, or redistribute** RustDesk or Tailscale binaries. Both remain independent projects governed by their respective licenses, digital signatures, and trademarks.
 2. **Product Positioning**: RustDeskTailscale is designed as a **personal remote-control workbench**. Because actual remote screen streaming relies on RustDesk's native engine, its out-of-the-box experience (frame rate, image quality, and weak-network optimization) does **not** necessarily outperform mature commercial remote-desktop products. Its primary value lies in providing a free, transparent, and self-controlled setup for personal devices without relying on public relay servers.
 3. **Authorized Use & Responsibility**: This project is provided strictly for **personal learning, technical exchange, and legally authorized management of your own devices** (provided as-is, without warranty). **Never share or distribute** your personal Tailscale account, auth keys, or RustDesk device passwords. Unauthorized access to others' devices or any unlawful use is strictly prohibited; users assume full legal responsibility for their own usage.
 
@@ -122,4 +132,4 @@ Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --t
 ## Versioning & License
 
 - Versioning follows **SemVer 2.0.0** and release notes follow **Keep a Changelog 1.1.0** in [CHANGELOG.md](CHANGELOG.md).
-- Licensed under the **AGPL-3.0 License** starting from `v0.6.0` (`v0.5.5` and earlier remain MIT) — see [LICENSE](LICENSE).
+- **Versions 0.5.5 and earlier** are under the **MIT License**; **version 0.6.0 and later** new versions are under the **AGPL-3.0 License** — see [LICENSE](LICENSE).

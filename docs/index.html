@@ -27,10 +27,10 @@
 
     <main id="top" class="container">
       <section class="hero">
-        <div class="pill" id="version-pill">v0.5.5 · MIT</div>
+        <div class="pill" id="version-pill">v0.6.0 · AGPL-3.0</div>
         <h1 data-i18n="hero.title">用 Tailscale 私有内网直连你的 RustDesk 设备</h1>
         <p data-i18n="hero.desc">
-          跨平台轻量化 GUI 工具：自动部署直连端口与专属防火墙、TSMP 唤醒 P2P 打洞、代理 TUN 绕过规则与镜像加速更新。无需自建公网中继，保留 Tailscale 与 RustDesk 各自官方协议与安全。
+          跨平台轻量化 GUI 工作台：集成直连端口与专属防火墙、内置 SSH / 本机终端与 SFTP 工作台、虚拟屏（RDP）、双栏文件传输、加密凭证库、多用户白名单以及 Tailscale / RustDesk 镜像加速更新。
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="#downloads" data-i18n="hero.cta_dl">立即下载</a>
@@ -102,24 +102,24 @@
             <p data-i18n="feat.fw_d">仅放行 100.64.0.0/10 与 fd7a:115c:a1e0::/48 访问直连端口，并可一键禁用过宽的 Any 入站规则。</p>
           </div>
           <div class="card">
-            <h3 data-i18n="feat.p2p_t">TSMP 唤醒与实时测速</h3>
-            <p data-i18n="feat.p2p_d">探测前先以轻量 TSMP 唤醒休眠隧道，解决冷启动一直显示 DERP(hkg) 的问题，直观区分 P2P 与中继延迟。</p>
+            <h3 data-i18n="feat.term_t">内置终端、虚拟屏与 SFTP</h3>
+            <p data-i18n="feat.term_d">集成多标签 SSH / 本机 Shell、虚拟屏（RDP）与无头主机检测、SFTP 文件侧栏及在线文本编辑，支持快捷历史选择。</p>
           </div>
           <div class="card">
-            <h3 data-i18n="feat.proxy_t">智能代理 / TUN 绕过</h3>
-            <p data-i18n="feat.proxy_d">自动识别运行中与已安装的 Clash Verge、Mihomo、sing-box、v2rayN，生成一键复制规则与合并脚本。</p>
+            <h3 data-i18n="feat.ft_t">双栏文件传输工作台</h3>
+            <p data-i18n="feat.ft_d">本地与远程 SFTP / RustDesk 传输一体化，支持复选框与 Ctrl/Shift 多选、主机合并与自定义默认下载目录。</p>
           </div>
           <div class="card">
-            <h3 data-i18n="feat.mirror_t">自动优选镜像与自更新</h3>
-            <p data-i18n="feat.mirror_d">并行竞速 GitHub 直连、ghfast.top、gh-proxy.org 与自定义前缀，同时加速 RustDesk 官方包与本程序更新。</p>
+            <h3 data-i18n="feat.vault_t">加密凭证库与多用户白名单</h3>
+            <p data-i18n="feat.vault_d">Argon2id + AES-256-GCM 本地加密凭证库（支持总密码与软锁定），并提供系统级多用户访问白名单与图标可见性限制。</p>
           </div>
           <div class="card">
-            <h3 data-i18n="feat.i18n_t">开放 JSON 语言包</h3>
-            <p data-i18n="feat.i18n_d">内置中英双语，支持在外置 locales 目录放入自定义 &lt;locale&gt;.json 免编译扩展与热重载。</p>
+            <h3 data-i18n="feat.proxy_t">TSMP 唤醒与智能代理绕过</h3>
+            <p data-i18n="feat.proxy_d">TSMP 轻量唤醒解决冷启动 DERP 中继，自动识别 Clash Verge、Mihomo、sing-box、v2rayN 并输出绕过规则。</p>
           </div>
           <div class="card">
-            <h3 data-i18n="feat.safe_t">安全可逆与自建节点兼容</h3>
-            <p data-i18n="feat.safe_d">修改 RustDesk2.toml 前自动 .bak 备份，默认保留现有自建服务器配置；卸载时关联软件默认保留不删。</p>
+            <h3 data-i18n="feat.mirror_t">组件更新链条与镜像加速</h3>
+            <p data-i18n="feat.mirror_d">自动检测本软件与 Tailscale / RustDesk 新版本（Windows 优先官方 MSI 与签名校验），多镜像竞速回退与统一通知栈。</p>
           </div>
         </div>
       </section>
@@ -200,7 +200,7 @@
     </main>
 
     <footer class="container footer">
-      <span>RustDeskTailscale · MIT License · <a href="https://github.com/yuzhoujun/RustDeskTailscale" target="_blank" rel="noreferrer">GitHub</a> · <a href="https://gitcode.com/yuzhoujun111/RustDeskTailscale" target="_blank" rel="noreferrer">AtomGit Mirror</a></span>
+      <span>RustDeskTailscale · ≤v0.5.5 MIT · ≥v0.6.0 AGPL-3.0 · <a href="https://github.com/yuzhoujun/RustDeskTailscale" target="_blank" rel="noreferrer">GitHub</a> · <a href="https://gitcode.com/yuzhoujun111/RustDeskTailscale" target="_blank" rel="noreferrer">AtomGit Mirror</a></span>
       <span data-i18n="footer.notice">Tailscale 与 RustDesk 均为其各自所有者的商标与独立项目，本工具仅做本地编排与引导。</span>
     </footer>
 

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+First full cross-platform stable release consolidating `v0.6.0-alpha.1` through `v0.6.0-beta.12`.
+
+### Highlights
+- **Relicensed to AGPL-3.0 (`v0.6.0+`)**: Versions `0.5.5` and earlier remain under **MIT**; version `0.6.0` and later new versions are licensed under **AGPL-3.0**, matching upstream RustDesk.
+- **Built-in Terminal Workbench & SFTP**: Multi-tab SSH and local shells (`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`), integrated SFTP file side pane, remote text editor (`CRLF` / `LF` / `CR` + external editor watch), and quick-connect host grouping.
+- **Virtual Screen (RDP), Multi-Channel Probing & Quick History Picker**: Parallel probing for `Direct` / `RDP` / `SSH` / `Files`, automatic headless display detection & warnings, Dashboard Quick History Picker modal, and one-click local OpenSSH / RDP server setup.
+- **Dual-Pane File Transfer Workbench**: Local + Remote SFTP and RustDesk transfer with checkbox & `Ctrl`/`Shift` multi-select, merged host rows, live latency picker, and configurable global / per-session download directories.
+- **Encrypted Credential Vault & Multi-User Access Whitelist**: Argon2id + AES-256-GCM vault with optional master password, soft-lock, and auto-lock policies; OS-level multi-user whitelist and shortcut visibility restriction (`Windows` / `Linux` / `macOS`).
+- **Companion Update Chain & Unified Notification Stack**: Checks and upgrades official Tailscale & RustDesk from Setup Wizard (Windows MSI-first + Authenticode verification + clean service stop/restart; Linux `apt`/`.deb`), periodic background update checks, Atom numeric SemVer sorting with 404 skip, PCL/VS Code-style bottom-right notification stack, and 15 bilingual startup tips.
+
 ## [0.6.0-beta.12] - 2026-12-23
 
 ### Fixed

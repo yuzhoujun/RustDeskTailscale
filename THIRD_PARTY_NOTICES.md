@@ -1,6 +1,6 @@
 # Third-Party Notices & Trademark Compliance
 
-`RustDeskTailscale` is an independent, **AGPL-3.0**-licensed open-source orchestrator and launcher (`v0.6.0+`; `v0.5.5` and earlier releases remain MIT). It is **not** affiliated with, endorsed by, or sponsored by Tailscale Inc. or RustDesk.
+`RustDeskTailscale` is an independent open-source orchestrator and launcher. **Versions 0.5.5 and earlier are under the MIT License; version 0.6.0 and later versions are under the AGPL-3.0 License.** It is **not** affiliated with, endorsed by, or sponsored by Tailscale Inc. or RustDesk.
 
 ## No Bundling / Original Signatures Preserved
 

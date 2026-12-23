@@ -1,7 +1,7 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
   const GITCODE_REPO = "yuzhoujun111/RustDeskTailscale";
-  let currentVersion = "0.5.5";
+  let currentVersion = "0.6.0";
 
   const I18N = {
     zh: {
@@ -10,7 +10,7 @@
       "nav.guide": "使用教程",
       "hero.title": "用 Tailscale 私有内网直连你的 RustDesk 设备",
       "hero.desc":
-        "跨平台轻量化 GUI 工具：自动部署直连端口与专属防火墙、TSMP 唤醒 P2P 打洞、代理 TUN 绕过规则与镜像加速更新。无需自建公网中继，保留 Tailscale 与 RustDesk 各自官方协议与安全。",
+        "跨平台轻量化 GUI 工作台：集成直连端口与专属防火墙、内置 SSH / 本机终端与 SFTP 工作台、虚拟屏（RDP）、双栏文件传输、加密凭证库、多用户白名单以及 Tailscale / RustDesk 镜像加速更新。",
       "hero.cta_dl": "立即下载",
       "hero.cta_guide": "快速入门教程",
       "dl.title": "下载与版本",
@@ -34,16 +34,16 @@
       "feat.sub": "专注个人多端私有直连体验，零冗余配置。",
       "feat.fw_t": "仅限 Tailscale 的专属防火墙",
       "feat.fw_d": "仅放行 100.64.0.0/10 与 fd7a:115c:a1e0::/48 访问直连端口，并可一键禁用过宽的 Any 入站规则。",
-      "feat.p2p_t": "TSMP 唤醒与实时测速",
-      "feat.p2p_d": "探测前先以轻量 TSMP 唤醒休眠隧道，解决冷启动一直显示 DERP(hkg) 的问题，直观区分 P2P 与中继延迟。",
-      "feat.proxy_t": "智能代理 / TUN 绕过",
-      "feat.proxy_d": "自动识别运行中与已安装的 Clash Verge、Mihomo、sing-box、v2rayN，生成一键复制规则与合并脚本。",
-      "feat.mirror_t": "自动优选镜像与自更新",
-      "feat.mirror_d": "并行竞速 GitHub 直连、ghfast.top、gh-proxy.org 与自定义前缀，同时加速 RustDesk 官方包与本程序更新。",
-      "feat.i18n_t": "开放 JSON 语言包",
-      "feat.i18n_d": "内置中英双语，支持在外置 locales 目录放入自定义 <locale>.json 免编译扩展与热重载。",
-      "feat.safe_t": "安全可逆与自建节点兼容",
-      "feat.safe_d": "修改 RustDesk2.toml 前自动 .bak 备份，默认保留现有自建服务器配置；卸载时关联软件默认保留不删。",
+      "feat.term_t": "内置终端、虚拟屏与 SFTP",
+      "feat.term_d": "集成多标签 SSH / 本机 Shell、虚拟屏（RDP）与无头主机检测、SFTP 文件侧栏及在线文本编辑，支持快捷历史选择。",
+      "feat.ft_t": "双栏文件传输工作台",
+      "feat.ft_d": "本地与远程 SFTP / RustDesk 传输一体化，支持复选框与 Ctrl/Shift 多选、主机合并与自定义默认下载目录。",
+      "feat.vault_t": "加密凭证库与多用户白名单",
+      "feat.vault_d": "Argon2id + AES-256-GCM 本地加密凭证库（支持总密码与软锁定），并提供系统级多用户访问白名单与图标可见性限制。",
+      "feat.proxy_t": "TSMP 唤醒与智能代理绕过",
+      "feat.proxy_d": "TSMP 轻量唤醒解决冷启动 DERP 中继，自动识别 Clash Verge、Mihomo、sing-box、v2rayN 并输出绕过规则。",
+      "feat.mirror_t": "组件更新链条与镜像加速",
+      "feat.mirror_d": "自动检测本软件与 Tailscale / RustDesk 新版本（Windows 优先官方 MSI 与签名校验），多镜像竞速回退与统一通知栈。",
       "guide.title": "新手快速入门教程",
       "guide.sub": "5 分钟完成 Tailscale 注册与 RustDesk 加密直连。",
       "g1.t": "注册免费 Tailscale 个人账号",
@@ -75,7 +75,7 @@
       "nav.guide": "Guide",
       "hero.title": "Direct P2P RustDesk Over Your Private Tailscale Mesh",
       "hero.desc":
-        "A lightweight cross-platform desktop orchestrator for Tailscale + RustDesk: strict Tailscale-only firewall rules, TSMP P2P warmup probing, proxy TUN bypass rules, and mirror-accelerated updates.",
+        "A lightweight cross-platform desktop workbench for Tailscale + RustDesk: strict Tailscale-only firewall, built-in SSH / local shell / SFTP, Virtual Screen (RDP), dual-pane file transfer, encrypted vault, multi-user whitelist, and companion updates.",
       "hero.cta_dl": "Download Now",
       "hero.cta_guide": "Quickstart Guide",
       "dl.title": "Downloads",
@@ -99,16 +99,16 @@
       "feat.sub": "Focused on private multi-device direct connections without clutter.",
       "feat.fw_t": "Tailscale-Only Firewall",
       "feat.fw_d": "Allows inbound Direct IP only from 100.64.0.0/10 and fd7a:115c:a1e0::/48, with one-click cleanup for broad Any-IP rules.",
-      "feat.p2p_t": "TSMP Warmup & Live Latency",
-      "feat.p2p_d": "Wakes idle WireGuard tunnels with a lightweight TSMP probe before Disco ping so cold peers upgrade straight to P2P.",
-      "feat.proxy_t": "Smart Proxy / TUN Bypass",
-      "feat.proxy_d": "Detects running and installed Clash Verge, Mihomo, sing-box, and v2rayN clients and outputs tailored bypass rules.",
-      "feat.mirror_t": "Auto-Best Mirror & Updater",
-      "feat.mirror_d": "Races GitHub Direct, ghfast.top, gh-proxy.org, and custom prefixes in parallel for faster app and RustDesk downloads.",
-      "feat.i18n_t": "Open JSON Language Packs",
-      "feat.i18n_d": "Built-in English and Simplified Chinese plus zero-recompile external <locale>.json hot reload.",
-      "feat.safe_t": "Safe & Self-Hosted Friendly",
-      "feat.safe_d": "Creates timestamped .bak backups of RustDesk2.toml, preserves self-hosted servers, and keeps companion apps on uninstall.",
+      "feat.term_t": "Built-in Terminal, RDP & SFTP",
+      "feat.term_d": "Multi-tab SSH / local shells, Virtual Screen (RDP) with headless detection, SFTP side pane, remote text editor, and quick history picker.",
+      "feat.ft_t": "Dual-Pane File Transfer",
+      "feat.ft_d": "Integrated local + remote SFTP and RustDesk transfer with checkbox & Ctrl/Shift multi-select, host merging, and default download folders.",
+      "feat.vault_t": "Encrypted Vault & Multi-User Whitelist",
+      "feat.vault_d": "Argon2id + AES-256-GCM vault with optional master password and soft lock, plus OS-level user whitelist and shortcut hiding.",
+      "feat.proxy_t": "TSMP Warmup & Proxy Bypass",
+      "feat.proxy_d": "Lightweight TSMP probing wakes cold tunnels; detects Clash Verge, Mihomo, sing-box, and v2rayN and generates bypass rules.",
+      "feat.mirror_t": "Companion Updates & Mirrors",
+      "feat.mirror_d": "Tracks updates for the app, Tailscale, and RustDesk (Windows MSI-first with signature checks), mirror fallback, and unified notifications.",
       "guide.title": "Quickstart Guide",
       "guide.sub": "Set up Tailscale and encrypted RustDesk direct access in under 5 minutes.",
       "g1.t": "Create a Free Personal Tailscale Account",
@@ -189,7 +189,7 @@
       }
     });
     const pill = document.getElementById("version-pill");
-    if (pill) pill.textContent = `v${currentVersion} · MIT`;
+    if (pill) pill.textContent = `v${currentVersion} · AGPL-3.0`;
   }
 
   async function fetchLatestVersion() {
