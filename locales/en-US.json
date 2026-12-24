@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.1",
+    "version": "0.6.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -709,5 +709,6 @@
   "wizard.step3.vdd_missing": "Driver Not Installed",
   "wizard.step3.vdd_btn_install": "Install Virtual Display Driver",
   "wizard.step3.vdd_hint": "Pre-registers RustDesk's official WHQL-signed usbmmIdd.inf via pnputil; no ghost monitor appears when idle.",
-  "msg.vdd_installing": "Installing RustDesk virtual display driver..."
+  "msg.vdd_installing": "Installing RustDesk virtual display driver...",
+  "term.optgroup_standalone_hosts": "Standalone Custom Hosts"
 }

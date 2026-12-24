@@ -790,30 +790,38 @@ impl VaultManager {
             } else {
                 return Err("Credential entry not found.".to_string());
             }
-        } else if let Some(existing) = st
-            .payload
-            .credentials
-            .iter_mut()
-            .find(|c| c.nickname.eq_ignore_ascii_case(&nickname) && c.username == username)
-        {
-            if let Some(pwd) = input.password.filter(|p| !p.is_empty()) {
-                existing.password = pwd;
-            }
-            existing.updated_at = now;
         } else {
             let password = input.password.unwrap_or_default();
             if password.is_empty() {
                 return Err("Password is required for a new credential profile.".to_string());
             }
-            let id = self.gen_id("cred");
-            st.payload.credentials.push(CredentialRecord {
-                id,
-                nickname,
-                username,
-                password,
-                created_at: now,
-                updated_at: now,
-            });
+            if let Some(existing) = st.payload.credentials.iter_mut().find(|c| {
+                c.nickname.eq_ignore_ascii_case(&nickname)
+                    && c.username == username
+                    && c.password == password
+            }) {
+                existing.updated_at = now;
+            } else {
+                // Never overwrite an existing credential with a different password on create;
+                // auto-disambiguate nickname so same-user accounts across NAT ports stay distinct.
+                let mut final_nick = nickname.clone();
+                let mut suffix = 2usize;
+                while st.payload.credentials.iter().any(|c| {
+                    c.nickname.eq_ignore_ascii_case(&final_nick) && c.username == username
+                }) {
+                    final_nick = format!("{} ({})", nickname, suffix);
+                    suffix += 1;
+                }
+                let id = self.gen_id("cred");
+                st.payload.credentials.push(CredentialRecord {
+                    id,
+                    nickname: final_nick,
+                    username,
+                    password,
+                    created_at: now,
+                    updated_at: now,
+                });
+            }
         }
 
         self.persist_locked(st)?;
@@ -1269,6 +1277,19 @@ mod tests {
         assert_eq!(first.credentials.len(), 1);
         let id1 = first.credentials[0].id.clone();
 
+        // Exact duplicate (same nickname, username, password) reuses existing entry
+        let dup = mgr
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "alice@10.0.0.1:5001".to_string(),
+                username: "alice".to_string(),
+                password: Some("OldPass#1".to_string()),
+            })
+            .unwrap();
+        assert_eq!(dup.credentials.len(), 1);
+        assert_eq!(dup.credentials[0].id, id1);
+
+        // Same nickname & username but DIFFERENT password creates a new entry (never clobbers)
         let second = mgr
             .save_credential(SaveCredentialInput {
                 id: None,
@@ -1277,10 +1298,32 @@ mod tests {
                 password: Some("NewPass#2".to_string()),
             })
             .unwrap();
-        assert_eq!(second.credentials.len(), 1);
-        assert_eq!(second.credentials[0].id, id1);
-        let (_, pwd) = mgr.resolve_credential(&id1).unwrap();
-        assert_eq!(pwd, "NewPass#2");
+        assert_eq!(second.credentials.len(), 2);
+        let id2 = second
+            .credentials
+            .iter()
+            .find(|c| c.id != id1)
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(mgr.resolve_credential(&id1).unwrap().1, "OldPass#1");
+        assert_eq!(mgr.resolve_credential(&id2).unwrap().1, "NewPass#2");
+        assert_eq!(
+            second.credentials.iter().find(|c| c.id == id2).unwrap().nickname,
+            "alice@10.0.0.1:5001 (2)"
+        );
+
+        // Explicit edit by id updates password in place
+        let edited = mgr
+            .save_credential(SaveCredentialInput {
+                id: Some(id1.clone()),
+                nickname: "alice@10.0.0.1:5001".to_string(),
+                username: "alice".to_string(),
+                password: Some("UpdatedPass#9".to_string()),
+            })
+            .unwrap();
+        assert_eq!(edited.credentials.len(), 2);
+        assert_eq!(mgr.resolve_credential(&id1).unwrap().1, "UpdatedPass#9");
 
         // Different port nickname creates a separate credential
         let third = mgr
@@ -1291,7 +1334,7 @@ mod tests {
                 password: Some("OtherPass#3".to_string()),
             })
             .unwrap();
-        assert_eq!(third.credentials.len(), 2);
+        assert_eq!(third.credentials.len(), 3);
         let _ = fs::remove_dir_all(dir);
     }
 }

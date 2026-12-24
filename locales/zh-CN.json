@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.1",
+    "version": "0.6.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -709,5 +709,6 @@
   "wizard.step3.vdd_missing": "未安装虚拟显示驱动",
   "wizard.step3.vdd_btn_install": "一键安装虚拟显示驱动",
   "wizard.step3.vdd_hint": "通过系统 pnputil 预装 RustDesk 官方自带的 WHQL 签名驱动（usbmmIdd.inf），平时不会产生幽灵假屏。",
-  "msg.vdd_installing": "正在安装 RustDesk 虚拟显示驱动..."
+  "msg.vdd_installing": "正在安装 RustDesk 虚拟显示驱动...",
+  "term.optgroup_standalone_hosts": "已有独立主机"
 }

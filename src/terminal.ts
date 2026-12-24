@@ -137,6 +137,7 @@ let homeProtoFilter: "all" | "ssh" | "rdp" | "direct" = "all";
 let homeAvailFilter: "all" | "available" | "unavailable" = "all";
 let homeSort: "online" | "recent" | "name" = "online";
 const expandedHosts = new Set<string>();
+const initializedCustomHosts = new Set<string>();
 const hostChannelFilter = new Map<string, string>();
 let pendingPrefill: {
   protocol: "direct" | "rdp" | "ssh";
@@ -155,6 +156,7 @@ let pendingPrefill: {
   deviceKeyId: string;
   isCustomHost: boolean;
   linkedHost: string | null;
+  explicitStandalone: boolean;
   configCandidates: SshConfigCandidate[];
   knownUsers: string[];
 } = {
@@ -174,6 +176,7 @@ let pendingPrefill: {
   deviceKeyId: "",
   isCustomHost: false,
   linkedHost: null,
+  explicitStandalone: false,
   configCandidates: [],
   knownUsers: [],
 };
@@ -225,11 +228,12 @@ function collectKnownHostChoices(protocol: "direct" | "rdp" | "ssh"): KnownHostC
   for (const s of sortedCustom) {
     const isSameProto = s.protocol === protocol;
     const port = isSameProto ? s.port : protocol === "rdp" ? 3389 : 22;
-    const key = `net:${s.host}:${port}`;
+    const ownerTag = s.linkedHost || s.hostname || s.host;
+    const key = `net:${s.host}:${port}:${ownerTag}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const linkedPeer = s.linkedHost ? peers.find((p) => p.hostname === s.linkedHost) : undefined;
-    const aliasKey = linkedPeer ? linkedPeer.hostname : s.host;
+    const aliasKey = linkedPeer ? linkedPeer.hostname : s.hostname || s.host;
     const fallbackName = linkedPeer ? linkedPeer.hostname : s.hostname || s.host;
     const displayName = callbacks?.getHostDisplayName(aliasKey, fallbackName) || fallbackName;
     choices.push({
@@ -249,8 +253,10 @@ function collectKnownHostChoices(protocol: "direct" | "rdp" | "ssh"): KnownHostC
 
 function resolveHostOwnership(
   targetIp: string,
+  targetPort: number,
   fallbackHostname: string,
-  explicitLinkedHost: string | null
+  explicitLinkedHost: string | null | undefined,
+  explicitStandalone = false
 ): { hostname: string; linkedHost: string | null; isCustomHost: boolean } {
   const ip = targetIp.trim();
   const peers = callbacks?.getPeers() ?? [];
@@ -260,21 +266,51 @@ function resolveHostOwnership(
   if (matchedPeer) {
     return { hostname: matchedPeer.hostname, linkedHost: matchedPeer.hostname, isCustomHost: false };
   }
-  const linkedEp = sessionsList.find((s) => s.host === ip && s.linkedHost);
-  if (linkedEp?.linkedHost) {
-    return { hostname: linkedEp.linkedHost, linkedHost: linkedEp.linkedHost, isCustomHost: true };
+  if (explicitLinkedHost) {
+    return { hostname: explicitLinkedHost, linkedHost: explicitLinkedHost, isCustomHost: true };
   }
-  const standaloneEp = sessionsList.find((s) => s.host === ip && !s.linkedHost);
-  if (standaloneEp) {
+  if (explicitStandalone) {
     return {
-      hostname: standaloneEp.hostname || fallbackHostname || ip,
+      hostname: fallbackHostname || ip,
+      linkedHost: null,
+      isCustomHost: !isTailscaleIp(ip),
+    };
+  }
+  // Exact (host, port) match first so distinct NAT hosts behind one public IP never collide.
+  const exactPortMatches = sessionsList.filter((s) => s.host === ip && s.port === targetPort);
+  if (exactPortMatches.length > 0) {
+    const preferred =
+      exactPortMatches.find((s) => !s.linkedHost && fallbackHostname && s.hostname === fallbackHostname) ||
+      exactPortMatches.find((s) => !s.linkedHost) ||
+      exactPortMatches[0];
+    if (preferred.linkedHost) {
+      return { hostname: preferred.linkedHost, linkedHost: preferred.linkedHost, isCustomHost: true };
+    }
+    return {
+      hostname: preferred.hostname || fallbackHostname || ip,
+      linkedHost: null,
+      isCustomHost: !isTailscaleIp(ip),
+    };
+  }
+  // Only inherit by bare IP when exactly one owner exists for that IP.
+  const sameIp = sessionsList.filter((s) => s.host === ip);
+  const uniqueOwners = new Set(
+    sameIp.map((s) => (s.linkedHost ? `peer:${s.linkedHost}` : `custom:${s.hostname || s.host}`))
+  );
+  if (uniqueOwners.size === 1) {
+    const only = sameIp[0];
+    if (only.linkedHost) {
+      return { hostname: only.linkedHost, linkedHost: only.linkedHost, isCustomHost: true };
+    }
+    return {
+      hostname: only.hostname || fallbackHostname || ip,
       linkedHost: null,
       isCustomHost: !isTailscaleIp(ip),
     };
   }
   return {
-    hostname: explicitLinkedHost || fallbackHostname || ip,
-    linkedHost: explicitLinkedHost,
+    hostname: fallbackHostname || ip,
+    linkedHost: null,
     isCustomHost: !isTailscaleIp(ip),
   };
 }
@@ -2162,26 +2198,25 @@ function renderHomePane() {
     })
     .join("");
 
-  // Standalone custom hosts (not linked to an existing Tailscale device)
+  // Standalone custom hosts (not linked to an existing Tailscale device), grouped by host identity
   const customMap = new Map<string, SavedSession[]>();
   if (homeSourceFilter !== "tailscale") {
     for (const s of sessionsList) {
       if (!s.isCustomHost) continue;
       if (s.linkedHost && peers.some((p) => p.hostname === s.linkedHost)) continue;
       if (homeProtoFilter !== "all" && s.protocol !== homeProtoFilter) continue;
-      const cAlias = callbacks?.getHostDisplayName(s.host, s.hostname || s.host) ?? (s.hostname || s.host);
+      const groupKey = (s.hostname || s.host).trim();
+      const cAlias = callbacks?.getHostDisplayName(groupKey, groupKey) ?? groupKey;
       if (!matchQuery(cAlias, s.host, s.hostname, s.label, s.username, s.protocol)) continue;
-      const arr = customMap.get(s.host) ?? [];
+      const arr = customMap.get(groupKey) ?? [];
       arr.push(s);
-      customMap.set(s.host, arr);
+      customMap.set(groupKey, arr);
     }
   }
   const sortedCustomEntries = Array.from(customMap.entries()).sort((a, b) => {
     if (homeSort === "name") {
-      const aFallback = a[1][0]?.hostname || a[0];
-      const bFallback = b[1][0]?.hostname || b[0];
-      const aName = callbacks?.getHostDisplayName(a[0], aFallback) ?? aFallback;
-      const bName = callbacks?.getHostDisplayName(b[0], bFallback) ?? bFallback;
+      const aName = callbacks?.getHostDisplayName(a[0], a[0]) ?? a[0];
+      const bName = callbacks?.getHostDisplayName(b[0], b[0]) ?? b[0];
       return aName.localeCompare(bName);
     }
     const aMax = Math.max(0, ...a[1].map((s) => s.updatedAt || 0));
@@ -2189,20 +2224,48 @@ function renderHomePane() {
     return bMax - aMax;
   });
   const customHtml = sortedCustomEntries
-    .map(([host, items]) => {
-      const key = `custom:${host}`;
-      const expanded = expandedHosts.has(key) || sortedCustomEntries.length <= 3;
-      const fallback = items[0]?.hostname || host;
-      const displayName = callbacks?.getHostDisplayName(host, fallback) ?? fallback;
-      const hasAlias = displayName !== fallback && fallback !== host;
-      const chanIsTs = isTailscaleIp(host);
-      const rdP = Array.from(new Set(items.filter((i) => i.protocol === "direct").map((i) => i.port))).sort((a, b) => a - b);
-      const sshP = Array.from(new Set(items.filter((i) => i.protocol === "ssh").map((i) => i.port))).sort((a, b) => a - b);
-      const rdpP = Array.from(new Set(items.filter((i) => i.protocol === "rdp").map((i) => i.port))).sort((a, b) => a - b);
-      const parts: string[] = [];
-      if (rdP.length > 0) parts.push(`RD:${rdP.join(",")}`);
-      if (sshP.length > 0) parts.push(`SSH:${sshP.join(",")}`);
-      if (rdpP.length > 0) parts.push(`RDP:${rdpP.join(",")}`);
+    .map(([groupKey, items]) => {
+      const key = `custom:${groupKey}`;
+      if (!initializedCustomHosts.has(key)) {
+        initializedCustomHosts.add(key);
+        if (sortedCustomEntries.length <= 3) expandedHosts.add(key);
+      }
+      const expanded = expandedHosts.has(key);
+      const primaryHost = items[0]?.host || groupKey;
+      const fallback = groupKey;
+      const displayName =
+        callbacks?.getHostDisplayName(groupKey, groupKey === primaryHost ? fallback : groupKey) ?? fallback;
+      const displayFinal =
+        displayName === groupKey && groupKey === primaryHost
+          ? callbacks?.getHostAlias(primaryHost) || fallback
+          : displayName;
+      const hasAlias = displayFinal !== fallback && fallback !== primaryHost;
+      const chanIsTs = isTailscaleIp(primaryHost);
+      const ipGroups = new Map<string, { rd: Set<number>; ssh: Set<number>; rdp: Set<number> }>();
+      for (const it of items) {
+        const entry = ipGroups.get(it.host) ?? {
+          rd: new Set<number>(),
+          ssh: new Set<number>(),
+          rdp: new Set<number>(),
+        };
+        if (it.protocol === "direct") entry.rd.add(it.port);
+        else if (it.protocol === "rdp") entry.rdp.add(it.port);
+        else entry.ssh.add(it.port);
+        ipGroups.set(it.host, entry);
+      }
+      const addrPillsHtml = Array.from(ipGroups.entries())
+        .map(([ip, ps]) => {
+          const rdP = Array.from(ps.rd).sort((a, b) => a - b);
+          const sshP = Array.from(ps.ssh).sort((a, b) => a - b);
+          const rdpP = Array.from(ps.rdp).sort((a, b) => a - b);
+          const parts: string[] = [];
+          if (rdP.length > 0) parts.push(`RD:${rdP.join(",")}`);
+          if (sshP.length > 0) parts.push(`SSH:${sshP.join(",")}`);
+          if (rdpP.length > 0) parts.push(`RDP:${rdpP.join(",")}`);
+          const tag = isTailscaleIp(ip) ? "TS" : "NET";
+          return `<span class="home-addr-pill mono">${tag} ${esc(ip)}${parts.length ? ` ${esc(parts.join(" / "))}` : ""}</span>`;
+        })
+        .join("");
       const rowsHtml = items
         .map((it) =>
           isChannelEndpointSession(it)
@@ -2227,11 +2290,11 @@ function renderHomePane() {
               ${expanded ? SFTP_ICONS.chevronDown : SFTP_ICONS.chevronRight}
               ${SFTP_ICONS.monitor}
               <span class="home-chan-tag ${chanIsTs ? "ts" : "net"}">${chanIsTs ? "TS" : "NET"}</span>
-              <span>${esc(displayName)}</span>
+              <span>${esc(displayFinal)}</span>
               ${hasAlias ? `<span class="home-orig-name mono">${esc(fallback)}</span>` : ""}
-              <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(host)}" data-home-edit-alias-orig="${esc(fallback)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
-              <button type="button" class="host-alias-btn" data-home-ft-custom="${esc(host)}" title="${esc(t("nav.transfer"))}">${SFTP_ICONS.tunnel}</button>
-              <span class="home-addr-pill mono">${chanIsTs ? "TS" : "NET"} ${esc(host)}${parts.length ? ` ${esc(parts.join(" / "))}` : ""}</span>
+              <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(groupKey)}" data-home-edit-alias-orig="${esc(fallback)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
+              <button type="button" class="host-alias-btn" data-home-ft-custom="${esc(groupKey)}" title="${esc(t("nav.transfer"))}">${SFTP_ICONS.tunnel}</button>
+              ${addrPillsHtml}
             </div>
             <span class="badge badge-muted" style="font-size:10.5px">${items.length}</span>
           </div>
@@ -2365,14 +2428,15 @@ function renderHomePane() {
   pane.querySelectorAll<HTMLElement>("[data-home-ft-custom]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const ip = btn.dataset.homeFtCustom;
-      if (!ip) return;
-      const items = customMap.get(ip) ?? [];
+      const groupKey = btn.dataset.homeFtCustom;
+      if (!groupKey) return;
+      const items = customMap.get(groupKey) ?? [];
       const sshItem = items.find((i) => i.protocol === "ssh");
       const rdItem = items.find((i) => i.protocol === "direct");
+      const ip = sshItem?.host || rdItem?.host || items[0]?.host || groupKey;
       callbacks?.onOpenFileTransfer?.({
         host: ip,
-        hostname: items[0]?.hostname || ip,
+        hostname: groupKey,
         port: sshItem?.port ?? 22,
         isTailscale: isTailscaleIp(ip),
         sshOpen: Boolean(sshItem),
@@ -2457,6 +2521,8 @@ function renderHomePane() {
             ip: sess.host,
             port: sess.port,
             isCustomHost: sess.isCustomHost,
+            linkedHost: sess.linkedHost ?? null,
+            explicitStandalone: sess.isCustomHost && !sess.linkedHost,
           });
         } else {
           void launchSavedRdpSession(sess);
@@ -2469,6 +2535,8 @@ function renderHomePane() {
           ip: sess.host,
           port: sess.port,
           isCustomHost: sess.isCustomHost,
+          linkedHost: sess.linkedHost ?? null,
+          explicitStandalone: sess.isCustomHost && !sess.linkedHost,
         });
       } else {
         void launchSavedSshSession(sess);
@@ -2579,6 +2647,8 @@ export async function openRdpConnectModal(prefill?: {
   label?: string;
   credentialId?: string;
   isCustomHost?: boolean;
+  linkedHost?: string | null;
+  explicitStandalone?: boolean;
 }) {
   await openTerminalConnectModal({
     ...prefill,
@@ -2657,20 +2727,50 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   const isRdpInit = existing?.protocol === "rdp";
   const isDirectInit = existing?.protocol === "direct";
 
+  const standaloneHostNames = Array.from(
+    new Set(
+      sessionsList
+        .filter((s) => s.isCustomHost && !s.linkedHost)
+        .map((s) => (s.hostname || s.host).trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  const initLinkVal =
+    existing?.linkedHost && peers.some((p) => p.hostname === existing.linkedHost)
+      ? `peer:${existing.linkedHost}`
+      : existing && existing.isCustomHost && !existing.linkedHost
+      ? `custom:${(existing.hostname || existing.host).trim()}`
+      : "";
+
   const linkOpts = [
     `<option value="">${esc(t("term.link_peer_none"))}</option>`,
-    ...peers.map((p) => {
-      const disp = callbacks?.getHostDisplayName(p.hostname, p.hostname) ?? p.hostname;
-      const nameText = disp !== p.hostname ? `${disp} (${p.hostname})` : p.hostname;
-      return `<option value="${esc(p.hostname)}" ${existing?.linkedHost === p.hostname ? "selected" : ""}>${esc(nameText)} (${esc(p.tailscaleIp)})</option>`;
-    }),
+    peers.length > 0
+      ? `<optgroup label="Tailscale">${peers
+          .map((p) => {
+            const disp = callbacks?.getHostDisplayName(p.hostname, p.hostname) ?? p.hostname;
+            const nameText = disp !== p.hostname ? `${disp} (${p.hostname})` : p.hostname;
+            const val = `peer:${p.hostname}`;
+            return `<option value="${esc(val)}" ${initLinkVal === val ? "selected" : ""}>${esc(nameText)} (${esc(p.tailscaleIp)})</option>`;
+          })
+          .join("")}</optgroup>`
+      : "",
+    standaloneHostNames.length > 0
+      ? `<optgroup label="${esc(t("term.optgroup_standalone_hosts"))}">${standaloneHostNames
+          .map((hn) => {
+            const disp = callbacks?.getHostDisplayName(hn, hn) ?? hn;
+            const val = `custom:${hn}`;
+            return `<option value="${esc(val)}" ${initLinkVal === val ? "selected" : ""}>${esc(disp)}</option>`;
+          })
+          .join("")}</optgroup>`
+      : "",
   ].join("");
 
   // Pure Host / Network Endpoint modal (no account/credential/key clutter)
   if (isEndpointMode) {
     const initAlias =
       existing && !existing.linkedHost
-        ? callbacks?.getHostAlias(existing.host) || (existing.hostname !== existing.host ? existing.hostname : "")
+        ? callbacks?.getHostAlias(existing.hostname || existing.host) || (existing.hostname !== existing.host ? existing.hostname : "")
         : "";
     const host = showSubModal(`
       <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
@@ -2721,12 +2821,20 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
     const nameWrap = host.querySelector<HTMLElement>("#ch-host-name-wrap");
     const nameInput = host.querySelector<HTMLInputElement>("#ch-host-name");
     const inheritNote = host.querySelector<HTMLElement>("#ch-host-inherit-note");
-    let userTouchedName = initAlias.length > 0;
 
     const syncLinkName = () => {
-      const linked = linkSel?.value || "";
-      if (linked) {
+      const raw = linkSel?.value || "";
+      if (raw.startsWith("peer:")) {
+        const linked = raw.slice(5);
         const disp = callbacks?.getHostDisplayName(linked, linked) ?? linked;
+        nameWrap?.classList.add("hidden");
+        if (inheritNote) {
+          inheritNote.textContent = t("term.host_name_inherited", { name: disp });
+          inheritNote.classList.remove("hidden");
+        }
+      } else if (raw.startsWith("custom:")) {
+        const ch = raw.slice(7);
+        const disp = callbacks?.getHostDisplayName(ch, ch) ?? ch;
         nameWrap?.classList.add("hidden");
         if (inheritNote) {
           inheritNote.textContent = t("term.host_name_inherited", { name: disp });
@@ -2737,29 +2845,13 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
         inheritNote?.classList.add("hidden");
       }
     };
-    const autoFillExistingStandaloneName = () => {
-      if (userTouchedName || !nameInput || !ipInput || linkSel?.value) return;
-      const ip = ipInput.value.trim();
-      if (!ip) return;
-      const alias = callbacks?.getHostAlias(ip);
-      if (alias) {
-        nameInput.value = alias;
-        return;
-      }
-      const prev = sessionsList.find((s) => s.host === ip && !s.linkedHost && s.hostname && s.hostname !== ip);
-      if (prev) nameInput.value = prev.hostname;
-    };
 
     protoSel?.addEventListener("change", () => {
       if (portInput && !existing) {
         portInput.value = protoSel.value === "rdp" ? "3389" : protoSel.value === "direct" ? "21118" : "22";
       }
     });
-    nameInput?.addEventListener("input", () => {
-      userTouchedName = nameInput.value.trim().length > 0;
-    });
     linkSel?.addEventListener("change", syncLinkName);
-    ipInput?.addEventListener("blur", autoFillExistingStandaloneName);
     syncLinkName();
 
     host.querySelector<HTMLFormElement>("#custom-host-form")?.addEventListener("submit", async (e) => {
@@ -2769,12 +2861,11 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
       const port = Number(
         portInput?.value || (protocol === "rdp" ? "3389" : protocol === "direct" ? "21118" : "22")
       );
-      const linkedHost = linkSel?.value || null;
-      const enteredName = linkedHost ? "" : (nameInput?.value ?? "").trim();
-      const existingStandalone = !linkedHost
-        ? sessionsList.find((s) => s.host === ip && !s.linkedHost && s.hostname && s.hostname !== ip)
-        : undefined;
-      const resolvedHostname = linkedHost || enteredName || existingStandalone?.hostname || ip;
+      const rawLink = linkSel?.value || "";
+      const linkedHost = rawLink.startsWith("peer:") ? rawLink.slice(5) : null;
+      const customGroup = rawLink.startsWith("custom:") ? rawLink.slice(7) : null;
+      const enteredName = linkedHost || customGroup ? "" : (nameInput?.value ?? "").trim();
+      const resolvedHostname = linkedHost || customGroup || enteredName || ip;
       try {
         const snap = await invoke<VaultSnapshot>("vault_save_session", {
           session: {
@@ -2795,14 +2886,14 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
           },
         });
         callbacks?.setVault(snap);
-        if (!linkedHost && enteredName && enteredName !== ip) {
-          callbacks?.setHostAlias(ip, enteredName, existingStandalone?.hostname || ip);
+        if (!linkedHost && !customGroup && enteredName && enteredName !== ip) {
+          callbacks?.setHostAlias(resolvedHostname, enteredName, resolvedHostname);
         }
         if (linkedHost) {
           const peer = peers.find((p) => p.hostname === linkedHost);
           if (peer) expandedHosts.add(`ts:${peer.tailscaleIp}`);
         } else {
-          expandedHosts.add(`custom:${ip}`);
+          expandedHosts.add(`custom:${resolvedHostname}`);
         }
         closeSubModal();
         renderHomePane();
@@ -2932,7 +3023,13 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
     if (!picked) return;
     if (hostInput) hostInput.value = picked.host;
     if (portInput) portInput.value = String(picked.port);
-    if (linkSel) linkSel.value = picked.linkedHost ?? "";
+    if (linkSel) {
+      linkSel.value = picked.linkedHost
+        ? `peer:${picked.linkedHost}`
+        : picked.isCustomHost
+        ? `custom:${picked.hostname || picked.host}`
+        : "";
+    }
     editTargetOs = picked.targetOs;
     if (shellSel) {
       const curVal = shellSel.value || "default";
@@ -2964,8 +3061,17 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
     );
     const label = (host.querySelector<HTMLInputElement>("#ch-label")?.value ?? "").trim();
     const username = protocol === "direct" ? "" : (host.querySelector<HTMLInputElement>("#ch-user")?.value ?? "").trim();
-    const explicitLinked = linkSel?.value || null;
-    const ownership = resolveHostOwnership(ip, existing.hostname || label || ip, explicitLinked);
+    const rawLink = linkSel?.value || "";
+    const explicitLinked = rawLink.startsWith("peer:") ? rawLink.slice(5) : null;
+    const explicitCustomGroup = rawLink.startsWith("custom:") ? rawLink.slice(7) : null;
+    const ownership = resolveHostOwnership(
+      ip,
+      port,
+      explicitCustomGroup || existing.hostname || label || ip,
+      explicitLinked,
+      Boolean(explicitCustomGroup)
+    );
+    const resolvedHostOwner = explicitLinked || explicitCustomGroup || ownership.hostname;
     const credentialId =
       protocol === "direct"
         ? null
@@ -2983,11 +3089,11 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
         session: {
           id: existing.id,
           host: ip,
-          hostname: explicitLinked || ownership.hostname,
+          hostname: resolvedHostOwner,
           protocol,
           port,
           username,
-          label: label || formatAutoLabel(username, ip, ownership.hostname, port, protocol === "rdp" ? 3389 : 22),
+          label: label || formatAutoLabel(username, ip, resolvedHostOwner, port, protocol === "rdp" ? 3389 : 22),
           authType: deviceKeyId ? "key" : credentialId ? "password" : "auto",
           credentialId,
           deviceKeyId,
@@ -3003,7 +3109,7 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
         const peer = peers.find((p) => p.hostname === effLinked);
         if (peer) expandedHosts.add(`ts:${peer.tailscaleIp}`);
       } else {
-        expandedHosts.add(`custom:${ip}`);
+        expandedHosts.add(`custom:${resolvedHostOwner}`);
       }
       closeSubModal();
       renderHomePane();
@@ -3485,12 +3591,14 @@ function renderConnectModal() {
         port: picked.port,
         isCustomHost: picked.isCustomHost,
         linkedHost: picked.linkedHost,
+        explicitStandalone: picked.isCustomHost && !picked.linkedHost,
       });
     } else {
       pendingPrefill.host = picked.host;
       pendingPrefill.port = picked.port;
       pendingPrefill.hostname = picked.hostname;
       pendingPrefill.linkedHost = picked.linkedHost;
+      pendingPrefill.explicitStandalone = picked.isCustomHost && !picked.linkedHost;
       pendingPrefill.targetOs = picked.targetOs;
       pendingPrefill.isCustomHost = picked.isCustomHost;
       renderConnectModal();
@@ -3671,7 +3779,13 @@ function renderConnectModal() {
     let credentialId = pendingPrefill.credentialId || null;
     const saveToHome = modal.querySelector<HTMLInputElement>("#ssh-save-session")?.checked ?? false;
     const saveSecret = modal.querySelector<HTMLInputElement>("#ssh-save-secret")?.checked ?? false;
-    const ownership = resolveHostOwnership(host, pendingPrefill.hostname || host, pendingPrefill.linkedHost);
+    const ownership = resolveHostOwnership(
+      host,
+      port,
+      pendingPrefill.hostname || host,
+      pendingPrefill.linkedHost,
+      pendingPrefill.explicitStandalone
+    );
     const resolvedLabel = formatAutoLabel(
       username,
       host,
@@ -3717,14 +3831,17 @@ function renderConnectModal() {
     if (isRdp) {
       if (saveSecret && !credentialId && username && password) {
         try {
+          const beforeIds = new Set((callbacks?.getVault()?.credentials ?? []).map((c) => c.id));
           const snap = await invoke<VaultSnapshot>("vault_save_credential", {
             input: { id: null, nickname: resolvedLabel, username, password },
           });
           callbacks?.setVault(snap);
-          const newest = snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
+          const newest =
+            snap.credentials.find((c) => !beforeIds.has(c.id)) ??
+            snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
           if (newest) credentialId = newest.id;
-        } catch {
-          // Non-fatal if vault is locked
+        } catch (err) {
+          callbacks?.showToast(String(err), true);
         }
       }
       if (saveToHome) {
@@ -3811,6 +3928,7 @@ function renderConnectModal() {
       if (saveSecret) {
         try {
           if (!credentialId && password) {
+            const beforeIds = new Set((callbacks?.getVault()?.credentials ?? []).map((c) => c.id));
             const snap = await invoke<VaultSnapshot>("vault_save_credential", {
               input: {
                 id: null,
@@ -3820,7 +3938,9 @@ function renderConnectModal() {
               },
             });
             callbacks?.setVault(snap);
-            const newest = snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
+            const newest =
+              snap.credentials.find((c) => !beforeIds.has(c.id)) ??
+              snap.credentials.find((c) => c.username === username && c.nickname === resolvedLabel);
             if (newest) credentialId = newest.id;
           }
           if (!deviceKeyId && !credentialId && keyPath) {
@@ -3838,8 +3958,8 @@ function renderConnectModal() {
             const newest = snap.deviceKeys.find((k) => k.host === host && k.username === username && k.keyPath === keyPath);
             if (newest) deviceKeyId = newest.id;
           }
-        } catch {
-          // Non-fatal if vault is locked
+        } catch (err) {
+          callbacks?.showToast(String(err), true);
         }
       }
 
@@ -4681,6 +4801,7 @@ export async function openTerminalConnectModal(prefill?: {
   deviceKeyId?: string;
   isCustomHost?: boolean;
   linkedHost?: string | null;
+  explicitStandalone?: boolean;
   onConnected?: (sessionId: string) => void;
 }) {
   pendingOnConnected = prefill?.onConnected ?? null;
@@ -4720,11 +4841,29 @@ export async function openTerminalConnectModal(prefill?: {
 
   const mergedKeys = Array.from(new Set([...hint.identityFiles, ...allKeys]));
 
-  // Match any saved device-bound key for this host (and user when specified).
+  const targetPort =
+    prefill?.port ??
+    (protocol === "direct" ? 21118 : protocol === "rdp" ? 3389 : saved?.port ?? hint.matchedPort ?? 22);
+
+  // Match any saved device-bound key for this host (avoid cross-host bleed on shared NAT IPs).
   const vault = callbacks?.getVault();
+  const isSharedNatIp =
+    Boolean(host) &&
+    new Set(
+      (vault?.sessions ?? [])
+        .filter((s) => s.host === host)
+        .map((s) => (s.linkedHost ? `peer:${s.linkedHost}` : `custom:${s.hostname || s.host}`))
+    ).size > 1;
   const rawMatchedKey =
     protocol === "ssh"
-      ? vault?.deviceKeys.find((k) => k.host === host || (hostname && k.host === hostname))
+      ? vault?.deviceKeys.find((k) => {
+          if (hostname && k.host === hostname) return true;
+          if (k.host === host) {
+            if (!isSharedNatIp) return true;
+            return !prefill?.explicitStandalone || (hostname && k.nickname.includes(hostname));
+          }
+          return false;
+        })
       : undefined;
   const effectiveUser =
     protocol === "rdp" || protocol === "direct"
@@ -4736,7 +4875,11 @@ export async function openTerminalConnectModal(prefill?: {
       ? rawMatchedKey
       : undefined;
   const hostSavedUsers = (vault?.sessions ?? [])
-    .filter((s) => s.host === host || (hostname && (s.hostname === hostname || s.linkedHost === hostname)))
+    .filter(
+      (s) =>
+        (s.host === host && s.port === targetPort) ||
+        (hostname && (s.hostname === hostname || s.linkedHost === hostname))
+    )
     .map((s) => s.username?.trim() || "")
     .filter(Boolean);
   const mergedUsers = Array.from(
@@ -4759,17 +4902,23 @@ export async function openTerminalConnectModal(prefill?: {
     (p) =>
       p.tailscaleIp === host ||
       (hostname && p.hostname === hostname) ||
-      (vault?.sessions ?? []).some((s) => s.host === host && s.linkedHost === p.hostname)
+      (vault?.sessions ?? []).some(
+        (s) => s.host === host && s.port === targetPort && s.linkedHost === p.hostname
+      )
   );
+  const resolvedLinkedHost =
+    prefill?.linkedHost !== undefined
+      ? prefill.linkedHost
+      : prefill?.explicitStandalone
+      ? null
+      : matchedPeer?.hostname ?? null;
   const targetOs = matchedPeer?.os ?? "";
-  const defaultPort =
-    protocol === "direct" ? 21118 : protocol === "rdp" ? 3389 : saved?.port ?? hint.matchedPort ?? 22;
 
   pendingPrefill = {
     protocol,
     hostname,
     host,
-    port: prefill?.port ?? defaultPort,
+    port: targetPort,
     username: effectiveUser,
     label: prefill?.label ?? "",
     startupShell: "default",
@@ -4782,7 +4931,8 @@ export async function openTerminalConnectModal(prefill?: {
     credentialId: protocol === "direct" ? "" : prefill?.credentialId ?? "",
     deviceKeyId: protocol !== "ssh" ? "" : prefill?.deviceKeyId ?? matchedDeviceKey?.id ?? "",
     isCustomHost: prefill?.isCustomHost ?? false,
-    linkedHost: prefill?.linkedHost ?? matchedPeer?.hostname ?? null,
+    linkedHost: resolvedLinkedHost,
+    explicitStandalone: Boolean(prefill?.explicitStandalone || (prefill?.isCustomHost && !resolvedLinkedHost)),
     configCandidates: candidates,
     knownUsers: mergedUsers,
   };

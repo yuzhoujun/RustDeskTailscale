@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-24
+
+### Fixed
+- **Shared Public IP (NAT / Multi-Port) Host Ownership & Grouping**: Fixed a bug where connecting to or saving a standalone custom host behind a shared public IP with a different port caused the session to be swallowed into a Tailscale peer linked to the same IP:
+  - Standalone custom hosts in Terminal Workbench Home are now grouped and keyed by host identity (`hostname || host`) instead of bare IP, with per-IP address/port pills.
+  - `resolveHostOwnership` and `openTerminalConnectModal` now match by exact `(host, port)` and respect explicit standalone ownership (`explicitStandalone`), preventing cross-host credential/key/peer bleed.
+  - The host grouping selector now includes both `Tailscale` peers and existing `Standalone Custom Hosts` so endpoints can be attached to the exact intended host.
+- **Same-Username Different-Password Vault Preservation**: Fixed `vault::save_credential` overwriting an existing credential when saving a new entry with the same username and nickname but a different password (e.g. different hosts behind the same NAT IP). Exact duplicates still dedup; distinct passwords now create a separate record with an auto-disambiguated nickname (` (2)`, ` (3)`, ...), and frontend submit tracks the exact newly created ID instead of silently dropping errors.
+- **Standalone Custom Host Card Collapse Bug**: Fixed custom host cards in Terminal Workbench Home staying permanently expanded when `<= 3` custom hosts existed (`expandedHosts.has(key) || sortedCustomEntries.length <= 3`). Initial expansion now runs once per host via `initializedCustomHosts`, allowing clean toggle collapse/expand on click.
+
 ## [0.6.1] - 2026-12-23
 
 ### Added

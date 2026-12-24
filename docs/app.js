@@ -1,7 +1,7 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
   const GITCODE_REPO = "yuzhoujun111/RustDeskTailscale";
-  let currentVersion = "0.6.1";
+  let currentVersion = "0.6.2";
 
   const I18N = {
     zh: {
