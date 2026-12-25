@@ -1372,6 +1372,14 @@ impl SshManager {
             .map_err(|_| "SSH session is already closed.".to_string())
     }
 
+    pub async fn write_bytes(&self, session_id: &str, data: Vec<u8>) -> Result<(), String> {
+        let entry = self.get_entry(session_id).await?;
+        entry
+            .pty_tx
+            .send(PtyCmd::Write(data))
+            .map_err(|_| "SSH session is already closed.".to_string())
+    }
+
     pub async fn resize(&self, session_id: &str, cols: u32, rows: u32) -> Result<(), String> {
         let entry = self.get_entry(session_id).await?;
         entry

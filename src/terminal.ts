@@ -508,6 +508,19 @@ function writeToSession(s: TermSession, data: string) {
   }
 }
 
+function writeBinaryToSession(s: TermSession, data: string) {
+  if (s.closed || !data) return;
+  const bytes = new Array<number>(data.length);
+  for (let i = 0; i < data.length; i++) {
+    bytes[i] = data.charCodeAt(i) & 0xff;
+  }
+  if (s.kind === "local") {
+    void invoke("local_shell_write_bytes", { sessionId: s.id, data: bytes });
+  } else {
+    void invoke("ssh_write_bytes", { sessionId: s.id, data: bytes });
+  }
+}
+
 const sessions = new Map<string, TermSession>();
 // Buffers early ssh-output chunks (e.g. PAM /etc/motd banners) arriving before xterm mounts.
 const earlyOutputQueue = new Map<string, string[]>();
@@ -4168,6 +4181,10 @@ function attachTermCommonBehavior(session: TermSession) {
     writeToSession(session, data);
   });
 
+  session.term.onBinary((data) => {
+    writeBinaryToSession(session, data);
+  });
+
   // Smart cross-platform copy/paste shortcuts matching native terminal behavior.
   session.term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== "keydown") return true;
@@ -4193,7 +4210,10 @@ function attachTermCommonBehavior(session: TermSession) {
       return true;
     }
 
-    if (mod && key === "v") {
+    const isPasteShortcut = isMac
+      ? ev.metaKey && !ev.ctrlKey && !ev.altKey && key === "v"
+      : ev.ctrlKey && ev.shiftKey && !ev.altKey && key === "v";
+    if (isPasteShortcut) {
       ev.preventDefault();
       if (!session.closed) {
         void navigator.clipboard.readText().then((txt) => {
@@ -4209,6 +4229,9 @@ function attachTermCommonBehavior(session: TermSession) {
   session.paneEl.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (session.term.modes.mouseTrackingMode !== "none" && !ev.shiftKey) {
+      return;
+    }
     openTerminalContextMenu(session, ev.clientX, ev.clientY);
   });
 
@@ -4237,6 +4260,7 @@ function createLocalSessionPane(res: LocalShellStartResponse) {
 
   const term = new Terminal({
     cursorBlink: true,
+    macOptionIsMeta: true,
     fontSize: callbacks?.getTerminalFontSize() || 13,
     fontFamily: "'Cascadia Code', Consolas, 'JetBrains Mono', monospace",
     theme: {
@@ -4288,6 +4312,7 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
 
   const term = new Terminal({
     cursorBlink: true,
+    macOptionIsMeta: true,
     fontSize: callbacks?.getTerminalFontSize() || 13,
     fontFamily: "'Cascadia Code', Consolas, 'JetBrains Mono', monospace",
     theme: {
@@ -4349,6 +4374,7 @@ function switchToSession(id: string) {
   renderMonitor();
   if (!isHome) {
     fitActiveSession();
+    window.setTimeout(() => fitActiveSession(), 120);
     sessions.get(id)?.term.focus();
   }
 }

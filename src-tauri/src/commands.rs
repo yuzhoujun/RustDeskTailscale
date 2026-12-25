@@ -605,6 +605,15 @@ pub async fn ssh_write(
 }
 
 #[tauri::command]
+pub async fn ssh_write_bytes(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    state.ssh.write_bytes(&session_id, data).await
+}
+
+#[tauri::command]
 pub async fn ssh_resize(
     state: State<'_, AppState>,
     session_id: String,
@@ -788,6 +797,15 @@ pub fn local_shell_write(
     data: String,
 ) -> Result<(), String> {
     state.local_shell.write(&session_id, &data)
+}
+
+#[tauri::command]
+pub fn local_shell_write_bytes(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    state.local_shell.write_bytes(&session_id, &data)
 }
 
 #[tauri::command]

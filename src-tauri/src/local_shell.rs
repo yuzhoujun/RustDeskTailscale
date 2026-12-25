@@ -305,6 +305,24 @@ impl LocalShellManager {
         Ok(())
     }
 
+    pub fn write_bytes(&self, session_id: &str, data: &[u8]) -> Result<(), String> {
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| "Local shell manager lock poisoned.".to_string())?;
+        let sess = guard
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Local shell session not found: {}", session_id))?;
+        if sess.closed.load(Ordering::SeqCst) {
+            return Err("Local shell session is already closed.".to_string());
+        }
+        sess.writer
+            .write_all(data)
+            .map_err(|e| format!("Write failed: {}", e))?;
+        let _ = sess.writer.flush();
+        Ok(())
+    }
+
     pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> Result<(), String> {
         let guard = self
             .sessions
