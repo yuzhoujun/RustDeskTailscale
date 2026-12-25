@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3-beta.3-win-linux] - 2026-12-25
+
+### Added
+- **Self-Hosted (`hbbs`/`hbbr`) End-to-End Network Mode**:
+  - Upgraded **Setup Wizard → Step 1** to a 3-way network access mode (`Tailscale Private Direct` / `Self-Hosted RustDesk Server` / `Keep Existing`), moving the `hbbs` / `hbbr` / `API` / `Public Key` form directly into Step 1 with a Public Key security reminder and an option to clear residual self-hosted fields when returning to pure Tailscale mode.
+  - Updated **Setup Wizard → Step 3** to be mode-aware: in self-hosted mode, Direct IP (`21118`) defaults off, inbound `0.0.0.0/0` is never offered, broad RustDesk inbound rules can be disabled, and Tailscale private-only direct access (`100.64.0.0/10`) lives inside an optional advanced section.
+  - Adapted Sidebar (`HBBS`), Dashboard top summary card, Environment readiness chips, and Wizard Step 4 checks for self-hosted mode.
+- **Self-Hosted Server Connectivity Probe (`Network`)**: Added automatic TCP connectivity & latency probing for `hbbs` NAT test (`21115`), `hbbs` ID/Rendezvous (`21116`), and `hbbr` Relay (`21117`) when self-hosted mode is active.
+- **Encrypted Credential Vault Backup (`.rtvault`)**: Added cross-platform native Save/Open dialogs and Argon2id + AES-256-GCM encrypted backup export and idempotent merge import (credentials, device keys, sessions, and non-conflicting host aliases). Both export and import require the vault to be fully UI-unlocked (`!ui_locked`).
+- **Zero-Login SSH Banner OS Sniff & Single-Host Refresh**: `tcp_port_probe` reads up to 128 bytes (180 ms timeout, after recording TCP connect latency) to infer `linux` / `windows` / `macos` from SSH banners; added `osHint` to `SavedSession` and `TcpEndpointProbeResult`, manual OS selector in custom host modal, protocol/OS status badges, and a single-host refresh button on standalone custom host cards.
+- **Terminal Tab Bar Interactions**: Added middle-click tab close, right-click tab context menu (`Reconnect`, `Copy Connection Info`, `Close Others`, `Close to the Right`, `Close Tab`), and a confirmation prompt when closing an SSH tab with active port-forwarding tunnels.
+- **Sortable File Lists (File Transfer & SFTP)**: Added folder-first sorting by `Name` / `Size` / `Modified Time` (ascending/descending) in both Dual-Pane File Transfer and the Terminal SFTP side pane.
+
+### Changed
+- **Setup Wizard & Settings Reorganization**:
+  - Merged **Security & Access Password** (with standalone **Apply Security Settings** action) and **Auto-Detected RustDesk Executable Path** (with optional custom override for portable installs) into **Setup Wizard → Step 2**.
+  - Moved **Privacy Mode & Virtual Display** into a standalone card under **Settings → Environment** (applied independently without altering firewall rules).
+  - Moved **External Text Editor** to **Settings → General**, removed the redundant `"Interface Language"` heading label, arranged the 4 general checkboxes into a responsive matrix grid, and streamlined **Settings → Environment → Connection Defaults**.
+- **Standalone Custom Host Card Grouping**: Terminal Home now separates primary channel endpoints (`Direct` / `RDP` / `SSH`) from `Saved RDP Sessions` / `Saved SSH Sessions` subsections identically to Tailscale host cards, with clickable per-IP filter pills.
+
+## [0.6.3-beta.2-win-linux] - 2026-12-25
+
+### Added
+- **In-Place SSH Quick Reconnect**: On `[Session closed.]`, sessions retain `reconnectReq` in memory (cleared immediately on tab close) and display a localized hint; users can reconnect in place (preserving scrollback and tab position) via shortcut **`R`**, the toolbar **Reconnect (R)** button, or the terminal context menu.
+- **Configurable SSH Auto Keepalive (`Settings → Environment`)**: Added an enable toggle and `15s / 30s / 60s / 120s` heartbeat interval chips (default `30s`, `keepalive_max = 5`) wired to `russh` `client::Config` along with `TCP_NODELAY` (`nodelay = true`).
+
+## [0.6.3-beta.1-win-linux] - 2026-12-25
+
+### Fixed
+- **Terminal TUI Mouse & Keyboard Interactions (`htop`, `tmux`, `vim`)**:
+  - Added `term.onBinary` forwarding and raw-byte backend commands `ssh_write_bytes` / `local_shell_write_bytes` (`Vec<u8>`) so X10/VT200 and wide-terminal mouse packets are delivered intact without UTF-8 corruption.
+  - Disabled Windows WebView2 native browser accelerators (`"browserAcceleratorKeys": false` in `tauri.conf.json`) and bypassed global app `keydown` guards when focus is inside `.xterm` (preventing `F1`–`F10` hijacking and stopping `Ctrl+Q` from exiting the app).
+  - Changed Windows/Linux terminal paste shortcut to `Ctrl+Shift+V` (leaving plain `Ctrl+V` for `vim` Visual Block / `tmux` / `bash`), preserved `Cmd+V` on macOS, enabled `macOptionIsMeta: true`, and let TUI apps handle right-click when `mouseTrackingMode !== "none"` (`Shift + Right-Click` opens the Copy/Paste menu).
+  - Fixed `.term-pane` double-padding layout (`inset: 4px 6px; padding: 0;`) and explicit `.term-pane .xterm { width: 100%; height: 100%; }` so `FitAddon` no longer clips `htop`'s bottom `F1..F10` bar or offsets mouse hit coordinates.
+
 ## [0.6.2] - 2026-12-24
 
 ### Fixed

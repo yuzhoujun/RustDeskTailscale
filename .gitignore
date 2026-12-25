@@ -24,3 +24,7 @@ desktop.ini
 .DS_Store
 __pycache__/
 *.pyc
+
+# Local agent memory & workspace customizations
+GEMINI.md
+.agents/
