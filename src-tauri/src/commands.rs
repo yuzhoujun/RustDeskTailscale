@@ -1,8 +1,8 @@
 use crate::config;
 use crate::i18n;
 use crate::models::{
-    ActionResult, AppConfig, ClashBypassSnippets, CompanionUpdateCheckResult, DetectedEditor,
-    EnvOverview, FirewallStatus,
+    ActionResult, AppConfig, ClashBypassSnippets, CompanionUpdateCheckResult, DetachedTermHandoff,
+    DetectedEditor, EnvOverview, FirewallStatus,
     LocalePack, LocaleSummary, LocalFsListResult, LocalFsRoot, LocalShellProfile,
     LocalShellStartRequest, LocalShellStartResponse, NetcheckReport, OpenSshStatus, PeerInfo,
     PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus, RuntimeInfo,
@@ -22,11 +22,14 @@ use crate::tailscale;
 use crate::tray_helper;
 use crate::updater;
 use crate::vault;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
+
+static DETACHED_WIN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct AppState {
     pub exiting: AtomicBool,
@@ -34,6 +37,8 @@ pub struct AppState {
     pub revealed: AtomicBool,
     pub ui_locale_hint: Mutex<Option<String>>,
     pub cached_peers: Mutex<Vec<PeerInfo>>,
+    pub detached_handoffs: Mutex<HashMap<String, DetachedTermHandoff>>,
+    pub detached_window_sessions: Mutex<HashMap<String, String>>,
     pub ssh: ssh_workbench::SshManager,
     pub local_shell: local_shell::LocalShellManager,
     pub vault: vault::VaultManager,
@@ -1200,11 +1205,129 @@ pub async fn install_rdp_server(tailscale_only_fw: bool) -> Result<ActionResult,
 }
 
 #[tauri::command]
+pub fn open_detached_terminal_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    handoff: DetachedTermHandoff,
+) -> Result<String, String> {
+    let millis = chrono::Utc::now().timestamp_millis();
+    let seq = DETACHED_WIN_SEQ.fetch_add(1, Ordering::SeqCst);
+    let win_label = format!("term-{}-{}", millis, seq);
+    let title = format!("{} — RustDeskTailscale", handoff.label);
+    let session_id = handoff.session_id.clone();
+
+    if let Ok(mut map) = state.detached_handoffs.lock() {
+        map.insert(win_label.clone(), handoff);
+    }
+    if let Ok(mut map) = state.detached_window_sessions.lock() {
+        map.insert(win_label.clone(), session_id);
+    }
+
+    let url = format!("index.html?detachedWindow={}", win_label);
+    let build_res = tauri::WebviewWindowBuilder::new(
+        &app,
+        &win_label,
+        tauri::WebviewUrl::App(url.into()),
+    )
+    .title(title)
+    .inner_size(920.0, 620.0)
+    .min_inner_size(560.0, 380.0)
+    .browser_accelerator_keys(false)
+    .visible(true)
+    .build();
+
+    if let Err(e) = build_res {
+        if let Ok(mut map) = state.detached_handoffs.lock() {
+            map.remove(&win_label);
+        }
+        if let Ok(mut map) = state.detached_window_sessions.lock() {
+            map.remove(&win_label);
+        }
+        return Err(format!("Failed to open detached terminal window: {}", e));
+    }
+
+    Ok(win_label)
+}
+
+#[tauri::command]
+pub fn take_detached_terminal_handoff(
+    state: State<'_, AppState>,
+    key: String,
+) -> Option<DetachedTermHandoff> {
+    state
+        .detached_handoffs
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&key))
+}
+
+#[tauri::command]
+pub fn update_detached_window_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window_label: String,
+    session_id: String,
+    title: Option<String>,
+) {
+    if let Ok(mut map) = state.detached_window_sessions.lock() {
+        map.insert(window_label.clone(), session_id);
+    }
+    if let Some(t) = title {
+        if let Some(w) = app.get_webview_window(&window_label) {
+            let _ = w.set_title(&format!("{} — RustDeskTailscale", t));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn merge_detached_terminal_to_main(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window_label: String,
+    handoff: DetachedTermHandoff,
+) -> Result<(), String> {
+    if let Ok(mut map) = state.detached_window_sessions.lock() {
+        map.remove(&window_label);
+    }
+    let merge_key = format!("merge-{}", window_label);
+    if let Ok(mut map) = state.detached_handoffs.lock() {
+        map.insert(merge_key.clone(), handoff);
+    }
+    crate::show_main_window(&app);
+    let _ = app.emit("terminal-merge-back", merge_key);
+    if let Some(w) = app.get_webview_window(&window_label) {
+        let _ = w.destroy();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_detached_terminal_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window_label: String,
+    session_id: Option<String>,
+) {
+    let mapped_sid = state
+        .detached_window_sessions
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&window_label));
+    let target_sid = session_id.or(mapped_sid);
+    if let Some(sid) = target_sid {
+        let _ = app.emit("detached-session-closed", sid);
+    }
+    if let Some(w) = app.get_webview_window(&window_label) {
+        let _ = w.destroy();
+    }
+}
+
+#[tauri::command]
 pub fn exit_application(app: AppHandle, state: State<AppState>) {
     state.exiting.store(true, Ordering::SeqCst);
     state.local_shell.close_all();
     tauri::async_runtime::block_on(state.ssh.disconnect_all());
-    if let Some(w) = app.get_webview_window("main") {
+    for (_, w) in app.webview_windows() {
         let _ = w.destroy();
     }
     app.exit(0);

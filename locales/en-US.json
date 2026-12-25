@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.3-beta.3",
+    "version": "0.6.3-beta.4",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -700,8 +700,8 @@
   "settings.updates.companion_not_installed": "Not installed",
   "settings.updates.companion_update_link": "Update v{version} →",
   "wizard.step3.privacy_label": "Privacy Mode (Host Screen Blank)",
-  "wizard.step3.privacy_off": "Disabled (default)",
-  "wizard.step3.privacy_overlay": "RustDesk Overlay (Native, no driver)",
+  "wizard.step3.privacy_off": "Disabled",
+  "wizard.step3.privacy_overlay": "RustDesk Overlay (Recommended, native)",
   "wizard.step3.privacy_black": "Pure Black (VirtualDisplay)",
   "wizard.step3.privacy_mac_on": "Enabled (macOS Native Pure Black)",
   "wizard.step3.privacy_linux_unsupported": "RustDesk does not support native Privacy Mode on Linux.",
@@ -780,5 +780,15 @@
   "vault.backup_file_label": "Backup File (.rtvault)",
   "vault.backup_pick_file": "Choose File",
   "vault.backup_exported": "Encrypted backup saved to {path}",
-  "vault.backup_imported": "Merged {creds} account(s), {keys} key(s), {sessions} session(s)."
+  "vault.backup_imported": "Merged {creds} account(s), {keys} key(s), {sessions} session(s).",
+  "settings.env.privacy_status_active": "Active",
+  "settings.env.privacy_status_off": "Off",
+  "settings.env.privacy_status_applying": "Applying...",
+  "term.tab_move_left": "Move Tab Left",
+  "term.tab_move_right": "Move Tab Right",
+  "term.tab_detach": "Pop Out to New Window",
+  "term.tab_merge_main": "Merge Back to Main Window",
+  "term.btn_merge_main": "Merge to Main",
+  "term.drag_detach_hint": "Release to pop out into a new window",
+  "term.drag_merge_hint": "Release to merge back into main window"
 }

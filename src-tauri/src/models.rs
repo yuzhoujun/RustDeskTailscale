@@ -329,6 +329,7 @@ pub struct RustDeskStatus {
     pub has_permanent_password: bool,
     pub enable_privacy_mode: bool,
     pub privacy_mode_impl: Option<String>,
+    pub privacy_mode_configured: bool,
     pub virtual_display_driver_installed: bool,
     pub virtual_display_inf_available: bool,
 }
@@ -978,6 +979,27 @@ pub struct VaultImportResult {
     pub added_credentials: usize,
     pub added_device_keys: usize,
     pub added_sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachedTermHandoff {
+    pub session_id: String,
+    pub kind: String,
+    pub label: String,
+    pub hostname: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub closed: bool,
+    pub sftp_ready: bool,
+    pub home_dir: String,
+    pub cwd: String,
+    pub show_hidden: bool,
+    pub follow_cwd: bool,
+    pub serialized_buffer_b64: String,
+    #[serde(default)]
+    pub reconnect_req: Option<SshConnectRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

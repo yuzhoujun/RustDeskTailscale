@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for RustDeskTailscale main window",
-  "windows": ["main"],
+  "description": "Default capability for RustDeskTailscale main and detached terminal windows",
+  "windows": ["main", "term-*"],
   "permissions": [
     "core:default",
     "opener:default",

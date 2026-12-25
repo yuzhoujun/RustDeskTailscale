@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import type {
   ActiveSshSessionSummary,
+  DetachedTermHandoff,
   LocalShellClosedEvent,
   LocalShellOutputEvent,
   LocalShellProfile,
@@ -85,6 +86,7 @@ interface WorkbenchCallbacks {
     rustdeskOpen: boolean;
     rustdeskPort: number;
   }) => void;
+  detachedWindowLabel?: string | null;
 }
 
 const HOME_TAB_ID = "__home__";
@@ -115,6 +117,8 @@ interface TermSession {
   term: Terminal;
   fit: FitAddon;
   paneEl: HTMLDivElement;
+  outputChunks: Uint8Array[];
+  outputBytes: number;
 }
 
 type LineEnding = "crlf" | "lf" | "cr";
@@ -147,6 +151,9 @@ const refreshingCustomHosts = new Set<string>();
 const hostChannelFilter = new Map<string, string>();
 let sftpSortKey: "name" | "size" | "mtime" = "name";
 let sftpSortAsc = true;
+const MAX_OUTPUT_HISTORY_BYTES = 256 * 1024;
+const detachedSessions = new Map<string, ActiveSshSessionSummary>();
+let detachedWindowLabel: string | null = null;
 let pendingPrefill: {
   protocol: "direct" | "rdp" | "ssh";
   hostname: string;
@@ -462,7 +469,10 @@ const SFTP_ICONS = {
   sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
   paste: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>`,
   clear: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M8 6V4h8v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+  chevronLeft: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
   chevronRight: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+  popOut: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+  mergeIn: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><line x1="3" y1="21" x2="10" y2="14"/><path d="M20 10V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v5"/></svg>`,
   chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
   tunnel: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
@@ -548,6 +558,81 @@ function base64ToBytes(b64: string): Uint8Array {
     bytes[i] = bin.charCodeAt(i);
   }
   return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function appendSessionOutputHistory(s: TermSession, chunk: Uint8Array) {
+  if (!chunk || chunk.length === 0) return;
+  s.outputChunks.push(chunk);
+  s.outputBytes += chunk.length;
+  while (s.outputBytes > MAX_OUTPUT_HISTORY_BYTES && s.outputChunks.length > 1) {
+    const dropped = s.outputChunks.shift();
+    if (dropped) s.outputBytes -= dropped.length;
+  }
+}
+
+function serializeOutputHistoryB64(s: TermSession): string {
+  if (s.outputBytes === 0) return "";
+  const combined = new Uint8Array(s.outputBytes);
+  let offset = 0;
+  for (const c of s.outputChunks) {
+    combined.set(c, offset);
+    offset += c.length;
+  }
+  return bytesToBase64(combined);
+}
+
+function buildHandoffFromSession(s: TermSession): DetachedTermHandoff {
+  return {
+    sessionId: s.id,
+    kind: s.kind,
+    label: s.label,
+    hostname: s.hostname,
+    host: s.host,
+    port: s.port,
+    username: s.username,
+    closed: s.closed,
+    sftpReady: s.sftpReady,
+    homeDir: s.homeDir,
+    cwd: s.cwd,
+    showHidden: s.showHidden,
+    followCwd: s.followCwd,
+    serializedBufferB64: serializeOutputHistoryB64(s),
+    reconnectReq: s.reconnectReq ? { ...s.reconnectReq } : null,
+  };
+}
+
+function moveSessionTab(id: string, delta: number) {
+  const entries = Array.from(sessions.entries());
+  const idx = entries.findIndex(([k]) => k === id);
+  if (idx < 0) return;
+  const target = idx + delta;
+  if (target < 0 || target >= entries.length) return;
+  const [item] = entries.splice(idx, 1);
+  entries.splice(target, 0, item);
+  sessions.clear();
+  for (const [k, v] of entries) sessions.set(k, v);
+  renderTabs();
+}
+
+function reorderSessionsFromDom() {
+  const tabsEl = mountEl?.querySelector<HTMLElement>("#term-tabs");
+  if (!tabsEl) return;
+  const orderedIds = Array.from(tabsEl.querySelectorAll<HTMLElement>("[data-term-tab]"))
+    .map((el) => el.dataset.termTab || "")
+    .filter((id) => sessions.has(id));
+  if (orderedIds.length !== sessions.size) return;
+  const nextEntries: Array<[string, TermSession]> = orderedIds.map((id) => [id, sessions.get(id)!]);
+  sessions.clear();
+  for (const [k, v] of nextEntries) sessions.set(k, v);
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
@@ -724,7 +809,7 @@ function notifyCount() {
   sessions.forEach((s) => {
     if (!s.closed) alive++;
   });
-  callbacks?.onSessionCountChange(alive);
+  callbacks?.onSessionCountChange(alive + detachedSessions.size);
 }
 
 function fitActiveSession() {
@@ -1545,6 +1630,9 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
   const idx = order.indexOf(s.id);
   const canReconnect = s.kind === "ssh" && s.closed && !!s.reconnectReq;
   const connText = s.kind === "local" ? s.label : `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`;
+  const detachOrMergeHtml = detachedWindowLabel
+    ? `<button class="sftp-ctx-item" data-tabctx="merge">${SFTP_ICONS.mergeIn}<span>${esc(t("term.tab_merge_main"))}</span></button>`
+    : `<button class="sftp-ctx-item" data-tabctx="detach">${SFTP_ICONS.popOut}<span>${esc(t("term.tab_detach"))}</span></button>`;
   const menu = document.createElement("div");
   menu.id = "sftp-ctx-menu";
   menu.className = "sftp-ctx-menu";
@@ -1554,6 +1642,7 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
         ? `<button class="sftp-ctx-item" data-tabctx="reconnect" ${s.reconnecting ? "disabled" : ""}>${SFTP_ICONS.refresh}<span>${esc(t("term.reconnect_btn"))}</span><span class="sftp-ctx-kbd">R</span></button>`
         : ""
     }
+    ${detachOrMergeHtml}
     <button class="sftp-ctx-item" data-tabctx="copy-info">${SFTP_ICONS.copy}<span>${esc(t("term.tab_copy_info"))}</span></button>
     <div class="sftp-ctx-sep"></div>
     <button class="sftp-ctx-item" data-tabctx="close-others" ${order.length <= 1 ? "disabled" : ""}><span>${esc(t("term.tab_close_others"))}</span></button>
@@ -1567,6 +1656,10 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
       closeContextMenu();
       if (act === "reconnect") {
         void reconnectSession(s);
+      } else if (act === "detach") {
+        void detachSessionToWindow(s.id);
+      } else if (act === "merge") {
+        void mergeSessionBackToMain(s.id);
       } else if (act === "copy-info") {
         try {
           await navigator.clipboard.writeText(connText);
@@ -1594,21 +1687,34 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
 function renderTabs() {
   const tabsEl = mountEl?.querySelector<HTMLElement>("#term-tabs");
   if (!tabsEl) return;
-  const homeTabHtml = `
+  const homeTabHtml = detachedWindowLabel
+    ? ""
+    : `
     <button class="term-home-tab ${activeId === HOME_TAB_ID ? "active" : ""}" id="term-tab-home" title="${esc(t("term.home_tab"))}">
       ${SFTP_ICONS.home}
       <span>${esc(t("term.home_tab"))}</span>
     </button>
   `;
-  const sessionTabsHtml = Array.from(sessions.values())
-    .map(
-      (s) => `
+  const sessionList = Array.from(sessions.values());
+  const sessionTabsHtml = sessionList
+    .map((s, idx) => {
+      const hoverActions = detachedWindowLabel
+        ? `<span class="term-tab-hover-actions">
+            <button type="button" class="term-tab-micro" data-term-merge="${esc(s.id)}" title="${esc(t("term.tab_merge_main"))}">${SFTP_ICONS.mergeIn}</button>
+          </span>`
+        : `<span class="term-tab-hover-actions">
+            <button type="button" class="term-tab-micro" data-term-move="${esc(s.id)}:-1" title="${esc(t("term.tab_move_left"))}" ${idx === 0 ? "disabled" : ""}>${SFTP_ICONS.chevronLeft}</button>
+            <button type="button" class="term-tab-micro" data-term-move="${esc(s.id)}:1" title="${esc(t("term.tab_move_right"))}" ${idx === sessionList.length - 1 ? "disabled" : ""}>${SFTP_ICONS.chevronRight}</button>
+            <button type="button" class="term-tab-micro" data-term-detach="${esc(s.id)}" title="${esc(t("term.tab_detach"))}">${SFTP_ICONS.popOut}</button>
+          </span>`;
+      return `
       <div class="term-tab ${s.id === activeId ? "active" : ""}" data-term-tab="${esc(s.id)}" title="${esc(s.kind === "local" ? s.label : `${s.username}@${s.host}:${s.port}`)}">
         <span class="term-tab-dot ${s.closed ? "closed" : s.kind === "local" ? "local" : "open"}"></span>
         <span class="term-tab-label">${esc(s.label)}</span>
+        ${hoverActions}
         <button class="term-tab-close" data-term-close="${esc(s.id)}" aria-label="Close">×</button>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
   tabsEl.innerHTML = homeTabHtml + sessionTabsHtml;
 
@@ -1616,9 +1722,161 @@ function renderTabs() {
     switchToSession(HOME_TAB_ID);
   });
 
+  tabsEl.querySelectorAll<HTMLElement>("[data-term-move]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const raw = btn.dataset.termMove || "";
+      const sep = raw.lastIndexOf(":");
+      if (sep <= 0) return;
+      const id = raw.slice(0, sep);
+      const delta = Number(raw.slice(sep + 1));
+      if (id && (delta === -1 || delta === 1)) moveSessionTab(id, delta);
+    });
+  });
+
+  tabsEl.querySelectorAll<HTMLElement>("[data-term-detach]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.termDetach;
+      if (id) void detachSessionToWindow(id);
+    });
+  });
+
+  tabsEl.querySelectorAll<HTMLElement>("[data-term-merge]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.termMerge;
+      if (id) void mergeSessionBackToMain(id);
+    });
+  });
+
   tabsEl.querySelectorAll<HTMLElement>("[data-term-tab]").forEach((el) => {
+    let dragActive = false;
+    let didReorder = false;
+    let tearOffReady = false;
+    let startX = 0;
+    let startY = 0;
+    let dragPill: HTMLElement | null = null;
+    let suppressClick = false;
+
+    const cleanupDrag = () => {
+      dragPill?.remove();
+      dragPill = null;
+      el.classList.remove("dragging");
+      dragActive = false;
+      tearOffReady = false;
+    };
+
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      if (target.closest(".term-tab-close") || target.closest(".term-tab-micro")) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      didReorder = false;
+      tearOffReady = false;
+      dragActive = false;
+
+      const onMove = (me: PointerEvent) => {
+        const dx = me.clientX - startX;
+        const dy = me.clientY - startY;
+        if (!dragActive && Math.hypot(dx, dy) > 6) {
+          dragActive = true;
+          suppressClick = true;
+          el.classList.add("dragging");
+          try {
+            el.setPointerCapture(me.pointerId);
+          } catch {
+            // Ignore capture errors
+          }
+        }
+        if (!dragActive) return;
+
+        const outOfBar =
+          Math.abs(dy) > 48 ||
+          me.clientY < 0 ||
+          me.clientY > window.innerHeight ||
+          me.clientX < 0 ||
+          me.clientX > window.innerWidth;
+        if (outOfBar) {
+          tearOffReady = true;
+          if (!dragPill) {
+            dragPill = document.createElement("div");
+            dragPill.className = "term-drag-pill";
+            dragPill.textContent = detachedWindowLabel
+              ? t("term.drag_merge_hint")
+              : t("term.drag_detach_hint");
+            document.body.appendChild(dragPill);
+          }
+          dragPill.style.left = `${Math.max(8, Math.min(window.innerWidth - 190, me.clientX + 12))}px`;
+          dragPill.style.top = `${Math.max(8, Math.min(window.innerHeight - 36, me.clientY + 12))}px`;
+          return;
+        }
+        tearOffReady = false;
+        if (dragPill) {
+          dragPill.remove();
+          dragPill = null;
+        }
+        if (!detachedWindowLabel) {
+          const siblings = Array.from(tabsEl.querySelectorAll<HTMLElement>("[data-term-tab]"));
+          const myIdx = siblings.indexOf(el);
+          if (myIdx > 0) {
+            const prev = siblings[myIdx - 1];
+            const prevRect = prev.getBoundingClientRect();
+            if (me.clientX < prevRect.left + prevRect.width * 0.5) {
+              tabsEl.insertBefore(el, prev);
+              didReorder = true;
+            }
+          }
+          const siblings2 = Array.from(tabsEl.querySelectorAll<HTMLElement>("[data-term-tab]"));
+          const myIdx2 = siblings2.indexOf(el);
+          if (myIdx2 >= 0 && myIdx2 < siblings2.length - 1) {
+            const next = siblings2[myIdx2 + 1];
+            const nextRect = next.getBoundingClientRect();
+            if (me.clientX > nextRect.left + nextRect.width * 0.5) {
+              tabsEl.insertBefore(next, el);
+              didReorder = true;
+            }
+          }
+        }
+      };
+
+      const onUp = (ue: PointerEvent) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        try {
+          if (el.hasPointerCapture(ue.pointerId)) el.releasePointerCapture(ue.pointerId);
+        } catch {
+          // Ignore
+        }
+        const shouldTearOff = dragActive && tearOffReady;
+        const shouldCommitOrder = dragActive && didReorder && !shouldTearOff;
+        const id = el.dataset.termTab;
+        cleanupDrag();
+        if (shouldTearOff && id) {
+          if (detachedWindowLabel) {
+            void mergeSessionBackToMain(id);
+          } else {
+            void detachSessionToWindow(id);
+          }
+        } else if (shouldCommitOrder) {
+          reorderSessionsFromDom();
+          renderTabs();
+        }
+        window.setTimeout(() => {
+          suppressClick = false;
+        }, 0);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+
     el.addEventListener("click", (e) => {
-      if ((e.target as HTMLElement).closest("[data-term-close]")) return;
+      if (suppressClick) return;
+      if ((e.target as HTMLElement).closest("[data-term-close]") || (e.target as HTMLElement).closest(".term-tab-micro")) return;
       const id = el.dataset.termTab;
       if (id && sessions.has(id)) switchToSession(id);
     });
@@ -1651,6 +1909,7 @@ function renderTabs() {
 }
 
 function renderToolbar() {
+  const btnMerge = mountEl?.querySelector<HTMLButtonElement>("#term-btn-merge-main");
   const btnReconnect = mountEl?.querySelector<HTMLButtonElement>("#term-btn-reconnect");
   const btnLocal = mountEl?.querySelector<HTMLButtonElement>("#term-btn-local");
   const btnNew = mountEl?.querySelector<HTMLElement>("#term-btn-new");
@@ -1658,6 +1917,16 @@ function renderToolbar() {
   const btnTun = mountEl?.querySelector<HTMLButtonElement>("#term-btn-tunnels");
   const activeSession = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
   const isSsh = !!activeSession && activeSession.kind === "ssh";
+  if (btnMerge) {
+    const showMerge = Boolean(detachedWindowLabel && activeSession);
+    btnMerge.classList.toggle("hidden", !showMerge);
+    btnMerge.style.display = showMerge ? "inline-flex" : "none";
+    btnMerge.style.alignItems = "center";
+    btnMerge.style.gap = "5px";
+    btnMerge.innerHTML = `${SFTP_ICONS.mergeIn}<span>${esc(t("term.btn_merge_main"))}</span>`;
+  }
+  if (btnLocal) btnLocal.classList.toggle("hidden", Boolean(detachedWindowLabel));
+  if (btnNew) btnNew.classList.toggle("hidden", Boolean(detachedWindowLabel));
   if (btnReconnect) {
     const showReconnect = isSsh && activeSession.closed && !!activeSession.reconnectReq;
     btnReconnect.classList.toggle("hidden", !showReconnect);
@@ -4490,7 +4759,9 @@ function attachTermCommonBehavior(session: TermSession) {
   const buffered = earlyOutputQueue.get(session.id);
   if (buffered && buffered.length > 0) {
     for (const chunkB64 of buffered) {
-      session.term.write(base64ToBytes(chunkB64));
+      const b = base64ToBytes(chunkB64);
+      appendSessionOutputHistory(session, b);
+      session.term.write(b);
     }
     earlyOutputQueue.delete(session.id);
   }
@@ -4548,8 +4819,141 @@ function createLocalSessionPane(res: LocalShellStartResponse) {
     term,
     fit,
     paneEl,
+    outputChunks: [],
+    outputBytes: 0,
   };
   attachTermCommonBehavior(session);
+}
+
+async function detachSessionToWindow(id: string) {
+  const s = sessions.get(id);
+  if (!s || detachedWindowLabel) return;
+  const handoff = buildHandoffFromSession(s);
+  try {
+    await invoke<string>("open_detached_terminal_window", { handoff });
+    if (s.cwdDebounceTimer !== null) {
+      window.clearTimeout(s.cwdDebounceTimer);
+      s.cwdDebounceTimer = null;
+    }
+    if (s.kind === "ssh" && !s.closed && s.sftpReady) {
+      detachedSessions.set(s.id, {
+        id: s.id,
+        label: s.label,
+        hostname: s.hostname,
+        host: s.host,
+        port: s.port,
+        username: s.username,
+        homeDir: s.homeDir,
+        cwd: s.cwd,
+      });
+    }
+    sessions.delete(id);
+    s.paneEl.remove();
+    s.term.dispose();
+    if (activeId === id) {
+      activeId = Array.from(sessions.keys()).pop() ?? HOME_TAB_ID;
+    }
+    notifyCount();
+    callbacks?.onSshSessionsChanged?.();
+    switchToSession(activeId ?? HOME_TAB_ID);
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+}
+
+async function mergeSessionBackToMain(id: string) {
+  const s = sessions.get(id);
+  if (!s || !detachedWindowLabel) return;
+  const handoff = buildHandoffFromSession(s);
+  if (s.cwdDebounceTimer !== null) {
+    window.clearTimeout(s.cwdDebounceTimer);
+    s.cwdDebounceTimer = null;
+  }
+  sessions.delete(id);
+  s.paneEl.remove();
+  s.term.dispose();
+  try {
+    await invoke("merge_detached_terminal_to_main", {
+      windowLabel: detachedWindowLabel,
+      handoff,
+    });
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+}
+
+export function adoptDetachedSession(handoff: DetachedTermHandoff) {
+  const panesEl = mountEl?.querySelector<HTMLElement>("#term-panes");
+  if (!panesEl) return;
+  if (sessions.has(handoff.sessionId)) {
+    switchToSession(handoff.sessionId);
+    return;
+  }
+  const paneEl = document.createElement("div");
+  paneEl.className = "term-pane";
+  panesEl.appendChild(paneEl);
+
+  const isLocal = handoff.kind === "local";
+  const term = new Terminal({
+    cursorBlink: true,
+    macOptionIsMeta: true,
+    fontSize: callbacks?.getTerminalFontSize() || 13,
+    fontFamily: "'Cascadia Code', Consolas, 'JetBrains Mono', monospace",
+    theme: {
+      background: "#0c0e12",
+      foreground: "#e4e4e7",
+      cursor: isLocal ? "#38bdf8" : "#10b981",
+      selectionBackground: isLocal ? "rgba(56, 189, 248, 0.3)" : "rgba(16, 185, 129, 0.3)",
+    },
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(paneEl);
+
+  const session: TermSession = {
+    id: handoff.sessionId,
+    kind: isLocal ? "local" : "ssh",
+    label: handoff.label,
+    hostname: handoff.hostname,
+    host: handoff.host,
+    port: handoff.port,
+    username: handoff.username,
+    closed: handoff.closed,
+    reconnecting: false,
+    reconnectReq: handoff.reconnectReq ? { ...handoff.reconnectReq } : undefined,
+    sftpReady: handoff.sftpReady,
+    homeDir: handoff.homeDir || "/",
+    cwd: handoff.cwd || "/",
+    entries: [],
+    selectedPath: null,
+    selectedPaths: new Set<string>(),
+    lastSelectedPath: null,
+    showHidden: handoff.showHidden,
+    followCwd: handoff.followCwd,
+    cwdTailBuf: "",
+    cwdDebounceTimer: null,
+    metrics: null,
+    term,
+    fit,
+    paneEl,
+    outputChunks: [],
+    outputBytes: 0,
+  };
+  if (handoff.serializedBufferB64) {
+    try {
+      const hist = base64ToBytes(handoff.serializedBufferB64);
+      appendSessionOutputHistory(session, hist);
+      term.write(hist);
+    } catch {
+      // Ignore corrupt buffer chunk
+    }
+  }
+  attachTermCommonBehavior(session);
+  callbacks?.onSshSessionsChanged?.();
+  if (!session.closed && session.kind === "ssh" && session.sftpReady) {
+    void loadSftpDir(session.id, session.cwd, true);
+  }
+  window.setTimeout(() => fitActiveSession(), 120);
 }
 
 async function reconnectSession(session: TermSession) {
@@ -4574,9 +4978,20 @@ async function reconnectSession(session: TermSession) {
       void invoke("ssh_disconnect", { sessionId: res.sessionId });
       return;
     }
-    sessions.delete(oldId);
+    // Preserve exact tab position when replacing oldId with res.sessionId
+    const entries = Array.from(sessions.entries()).map(([k, v]) =>
+      k === oldId ? ([res.sessionId, v] as [string, TermSession]) : ([k, v] as [string, TermSession])
+    );
     session.id = res.sessionId;
-    sessions.set(session.id, session);
+    sessions.clear();
+    for (const [k, v] of entries) sessions.set(k, v);
+    if (detachedWindowLabel) {
+      void invoke("update_detached_window_session", {
+        windowLabel: detachedWindowLabel,
+        sessionId: session.id,
+        title: session.label,
+      });
+    }
     if (activeId === oldId) {
       activeId = session.id;
     }
@@ -4673,6 +5088,8 @@ function createSessionPane(
     term,
     fit,
     paneEl,
+    outputChunks: [],
+    outputBytes: 0,
   };
 
   attachTermCommonBehavior(session);
@@ -4727,6 +5144,13 @@ async function closeSession(id: string) {
   }
   notifyCount();
   callbacks?.onSshSessionsChanged?.();
+  if (detachedWindowLabel && sessions.size === 0) {
+    void invoke("close_detached_terminal_window", {
+      windowLabel: detachedWindowLabel,
+      sessionId: id,
+    });
+    return;
+  }
   switchToSession(activeId ?? HOME_TAB_ID);
 }
 
@@ -4926,12 +5350,14 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
   initialized = true;
   mountEl = container;
   callbacks = cb;
+  detachedWindowLabel = cb.detachedWindowLabel ?? null;
 
   mountEl.innerHTML = `
     <div class="term-shell">
       <div class="term-topbar">
         <div class="term-tabs" id="term-tabs"></div>
         <div class="term-top-actions">
+          <button class="btn btn-sm hidden" id="term-btn-merge-main"></button>
           <button class="btn btn-primary btn-sm hidden" id="term-btn-reconnect"></button>
           <button class="btn btn-sm" id="term-btn-tunnels" style="display:inline-flex;align-items:center;gap:5px"></button>
           <button class="btn btn-sm" id="term-btn-sftp">${esc(t("term.toggle_sftp"))}</button>
@@ -5001,6 +5427,11 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     }
   });
 
+  mountEl.querySelector("#term-btn-merge-main")?.addEventListener("click", () => {
+    if (!activeId || activeId === HOME_TAB_ID) return;
+    void mergeSessionBackToMain(activeId);
+  });
+
   mountEl.querySelector("#term-btn-reconnect")?.addEventListener("click", () => {
     if (!activeId || activeId === HOME_TAB_ID) return;
     const s = sessions.get(activeId);
@@ -5034,12 +5465,15 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
   void listen<SshOutputEvent>("ssh-output", (ev) => {
     const s = sessions.get(ev.payload.sessionId);
     if (!s) {
+      if (detachedSessions.has(ev.payload.sessionId)) return;
       const q = earlyOutputQueue.get(ev.payload.sessionId) ?? [];
       q.push(ev.payload.dataB64);
+      if (q.length > 64) q.shift();
       earlyOutputQueue.set(ev.payload.sessionId, q);
       return;
     }
     const bytes = base64ToBytes(ev.payload.dataB64);
+    appendSessionOutputHistory(s, bytes);
     s.term.write(bytes);
     if (s.followCwd && s.sftpReady) {
       const text = new TextDecoder().decode(bytes);
@@ -5087,13 +5521,51 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
   void listen<LocalShellOutputEvent>("local-shell-output", (ev) => {
     const s = sessions.get(ev.payload.sessionId);
     if (!s) {
+      if (detachedSessions.has(ev.payload.sessionId)) return;
       const q = earlyOutputQueue.get(ev.payload.sessionId) ?? [];
       q.push(ev.payload.dataB64);
+      if (q.length > 64) q.shift();
       earlyOutputQueue.set(ev.payload.sessionId, q);
       return;
     }
-    s.term.write(base64ToBytes(ev.payload.dataB64));
+    const bytes = base64ToBytes(ev.payload.dataB64);
+    appendSessionOutputHistory(s, bytes);
+    s.term.write(bytes);
   });
+
+  if (!detachedWindowLabel) {
+    void listen<string>("terminal-merge-back", async (ev) => {
+      const mergeKey = ev.payload;
+      const handoff = await invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
+        key: mergeKey,
+      });
+      if (!handoff) return;
+      detachedSessions.delete(handoff.sessionId);
+      adoptDetachedSession(handoff);
+      callbacks?.onOpenTerminalTab();
+    });
+    void listen<string>("detached-session-closed", (ev) => {
+      if (detachedSessions.delete(ev.payload)) {
+        notifyCount();
+        callbacks?.onSshSessionsChanged?.();
+      }
+    });
+    void listen<{ sessionId: string; cwd: string }>("open-transfer-in-main", (ev) => {
+      callbacks?.onOpenFileTransferSession?.(ev.payload.sessionId, ev.payload.cwd);
+    });
+  } else {
+    void listen<string>("detached-window-close-requested", async () => {
+      const sid = activeId && activeId !== HOME_TAB_ID ? activeId : Array.from(sessions.keys())[0];
+      if (sid) {
+        await requestCloseSession(sid);
+      } else {
+        await invoke("close_detached_terminal_window", {
+          windowLabel: detachedWindowLabel,
+          sessionId: null,
+        });
+      }
+    });
+  }
 
   void listen<LocalShellClosedEvent>("local-shell-closed", (ev) => {
     earlyOutputQueue.delete(ev.payload.sessionId);
@@ -5177,6 +5649,11 @@ export function getActiveSshSessions(): ActiveSshSessionSummary[] {
         homeDir: s.homeDir,
         cwd: s.cwd,
       });
+    }
+  });
+  detachedSessions.forEach((ds) => {
+    if (!out.some((x) => x.id === ds.id)) {
+      out.push(ds);
     }
   });
   return out;

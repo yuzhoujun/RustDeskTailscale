@@ -1233,6 +1233,7 @@ tbody tr:last-child td {
 }
 
 .term-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1245,6 +1246,97 @@ tbody tr:last-child td {
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  user-select: none;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+}
+
+.term-tab.dragging {
+  opacity: 0.6;
+  border-color: var(--primary);
+  z-index: 20;
+}
+
+.term-tab-hover-actions {
+  display: none;
+  position: absolute;
+  right: 22px;
+  top: 50%;
+  transform: translateY(-50%);
+  align-items: center;
+  gap: 1px;
+  padding: 0 3px 0 12px;
+  height: calc(100% - 2px);
+  border-radius: 6px;
+  background: linear-gradient(90deg, transparent 0%, var(--bg-card) 26%, var(--bg-card) 100%);
+  z-index: 2;
+}
+
+.term-tab.active .term-tab-hover-actions {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--primary) 12%, var(--bg-card)) 26%,
+    color-mix(in srgb, var(--primary) 12%, var(--bg-card)) 100%
+  );
+}
+
+.term-tab:hover .term-tab-hover-actions {
+  display: inline-flex;
+}
+
+.term-tab-micro {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+}
+
+.term-tab-micro:hover:not(:disabled) {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.term-tab-micro:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.term-drag-pill {
+  position: fixed;
+  z-index: 1200;
+  pointer-events: none;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  white-space: nowrap;
+}
+
+.detached-window-root {
+  height: 100vh;
+  width: 100vw;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.detached-window-root .term-mount {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .term-tab.active {

@@ -275,6 +275,8 @@ pub fn run() {
             revealed: AtomicBool::new(false),
             ui_locale_hint: Mutex::new(None),
             cached_peers: Mutex::new(Vec::new()),
+            detached_handoffs: Mutex::new(std::collections::HashMap::new()),
+            detached_window_sessions: Mutex::new(std::collections::HashMap::new()),
             ssh: ssh_workbench::SshManager::default(),
             local_shell: local_shell::LocalShellManager::default(),
             vault: vault::VaultManager::default(),
@@ -339,7 +341,7 @@ pub fn run() {
                             state.exiting.store(true, Ordering::SeqCst);
                             state.local_shell.close_all();
                             tauri::async_runtime::block_on(state.ssh.disconnect_all());
-                            if let Some(w) = app.get_webview_window("main") {
+                            for (_, w) in app.webview_windows() {
                                 let _ = w.destroy();
                             }
                             app.exit(0);
@@ -389,22 +391,60 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                let state = app.state::<AppState>();
-                if !state.exiting.load(Ordering::SeqCst) {
-                    let policy = state.vault.current_lock_policy();
-                    let cfg = config::load_config();
-                    if cfg.close_to_tray && platform::is_system_tray_available() {
-                        if policy.mode == "trigger" && policy.lock_on_hide {
+            let label = window.label().to_string();
+            let app = window.app_handle();
+            let state = app.state::<AppState>();
+            if label == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if !state.exiting.load(Ordering::SeqCst) {
+                        let policy = state.vault.current_lock_policy();
+                        let cfg = config::load_config();
+                        if cfg.close_to_tray && platform::is_system_tray_available() {
+                            if policy.mode == "trigger" && policy.lock_on_hide {
+                                let _ = state.vault.lock();
+                                let _ = app.emit("vault-locked", ());
+                            }
+                            api.prevent_close();
+                            let _ = window.hide();
+                        } else if policy.mode == "trigger" && policy.lock_on_close {
                             let _ = state.vault.lock();
-                            let _ = app.emit("vault-locked", ());
                         }
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else if policy.mode == "trigger" && policy.lock_on_close {
-                        let _ = state.vault.lock();
                     }
+                }
+            } else if label.starts_with("term-") {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if !state.exiting.load(Ordering::SeqCst) {
+                            let has_session = state
+                                .detached_window_sessions
+                                .lock()
+                                .ok()
+                                .map(|m| m.contains_key(&label))
+                                .unwrap_or(false);
+                            if has_session {
+                                api.prevent_close();
+                                let _ = window.emit("detached-window-close-requested", label);
+                            }
+                        }
+                    }
+                    WindowEvent::Destroyed => {
+                        if let Some(sid) = state
+                            .detached_window_sessions
+                            .lock()
+                            .ok()
+                            .and_then(|mut m| m.remove(&label))
+                        {
+                            let _ = state.local_shell.close(&sid);
+                            let app_h = app.clone();
+                            let sid_c = sid.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let st = app_h.state::<AppState>();
+                                let _ = st.ssh.disconnect(&sid_c).await;
+                            });
+                            let _ = app.emit("detached-session-closed", sid);
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -483,6 +523,11 @@ pub fn run() {
             commands::local_shell_resize,
             commands::local_shell_close,
             commands::open_external_ssh_terminal,
+            commands::open_detached_terminal_window,
+            commands::take_detached_terminal_handoff,
+            commands::update_detached_window_session,
+            commands::merge_detached_terminal_to_main,
+            commands::close_detached_terminal_window,
             commands::sftp_download_entry,
             commands::vault_get_snapshot,
             commands::vault_unlock,

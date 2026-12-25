@@ -1,9 +1,10 @@
 import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
 import {
   activateActiveSshSession,
+  adoptDetachedSession,
   applyTerminalFontSize,
   connectSavedSshForTransfer,
   getActiveSshSessions,
@@ -29,6 +30,7 @@ import type {
   ClashBypassSnippets,
   CompanionUpdateCheckResult,
   ConnectionMode,
+  DetachedTermHandoff,
   DetectedEditor,
   DetectedProxyClient,
   DownloadProgressEvent,
@@ -681,6 +683,19 @@ function syncDiagnosticsSelection(diag: ClashBypassSnippets) {
   }
 }
 
+function syncPrivacyModeFromEnv(env?: EnvOverview | null) {
+  if (!env || !env.rustdesk.enablePrivacyMode) {
+    state.wizardPrivacyMode = "off";
+  } else if (
+    env.os === "macos" ||
+    env.rustdesk.privacyModeImpl === "privacy_mode_impl_virtual_display"
+  ) {
+    state.wizardPrivacyMode = "black";
+  } else {
+    state.wizardPrivacyMode = "overlay";
+  }
+}
+
 function syncWizardDefaults(env: EnvOverview) {
   if (state.wizardInitializedFromEnv) return;
   state.wizardInitializedFromEnv = true;
@@ -714,16 +729,7 @@ function syncWizardDefaults(env: EnvOverview) {
     state.wizardVerificationMethod = "";
   }
   state.wizardPermanentPassword = "";
-  if (!env.rustdesk.enablePrivacyMode) {
-    state.wizardPrivacyMode = "off";
-  } else if (
-    env.os === "macos" ||
-    env.rustdesk.privacyModeImpl === "privacy_mode_impl_virtual_display"
-  ) {
-    state.wizardPrivacyMode = "black";
-  } else {
-    state.wizardPrivacyMode = "overlay";
-  }
+  syncPrivacyModeFromEnv(env);
 }
 
 function isTailscaleIpAddr(host: string): boolean {
@@ -3335,25 +3341,31 @@ function renderSettings(): string {
     `;
   } else if (sec === "environment") {
     const envNow = state.overview;
+    const privacyBadgeHtml =
+      state.activeAction === "apply-privacy-mode"
+        ? `<span class="badge badge-muted">${btnContent(true, t("settings.env.privacy_status_applying"))}</span>`
+        : envNow?.rustdesk.enablePrivacyMode
+        ? `<span class="badge badge-ok">${escapeHtml(t("settings.env.privacy_status_active"))}</span>`
+        : `<span class="badge badge-muted">${escapeHtml(t("settings.env.privacy_status_off"))}</span>`;
     const privacyCardHtml =
       envNow?.os === "windows"
         ? `<div class="panel-card">
-            <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
-            <p class="panel-desc">${escapeHtml(t("settings.env.privacy_card_desc"))}</p>
-            <div class="form-grid" style="align-items:end">
+            <div class="panel-head">
+              <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+              ${privacyBadgeHtml}
+            </div>
+            <div class="form-grid" style="align-items:center">
               <div class="field">
-                <label for="set-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
-                <select id="set-privacy-mode">
+                <select id="set-privacy-mode" aria-label="${escapeHtml(t("wizard.step3.privacy_label"))}" ${state.busy ? "disabled" : ""}>
                   <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
                   <option value="overlay" ${state.wizardPrivacyMode === "overlay" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_overlay"))}</option>
                   <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_black"))}</option>
                 </select>
               </div>
-              <div class="toolbar" style="gap:8px">
-                <button type="button" class="btn btn-primary btn-sm" data-action="apply-privacy-mode" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "apply-privacy-mode", t("settings.env.privacy_btn_apply"))}</button>
-                ${
-                  state.wizardPrivacyMode === "black"
-                    ? `<span class="badge ${envNow.rustdesk.virtualDisplayDriverInstalled ? "badge-ok" : "badge-warn"}">${escapeHtml(
+              ${
+                state.wizardPrivacyMode === "black"
+                  ? `<div class="toolbar" style="gap:8px">
+                      <span class="badge ${envNow.rustdesk.virtualDisplayDriverInstalled ? "badge-ok" : "badge-warn"}">${escapeHtml(
                         envNow.rustdesk.virtualDisplayDriverInstalled
                           ? t("wizard.step3.vdd_ready")
                           : t("wizard.step3.vdd_missing")
@@ -3364,10 +3376,10 @@ function renderSettings(): string {
                               state.busy || !envNow.rustdesk.virtualDisplayInfAvailable ? "disabled" : ""
                             }>${btnContent(state.activeAction === "install-vdd", t("wizard.step3.vdd_btn_install"))}</button>`
                           : ""
-                      }`
-                    : ""
-                }
-              </div>
+                      }
+                    </div>`
+                  : ""
+              }
             </div>
             ${
               state.wizardPrivacyMode === "black"
@@ -3377,23 +3389,22 @@ function renderSettings(): string {
           </div>`
         : envNow?.os === "macos"
         ? `<div class="panel-card">
-            <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
-            <p class="panel-desc">${escapeHtml(t("settings.env.privacy_card_desc"))}</p>
-            <div class="form-grid" style="align-items:end">
-              <div class="field">
-                <label for="set-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
-                <select id="set-privacy-mode">
-                  <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
-                  <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_mac_on"))}</option>
-                </select>
-              </div>
-              <div class="toolbar">
-                <button type="button" class="btn btn-primary btn-sm" data-action="apply-privacy-mode" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "apply-privacy-mode", t("settings.env.privacy_btn_apply"))}</button>
-              </div>
+            <div class="panel-head">
+              <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+              ${privacyBadgeHtml}
+            </div>
+            <div class="field" style="max-width:320px">
+              <select id="set-privacy-mode" aria-label="${escapeHtml(t("wizard.step3.privacy_label"))}" ${state.busy ? "disabled" : ""}>
+                <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
+                <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_mac_on"))}</option>
+              </select>
             </div>
           </div>`
         : `<div class="panel-card">
-            <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+            <div class="panel-head">
+              <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+              <span class="badge badge-muted">${escapeHtml(t("settings.env.privacy_status_off"))}</span>
+            </div>
             <p class="panel-desc" style="margin:0">${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}</p>
           </div>`;
 
@@ -3483,7 +3494,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.3")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.4")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -4301,7 +4312,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.3")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.4")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -5587,10 +5598,43 @@ function bindEvents() {
   wizRdCustomPath?.addEventListener("input", () => (state.wizardRdPathDraft = wizRdCustomPath.value));
 
   const setPrivacy = document.getElementById("set-privacy-mode") as HTMLSelectElement | null;
-  setPrivacy?.addEventListener("change", () => {
-    const val = setPrivacy.value;
-    state.wizardPrivacyMode = val === "overlay" || val === "black" ? val : "off";
+  setPrivacy?.addEventListener("change", async () => {
+    if (state.busy) return;
+    const raw = setPrivacy.value;
+    const nextVal: "off" | "overlay" | "black" =
+      raw === "overlay" || raw === "black" ? raw : "off";
+    const envNow = state.overview;
+    const port = envNow?.rustdesk.directAccessPort ?? state.config.defaultPort ?? 21118;
+    const opts: RustDeskDeployOptions = {
+      enableDirectIp: envNow?.rustdesk.directIpEnabled ?? state.wizardEnableDirect,
+      directPort: port,
+      applyTailscaleFirewall: false,
+      disableBroadFirewallRules: false,
+      serverConfigAction: { type: "preserve" },
+      allowRemoteConfigModification: null,
+      verificationMethod: null,
+      permanentPassword: null,
+      enablePrivacyMode: nextVal !== "off",
+      privacyModeImpl:
+        nextVal === "overlay"
+          ? "privacy_mode_impl_exclude_from_capture"
+          : nextVal === "black" && envNow?.os === "windows"
+          ? "privacy_mode_impl_virtual_display"
+          : null,
+    };
+    state.wizardPrivacyMode = nextVal;
+    state.busy = true;
+    state.activeAction = "apply-privacy-mode";
     render();
+    try {
+      const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
+      await handleActionResult(res);
+    } finally {
+      state.busy = false;
+      state.activeAction = null;
+      syncPrivacyModeFromEnv(state.overview);
+      render();
+    }
   });
 
   const wizDirect = document.getElementById("wiz-enable-direct") as HTMLInputElement | null;
@@ -6158,6 +6202,8 @@ function bindEvents() {
           showToast(t("msg.error_invalid_password"), true);
           return;
         }
+        const shouldDefaultOverlay =
+          state.overview?.os === "windows" && !state.overview.rustdesk.privacyModeConfigured;
         const opts: RustDeskDeployOptions = {
           enableDirectIp: state.wizardEnableDirect,
           directPort: port,
@@ -6167,8 +6213,10 @@ function bindEvents() {
           allowRemoteConfigModification: state.wizardAllowRemoteCfg,
           verificationMethod: state.wizardVerificationMethod || null,
           permanentPassword: pwdRaw.length > 0 ? pwdRaw : null,
-          enablePrivacyMode: null,
-          privacyModeImpl: null,
+          enablePrivacyMode: shouldDefaultOverlay ? true : null,
+          privacyModeImpl: shouldDefaultOverlay
+            ? "privacy_mode_impl_exclude_from_capture"
+            : null,
         };
 
         state.busy = true;
@@ -6200,7 +6248,100 @@ function bindEvents() {
   });
 }
 
+async function bootstrapDetachedWindow(winLabel: string) {
+  installNativeDesktopGuards();
+  const [cfg, locales, defDlDir] = await Promise.all([
+    invoke<AppConfig>("get_app_config"),
+    loadLocalesList(),
+    invoke<string>("get_default_download_dir").catch(() => ""),
+  ]);
+  state.defaultDownloadDir = defDlDir;
+  state.config = {
+    ...cfg,
+    sftpDownloadDir: cfg.sftpDownloadDir || defDlDir || "",
+    sftpDownloadNoPrompt: !!cfg.sftpDownloadNoPrompt,
+    sftpSessionDownloadPrefs: cfg.sftpSessionDownloadPrefs ?? {},
+    terminalFontSize: cfg.terminalFontSize || 13,
+    rdpQuality: cfg.rdpQuality || "smooth",
+  };
+  state.locales = locales;
+  applyTheme(cfg.theme);
+  await loadLocale(cfg.language);
+  void invoke<DetectedEditor[]>("detect_external_editors")
+    .then((list) => {
+      state.detectedEditors = list;
+    })
+    .catch(() => {});
+
+  const appEl = document.getElementById("app");
+  if (!appEl) return;
+  appEl.innerHTML = `<div class="detached-window-root"><div id="terminal-mount" class="term-mount"></div><div id="modal-root"></div></div>`;
+  const termMount = document.getElementById("terminal-mount");
+  if (!termMount) return;
+
+  initTerminalWorkbench(termMount, {
+    detachedWindowLabel: winLabel,
+    showToast,
+    onSessionCountChange: () => {},
+    onOpenTerminalTab: () => {},
+    getModalRoot: () => document.getElementById("modal-root"),
+    getSavedSshPrefs: () => ({}),
+    saveSshPrefs: () => {},
+    getPeers: () => [],
+    getVault: () => state.vault,
+    setVault: (snap) => {
+      state.vault = snap;
+    },
+    getTerminalFontSize: () => state.config.terminalFontSize || 13,
+    getExternalEditorConfig: () => ({
+      preset: state.config.externalEditorPreset || "system",
+      path: state.config.externalEditorPath || "",
+    }),
+    getRdpQuality: () => state.config.rdpQuality || "smooth",
+    openVaultSettings: () => {},
+    isPeerHeadless: () => false,
+    togglePeerHeadless: () => {},
+    onConnectDirect: () => {},
+    onConnectDirectTarget: () => {},
+    onConnectRdp: () => {},
+    getPeerPorts: () => ({ rustdesk: 21118, rdp: 3389, ssh: 22 }),
+    getPeerProbe: () => undefined,
+    getEndpointProbe: () => undefined,
+    onProbeEndpoints: () => {},
+    getHostAlias: () => "",
+    getHostDisplayName: (_k, fb) => fb,
+    setHostAlias: () => {},
+    openHostAliasModal: () => {},
+    onOpenFileTransferSession: (sessionId, cwd) => {
+      void emit("open-transfer-in-main", { sessionId, cwd });
+    },
+    getSftpDownloadPrefs: () => ({
+      defaultDir: state.defaultDownloadDir,
+      globalDir: state.config.sftpDownloadDir ?? "",
+      globalNoPrompt: !!state.config.sftpDownloadNoPrompt,
+      sessionPrefs: state.config.sftpSessionDownloadPrefs ?? {},
+    }),
+    saveSftpSessionDownloadPref: async (sessionKey, pref) => {
+      const next = { ...(state.config.sftpSessionDownloadPrefs ?? {}), [sessionKey]: pref };
+      await saveConfig({ ...state.config, sftpSessionDownloadPrefs: next });
+    },
+  });
+  setTerminalVisible(true);
+
+  const handoff = await invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
+    key: winLabel,
+  });
+  if (handoff) {
+    adoptDetachedSession(handoff);
+  }
+}
+
 async function bootstrap() {
+  const detachedWinLabel = new URLSearchParams(window.location.search).get("detachedWindow");
+  if (detachedWinLabel) {
+    await bootstrapDetachedWindow(detachedWinLabel);
+    return;
+  }
   installNativeDesktopGuards();
 
   void listen<DownloadProgressEvent>("download-progress", (event) => {

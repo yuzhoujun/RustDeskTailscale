@@ -166,6 +166,7 @@ export interface RustDeskStatus {
   hasPermanentPassword: boolean;
   enablePrivacyMode: boolean;
   privacyModeImpl: string | null;
+  privacyModeConfigured: boolean;
   virtualDisplayDriverInstalled: boolean;
   virtualDisplayInfAvailable: boolean;
 }
@@ -611,6 +612,24 @@ export interface TransferDefaultPref {
   port: number;
   savedSessionId?: string | null;
   username?: string | null;
+}
+
+export interface DetachedTermHandoff {
+  sessionId: string;
+  kind: "ssh" | "local";
+  label: string;
+  hostname: string;
+  host: string;
+  port: number;
+  username: string;
+  closed: boolean;
+  sftpReady: boolean;
+  homeDir: string;
+  cwd: string;
+  showHidden: boolean;
+  followCwd: boolean;
+  serializedBufferB64: string;
+  reconnectReq?: SshConnectRequest | null;
 }
 
 export interface TcpEndpointProbeResult {

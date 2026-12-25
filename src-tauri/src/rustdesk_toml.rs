@@ -10,6 +10,7 @@ pub struct ParsedRustDeskToml {
     pub verification_method: Option<String>,
     pub enable_privacy_mode: bool,
     pub privacy_mode_impl: Option<String>,
+    pub privacy_mode_configured: bool,
 }
 
 fn get_option_str(doc: &DocumentMut, key: &str) -> Option<String> {
@@ -61,6 +62,7 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
     );
     let verification_method = get_option_str(&doc, "verification-method");
     let enable_privacy_str = get_option_str(&doc, "enable-privacy-mode");
+    let privacy_mode_configured = enable_privacy_str.is_some();
     let enable_privacy_mode = matches!(
         enable_privacy_str.as_deref(),
         Some("Y") | Some("y") | Some("true") | Some("1")
@@ -82,6 +84,7 @@ pub fn inspect_toml(content: &str) -> ParsedRustDeskToml {
         verification_method,
         enable_privacy_mode,
         privacy_mode_impl,
+        privacy_mode_configured,
     }
 }
 
@@ -355,6 +358,7 @@ direct-access-port = '21118'
 
     #[test]
     fn patches_privacy_mode_off_overlay_and_virtual_display() {
+        assert!(!inspect_toml(SAMPLE_TOML).privacy_mode_configured);
         let base = RustDeskDeployOptions {
             enable_direct_ip: true,
             direct_port: 21118,
@@ -369,6 +373,7 @@ direct-access-port = '21118'
         };
         let overlay = patch_toml(SAMPLE_TOML, &base).unwrap();
         let parsed_overlay = inspect_toml(&overlay);
+        assert!(parsed_overlay.privacy_mode_configured);
         assert!(parsed_overlay.enable_privacy_mode);
         assert_eq!(
             parsed_overlay.privacy_mode_impl.as_deref(),
@@ -394,7 +399,9 @@ direct-access-port = '21118'
             ..base
         };
         let disabled = patch_toml(&black, &off).unwrap();
-        assert!(!inspect_toml(&disabled).enable_privacy_mode);
+        let parsed_off = inspect_toml(&disabled);
+        assert!(parsed_off.privacy_mode_configured);
+        assert!(!parsed_off.enable_privacy_mode);
     }
 
     #[test]

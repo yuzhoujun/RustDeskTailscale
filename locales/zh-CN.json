@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.3-beta.3",
+    "version": "0.6.3-beta.4",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -700,8 +700,8 @@
   "settings.updates.companion_not_installed": "未安装",
   "settings.updates.companion_update_link": "可更新 v{version} →",
   "wizard.step3.privacy_label": "隐私屏模式（被控端防窥）",
-  "wizard.step3.privacy_off": "关闭（默认）",
-  "wizard.step3.privacy_overlay": "RD 提示图（Win10/11 原生免驱动）",
+  "wizard.step3.privacy_off": "关闭",
+  "wizard.step3.privacy_overlay": "RD 提示图（推荐，Win10/11 原生免驱动）",
   "wizard.step3.privacy_black": "纯黑息屏（VirtualDisplay 虚拟显示驱动）",
   "wizard.step3.privacy_mac_on": "开启（macOS 原生 Gamma 纯黑）",
   "wizard.step3.privacy_linux_unsupported": "RustDesk 官方暂不支持 Linux 原生隐私屏。",
@@ -780,5 +780,15 @@
   "vault.backup_file_label": "备份文件（.rtvault）",
   "vault.backup_pick_file": "选择文件",
   "vault.backup_exported": "已导出加密备份：{path}",
-  "vault.backup_imported": "已合并 {creds} 个账号、{keys} 项密钥、{sessions} 条会话。"
+  "vault.backup_imported": "已合并 {creds} 个账号、{keys} 项密钥、{sessions} 条会话。",
+  "settings.env.privacy_status_active": "已生效",
+  "settings.env.privacy_status_off": "未开启",
+  "settings.env.privacy_status_applying": "应用中...",
+  "term.tab_move_left": "左移标签",
+  "term.tab_move_right": "右移标签",
+  "term.tab_detach": "脱离为独立窗口",
+  "term.tab_merge_main": "合并回主窗口",
+  "term.btn_merge_main": "合并回主窗口",
+  "term.drag_detach_hint": "松开鼠标脱离为独立窗口",
+  "term.drag_merge_hint": "松开鼠标合并回主窗口"
 }

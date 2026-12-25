@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3-beta.4-win-linux] - 2026-12-25
+
+### Added
+- **Terminal Tab Hover Micro-Buttons & Pointer-Drag Reordering**:
+  - Hovering over a terminal tab reveals compact `‹` (Move Left), `›` (Move Right), and `↗` (Pop Out) / `↙` (Merge Back) overlay micro-buttons right beside the close button, cleanly hiding when hovered away.
+  - Added pointer-event drag reordering inside the tab bar (without re-enabling HTML5 file drag) plus vertical tear-off detection with a floating drop hint badge.
+- **Detached Terminal Windows & Merge Back**:
+  - Pop any SSH or local shell tab out into its own native Tauri window (`term-*`) while keeping the underlying backend PTY, SFTP side pane, tunnels, and monitor bar live (256 KB rolling output buffer handoff).
+  - Main window continues tracking detached SSH sessions (sidebar dot & File Transfer view) and supports one-click **Merge to Main** button, tab hover/context menu action, or drag-out merge back.
+  - Closing a detached OS window directly follows native window convention: confirms if active SSH tunnels exist, then disconnects and closes the session without hiding to tray.
+
+### Changed
+- **Instant-Apply Privacy Mode Card (`Settings → Environment`)**:
+  - Removed the redundant description line and manual **Apply Privacy Mode** button; switching modes now applies immediately and adds an **Active / Off / Applying...** status badge in the card header (reverting automatically if elevation is cancelled).
+- **Wizard First-Deploy Privacy Default**: On Windows machines where `enable-privacy-mode` has never been configured (`!privacy_mode_configured`), Setup Wizard automatically enables **RD Overlay** (`privacy_mode_impl_exclude_from_capture`) during first deploy while preserving any user choice afterwards.
+
 ## [0.6.3-beta.3-win-linux] - 2026-12-25
 
 ### Added

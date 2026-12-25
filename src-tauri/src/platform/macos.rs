@@ -157,6 +157,7 @@ pub fn get_rustdesk_status(fallback_port: u16) -> RustDeskStatus {
         has_permanent_password,
         enable_privacy_mode: parsed.enable_privacy_mode,
         privacy_mode_impl: parsed.privacy_mode_impl,
+        privacy_mode_configured: parsed.privacy_mode_configured,
         virtual_display_driver_installed: false,
         virtual_display_inf_available: false,
     }
