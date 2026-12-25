@@ -217,6 +217,8 @@ const state: UiState = {
     headlessPeers: {},
     terminalFontSize: 13,
     autoSshDisplayProbe: true,
+    sshKeepaliveEnabled: true,
+    sshKeepaliveIntervalSec: 30,
     rdpQuality: "smooth",
   },
   locales: [],
@@ -3109,6 +3111,23 @@ function renderSettings(): string {
           <input type="checkbox" id="set-auto-ssh-probe" ${state.config.autoSshDisplayProbe !== false ? "checked" : ""} />
           <span>${escapeHtml(t("settings.auto_ssh_display_probe"))}</span>
         </label>
+        <label class="check-row">
+          <input type="checkbox" id="set-ssh-keepalive" ${state.config.sshKeepaliveEnabled !== false ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.ssh_keepalive"))}</span>
+        </label>
+        <div class="preset-row" style="padding-left:24px">
+          ${[
+            { sec: 15, key: "settings.ssh_keepalive_15s" },
+            { sec: 30, key: "settings.ssh_keepalive_30s" },
+            { sec: 60, key: "settings.ssh_keepalive_60s" },
+            { sec: 120, key: "settings.ssh_keepalive_120s" },
+          ]
+            .map(
+              (opt) =>
+                `<button type="button" class="preset-chip ${(state.config.sshKeepaliveIntervalSec || 30) === opt.sec && state.config.sshKeepaliveEnabled !== false ? "active" : ""}" data-ssh-keepalive-sec="${opt.sec}">${escapeHtml(t(opt.key))}</button>`
+            )
+            .join("")}
+        </div>
       </div>
       <div class="service-cards-grid">
         ${renderOpenSshCard()}
@@ -3148,7 +3167,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.1")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.2")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3884,7 +3903,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.1")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.2")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -4291,6 +4310,27 @@ function bindEvents() {
       sshDisplayProbedHosts.clear();
       void autoProbeDisplaysViaSsh(state.overview.tailscale.peers);
     }
+  });
+
+  const setSshKeepalive = document.getElementById("set-ssh-keepalive") as HTMLInputElement | null;
+  setSshKeepalive?.addEventListener("change", async () => {
+    await saveConfig({ ...state.config, sshKeepaliveEnabled: setSshKeepalive.checked }, true);
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-ssh-keepalive-sec]").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      const secs = Number(chip.dataset.sshKeepaliveSec || "30");
+      await saveConfig(
+        {
+          ...state.config,
+          sshKeepaliveEnabled: true,
+          sshKeepaliveIntervalSec: secs,
+        },
+        true
+      );
+      render();
+    });
   });
 
   const setAutostart = document.getElementById("set-autostart") as HTMLInputElement | null;
@@ -5640,6 +5680,8 @@ async function bootstrap() {
     sftpSessionDownloadPrefs: cfg.sftpSessionDownloadPrefs ?? {},
     headlessPeers: cfg.headlessPeers ?? {},
     terminalFontSize: cfg.terminalFontSize || 13,
+    sshKeepaliveEnabled: cfg.sshKeepaliveEnabled !== false,
+    sshKeepaliveIntervalSec: cfg.sshKeepaliveIntervalSec || 30,
     rdpQuality: cfg.rdpQuality || "smooth",
   };
   state.sidebarCollapsed = !!cfg.sidebarCollapsed;

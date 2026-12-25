@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.3-beta.1",
+    "version": "0.6.3-beta.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -710,5 +710,15 @@
   "wizard.step3.vdd_btn_install": "Install Virtual Display Driver",
   "wizard.step3.vdd_hint": "Pre-registers RustDesk's official WHQL-signed usbmmIdd.inf via pnputil; no ghost monitor appears when idle.",
   "msg.vdd_installing": "Installing RustDesk virtual display driver...",
-  "term.optgroup_standalone_hosts": "Standalone Custom Hosts"
+  "term.optgroup_standalone_hosts": "Standalone Custom Hosts",
+  "term.reconnect_btn": "Reconnect (R)",
+  "term.reconnecting": "Reconnecting...",
+  "term.reconnected": "SSH session reconnected.",
+  "term.reconnect_failed": "Reconnect failed",
+  "term.closed_reconnect_hint": "Press R to reconnect, or click Reconnect in the toolbar.",
+  "settings.ssh_keepalive": "SSH auto keepalive (send periodic heartbeats to prevent idle disconnects)",
+  "settings.ssh_keepalive_15s": "Every 15s",
+  "settings.ssh_keepalive_30s": "Every 30s",
+  "settings.ssh_keepalive_60s": "Every 60s",
+  "settings.ssh_keepalive_120s": "Every 120s"
 }

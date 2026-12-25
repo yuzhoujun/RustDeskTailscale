@@ -74,6 +74,10 @@ fn default_auto_update_interval_hours() -> u32 {
     6
 }
 
+fn default_ssh_keepalive_interval_sec() -> u32 {
+    30
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -131,6 +135,10 @@ pub struct AppConfig {
     pub terminal_font_size: u16,
     #[serde(default = "default_true")]
     pub auto_ssh_display_probe: bool,
+    #[serde(default = "default_true")]
+    pub ssh_keepalive_enabled: bool,
+    #[serde(default = "default_ssh_keepalive_interval_sec")]
+    pub ssh_keepalive_interval_sec: u32,
     #[serde(default)]
     pub vault_lock_policy: VaultLockPolicy,
     #[serde(default = "default_external_editor_preset")]
@@ -171,6 +179,8 @@ impl Default for AppConfig {
             headless_peers: HashMap::new(),
             terminal_font_size: default_terminal_font_size(),
             auto_ssh_display_probe: true,
+            ssh_keepalive_enabled: true,
+            ssh_keepalive_interval_sec: default_ssh_keepalive_interval_sec(),
             vault_lock_policy: VaultLockPolicy::default(),
             external_editor_preset: default_external_editor_preset(),
             external_editor_path: String::new(),

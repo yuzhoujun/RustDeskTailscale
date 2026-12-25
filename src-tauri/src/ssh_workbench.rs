@@ -905,9 +905,16 @@ impl SshManager {
             return Err("Host, port, and username are required.".to_string());
         }
 
+        let app_cfg = crate::config::load_config();
         let mut cfg = client::Config::default();
-        cfg.keepalive_interval = Some(Duration::from_secs(20));
-        cfg.keepalive_max = 3;
+        cfg.nodelay = true;
+        if app_cfg.ssh_keepalive_enabled {
+            let secs = u64::from(app_cfg.ssh_keepalive_interval_sec.clamp(5, 300));
+            cfg.keepalive_interval = Some(Duration::from_secs(secs));
+            cfg.keepalive_max = 5;
+        } else {
+            cfg.keepalive_interval = None;
+        }
 
         let addr = (host.as_str(), req.port);
         let mut handle = tokio::time::timeout(

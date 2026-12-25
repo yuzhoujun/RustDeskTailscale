@@ -693,4 +693,22 @@ End of search: 2 match(es) found.
         assert_eq!(sp.download_dir, "/tmp/session-dl");
         assert!(sp.no_prompt);
     }
+
+    #[test]
+    fn app_config_ssh_keepalive_defaults_and_roundtrip() {
+        let def = crate::models::AppConfig::default();
+        assert!(def.ssh_keepalive_enabled);
+        assert_eq!(def.ssh_keepalive_interval_sec, 30);
+        let parsed: crate::models::AppConfig =
+            serde_json::from_str(r#"{"defaultPort":21118}"#).unwrap();
+        assert!(parsed.ssh_keepalive_enabled);
+        assert_eq!(parsed.ssh_keepalive_interval_sec, 30);
+        let mut custom = def;
+        custom.ssh_keepalive_enabled = false;
+        custom.ssh_keepalive_interval_sec = 60;
+        let json = serde_json::to_string(&custom).unwrap();
+        let roundtrip: crate::models::AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!roundtrip.ssh_keepalive_enabled);
+        assert_eq!(roundtrip.ssh_keepalive_interval_sec, 60);
+    }
 }

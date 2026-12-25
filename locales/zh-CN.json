@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.3-beta.1",
+    "version": "0.6.3-beta.2",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -710,5 +710,15 @@
   "wizard.step3.vdd_btn_install": "一键安装虚拟显示驱动",
   "wizard.step3.vdd_hint": "通过系统 pnputil 预装 RustDesk 官方自带的 WHQL 签名驱动（usbmmIdd.inf），平时不会产生幽灵假屏。",
   "msg.vdd_installing": "正在安装 RustDesk 虚拟显示驱动...",
-  "term.optgroup_standalone_hosts": "已有独立主机"
+  "term.optgroup_standalone_hosts": "已有独立主机",
+  "term.reconnect_btn": "重连 (R)",
+  "term.reconnecting": "正在重连...",
+  "term.reconnected": "SSH 会话已重新连接。",
+  "term.reconnect_failed": "重连失败",
+  "term.closed_reconnect_hint": "按 R 键快捷重连，或点击顶部「重连」按钮。",
+  "settings.ssh_keepalive": "SSH 自动保活（定时发送心跳，防止长时间空闲断开）",
+  "settings.ssh_keepalive_15s": "每 15 秒",
+  "settings.ssh_keepalive_30s": "每 30 秒",
+  "settings.ssh_keepalive_60s": "每 60 秒",
+  "settings.ssh_keepalive_120s": "每 120 秒"
 }

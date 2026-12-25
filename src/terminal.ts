@@ -95,6 +95,8 @@ interface TermSession {
   port: number;
   username: string;
   closed: boolean;
+  reconnecting: boolean;
+  reconnectReq?: SshConnectRequest;
   sftpReady: boolean;
   homeDir: string;
   cwd: string;
@@ -812,6 +814,11 @@ function openTerminalContextMenu(s: TermSession, x: number, y: number) {
   menu.id = "sftp-ctx-menu";
   menu.className = "sftp-ctx-menu";
   menu.innerHTML = `
+    ${
+      s.kind === "ssh" && s.closed && s.reconnectReq
+        ? `<button class="sftp-ctx-item" data-tctx="reconnect" ${s.reconnecting ? "disabled" : ""}>${SFTP_ICONS.refresh}<span>${esc(t("term.reconnect_btn"))}</span><span class="sftp-ctx-kbd">R</span></button><div class="sftp-ctx-sep"></div>`
+        : ""
+    }
     <button class="sftp-ctx-item" data-tctx="copy" ${hasSel ? "" : "disabled"}>${SFTP_ICONS.copy}<span>${esc(t("term.ctx_copy"))}</span><span class="sftp-ctx-kbd">${copyKbd}</span></button>
     <button class="sftp-ctx-item" data-tctx="paste" ${s.closed ? "disabled" : ""}>${SFTP_ICONS.paste}<span>${esc(t("term.ctx_paste"))}</span><span class="sftp-ctx-kbd">${pasteKbd}</span></button>
     <div class="sftp-ctx-sep"></div>
@@ -824,6 +831,10 @@ function openTerminalContextMenu(s: TermSession, x: number, y: number) {
     btn.addEventListener("click", async () => {
       const act = btn.dataset.tctx;
       closeContextMenu();
+      if (act === "reconnect") {
+        void reconnectSession(s);
+        return;
+      }
       if (act === "copy") {
         const txt = s.term.getSelection();
         if (txt) {
@@ -1528,12 +1539,24 @@ function renderTabs() {
 }
 
 function renderToolbar() {
+  const btnReconnect = mountEl?.querySelector<HTMLButtonElement>("#term-btn-reconnect");
   const btnLocal = mountEl?.querySelector<HTMLButtonElement>("#term-btn-local");
   const btnNew = mountEl?.querySelector<HTMLElement>("#term-btn-new");
   const btnSftp = mountEl?.querySelector<HTMLElement>("#term-btn-sftp");
   const btnTun = mountEl?.querySelector<HTMLButtonElement>("#term-btn-tunnels");
   const activeSession = activeId && activeId !== HOME_TAB_ID ? sessions.get(activeId) : null;
   const isSsh = !!activeSession && activeSession.kind === "ssh";
+  if (btnReconnect) {
+    const showReconnect = isSsh && activeSession.closed && !!activeSession.reconnectReq;
+    btnReconnect.classList.toggle("hidden", !showReconnect);
+    btnReconnect.style.display = showReconnect ? "inline-flex" : "none";
+    btnReconnect.style.alignItems = "center";
+    btnReconnect.style.gap = "5px";
+    btnReconnect.disabled = !!activeSession?.reconnecting;
+    btnReconnect.innerHTML = activeSession?.reconnecting
+      ? `<span class="spinner"></span><span>${esc(t("term.reconnecting"))}</span>`
+      : `${SFTP_ICONS.refresh}<span>${esc(t("term.reconnect_btn"))}</span>`;
+  }
   if (btnLocal) {
     btnLocal.innerHTML = `${SFTP_ICONS.laptop}<span>${esc(t("term.local_shell_btn"))}</span>`;
   }
@@ -2708,7 +2731,7 @@ export async function launchSavedSshSession(sess: SavedSession) {
     };
     callbacks?.showToast(t("term.connecting"));
     const res = await invoke<SshConnectResponse>("ssh_connect", { req });
-    createSessionPane(res, sess.hostname || sess.label || sess.host);
+    createSessionPane(res, sess.hostname || sess.label || sess.host, req);
     callbacks?.onOpenTerminalTab();
   } catch (err) {
     callbacks?.showToast(String(err), true);
@@ -4004,7 +4027,7 @@ function renderConnectModal() {
       }
       showConnectModal = false;
       connectError = "";
-      createSessionPane(res, ownership.hostname);
+      createSessionPane(res, ownership.hostname, req);
       const afterFn = pendingOnConnected;
       pendingOnConnected = null;
       if (afterFn) {
@@ -4191,6 +4214,14 @@ function attachTermCommonBehavior(session: TermSession) {
     const key = ev.key.toLowerCase();
     const mod = isMac ? ev.metaKey : ev.ctrlKey;
 
+    if (session.closed && session.kind === "ssh" && !session.reconnecting && session.reconnectReq) {
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && key === "r") {
+        ev.preventDefault();
+        void reconnectSession(session);
+        return false;
+      }
+    }
+
     if (mod && key === "c") {
       if (ev.shiftKey || isMac) {
         if (session.term.hasSelection()) {
@@ -4283,6 +4314,7 @@ function createLocalSessionPane(res: LocalShellStartResponse) {
     port: 0,
     username: "",
     closed: false,
+    reconnecting: false,
     sftpReady: false,
     homeDir: "",
     cwd: "",
@@ -4302,7 +4334,78 @@ function createLocalSessionPane(res: LocalShellStartResponse) {
   attachTermCommonBehavior(session);
 }
 
-function createSessionPane(res: SshConnectResponse, hostname: string) {
+async function reconnectSession(session: TermSession) {
+  if (session.kind !== "ssh" || !session.closed || session.reconnecting || !session.reconnectReq) {
+    return;
+  }
+  session.reconnecting = true;
+  renderToolbar();
+  renderTabs();
+  session.term.writeln(`\r\n\x1b[90m[${t("term.reconnecting")}]\x1b[0m`);
+
+  const oldId = session.id;
+  const req: SshConnectRequest = {
+    ...session.reconnectReq,
+    cols: session.term.cols || 100,
+    rows: session.term.rows || 30,
+  };
+
+  try {
+    const res = await invoke<SshConnectResponse>("ssh_connect", { req });
+    if (!sessions.has(oldId)) {
+      void invoke("ssh_disconnect", { sessionId: res.sessionId });
+      return;
+    }
+    sessions.delete(oldId);
+    session.id = res.sessionId;
+    sessions.set(session.id, session);
+    if (activeId === oldId) {
+      activeId = session.id;
+    }
+    session.closed = false;
+    session.reconnecting = false;
+    session.sftpReady = res.sftpReady;
+    session.homeDir = res.initialCwd || "/";
+    session.cwd = res.initialCwd || "/";
+    session.metrics = null;
+    session.cwdTailBuf = "";
+    const buffered = earlyOutputQueue.get(session.id);
+    if (buffered && buffered.length > 0) {
+      for (const chunkB64 of buffered) {
+        session.term.write(base64ToBytes(chunkB64));
+      }
+      earlyOutputQueue.delete(session.id);
+    }
+    notifyCount();
+    callbacks?.onSshSessionsChanged?.();
+    renderToolbar();
+    renderTabs();
+    renderSftp();
+    renderMonitor();
+    if (activeId === session.id) {
+      fitActiveSession();
+      window.setTimeout(() => fitActiveSession(), 120);
+      session.term.focus();
+    }
+    if (session.sftpReady) {
+      void loadSftpDir(session.id, session.cwd, true);
+    }
+    callbacks?.showToast(t("term.reconnected"));
+  } catch (err) {
+    session.reconnecting = false;
+    session.term.writeln(`\r\n\x1b[31m[${t("term.reconnect_failed")}: ${String(err)}]\x1b[0m`);
+    session.term.writeln(`\x1b[36m${t("term.closed_reconnect_hint")}\x1b[0m`);
+    callbacks?.showToast(String(err), true);
+    renderToolbar();
+    renderTabs();
+  }
+}
+
+function createSessionPane(
+  res: SshConnectResponse,
+  hostname: string,
+  req?: SshConnectRequest
+) {
   const panesEl = mountEl?.querySelector<HTMLElement>("#term-panes");
   if (!panesEl) return;
 
@@ -4335,6 +4438,8 @@ function createSessionPane(res: SshConnectResponse, hostname: string) {
     port: res.port,
     username: res.username,
     closed: false,
+    reconnecting: false,
+    reconnectReq: req ? { ...req } : undefined,
     sftpReady: res.sftpReady,
     homeDir: res.initialCwd || "/",
     cwd: res.initialCwd || "/",
@@ -4388,6 +4493,7 @@ async function closeSession(id: string) {
     window.clearTimeout(s.cwdDebounceTimer);
     s.cwdDebounceTimer = null;
   }
+  s.reconnectReq = undefined;
   sessions.delete(id);
   s.paneEl.remove();
   s.term.dispose();
@@ -4608,6 +4714,7 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
       <div class="term-topbar">
         <div class="term-tabs" id="term-tabs"></div>
         <div class="term-top-actions">
+          <button class="btn btn-primary btn-sm hidden" id="term-btn-reconnect"></button>
           <button class="btn btn-sm" id="term-btn-tunnels" style="display:inline-flex;align-items:center;gap:5px"></button>
           <button class="btn btn-sm" id="term-btn-sftp">${esc(t("term.toggle_sftp"))}</button>
           <button class="btn btn-sm" id="term-btn-local" style="display:inline-flex;align-items:center;gap:5px"></button>
@@ -4643,7 +4750,43 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     if (e.key === "Escape") {
       closeContextMenu();
       closeSubModal();
+      return;
     }
+    if (
+      e.key.toLowerCase() === "r" &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      mountEl &&
+      !mountEl.classList.contains("hidden") &&
+      !showConnectModal
+    ) {
+      const subModal = getModalContainer()?.querySelector<HTMLElement>("#term-sub-modal");
+      if (subModal && !subModal.classList.contains("hidden")) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "SELECT" ||
+          (target.tagName === "TEXTAREA" && !target.classList.contains("xterm-helper-textarea")))
+      ) {
+        return;
+      }
+      if (activeId && activeId !== HOME_TAB_ID) {
+        const s = sessions.get(activeId);
+        if (s && s.kind === "ssh" && s.closed && !s.reconnecting && s.reconnectReq) {
+          e.preventDefault();
+          void reconnectSession(s);
+        }
+      }
+    }
+  });
+
+  mountEl.querySelector("#term-btn-reconnect")?.addEventListener("click", () => {
+    if (!activeId || activeId === HOME_TAB_ID) return;
+    const s = sessions.get(activeId);
+    if (s) void reconnectSession(s);
   });
 
   mountEl.querySelector("#term-btn-local")?.addEventListener("click", (e) => {
@@ -4704,9 +4847,14 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     const s = sessions.get(ev.payload.sessionId);
     if (!s) return;
     s.closed = true;
+    s.reconnecting = false;
     s.term.writeln(`\r\n\x1b[33m[${ev.payload.reason}]\x1b[0m`);
+    if (s.kind === "ssh" && s.reconnectReq) {
+      s.term.writeln(`\x1b[36m${t("term.closed_reconnect_hint")}\x1b[0m`);
+    }
     notifyCount();
     callbacks?.onSshSessionsChanged?.();
+    renderToolbar();
     renderTabs();
     if (activeId === s.id) renderMonitor();
   });
@@ -5014,7 +5162,7 @@ export async function connectSavedSshForTransfer(sess: SavedSession): Promise<st
     };
     callbacks?.showToast(t("term.connecting"));
     const res = await invoke<SshConnectResponse>("ssh_connect", { req });
-    createSessionPane(res, sess.hostname || sess.label || sess.host);
+    createSessionPane(res, sess.hostname || sess.label || sess.host, req);
     return res.sessionId;
   } catch (err) {
     callbacks?.showToast(String(err), true);

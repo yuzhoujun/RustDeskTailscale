@@ -1,6 +1,6 @@
 {
   "name": "rustdesk-tailscale",
-  "version": "0.6.3-beta.1",
+  "version": "0.6.3-beta.2",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",

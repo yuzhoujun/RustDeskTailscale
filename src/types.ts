@@ -40,6 +40,8 @@ export interface AppConfig {
   headlessPeers: Record<string, boolean>;
   terminalFontSize: number;
   autoSshDisplayProbe: boolean;
+  sshKeepaliveEnabled?: boolean;
+  sshKeepaliveIntervalSec?: number;
   vaultLockPolicy?: VaultLockPolicy;
   externalEditorPreset?: string;
   externalEditorPath?: string;
