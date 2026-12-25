@@ -986,6 +986,64 @@ pub fn vault_set_lock_policy(
 }
 
 #[tauri::command]
+pub fn pick_vault_backup_save_path(default_name: Option<String>) -> Option<String> {
+    let init = local_fs::get_default_download_dir();
+    local_fs::pick_save_file(default_name.as_deref(), Some(&init))
+}
+
+#[tauri::command]
+pub fn pick_vault_backup_open_path() -> Option<String> {
+    let init = local_fs::get_default_download_dir();
+    local_fs::pick_open_file(Some(&init))
+}
+
+#[tauri::command]
+pub fn vault_export_backup(
+    state: State<'_, AppState>,
+    password: String,
+    dest_path: String,
+) -> Result<String, String> {
+    let path = dest_path.trim();
+    if path.is_empty() {
+        return Err("Destination path is required.".to_string());
+    }
+    let cfg = config::load_config();
+    let json = state.vault.export_backup_json(&password, cfg.peer_aliases)?;
+    std::fs::write(path, json.as_bytes())
+        .map_err(|e| format!("Failed to write backup file: {}", e))?;
+    Ok(path.to_string())
+}
+
+#[tauri::command]
+pub fn vault_import_backup(
+    state: State<'_, AppState>,
+    password: String,
+    src_path: String,
+) -> Result<crate::models::VaultImportResult, String> {
+    let path = src_path.trim();
+    if path.is_empty() {
+        return Err("Backup file path is required.".to_string());
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read backup file: {}", e))?;
+    let (res, aliases) = state.vault.import_backup_json(&password, &raw)?;
+    if !aliases.is_empty() {
+        let mut cfg = config::load_config();
+        let mut changed = false;
+        for (k, v) in aliases {
+            if !v.trim().is_empty() && !cfg.peer_aliases.contains_key(&k) {
+                cfg.peer_aliases.insert(k, v);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = config::save_config(&cfg);
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn ssh_add_tunnel(
     state: State<'_, AppState>,
     session_id: String,

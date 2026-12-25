@@ -116,6 +116,25 @@ const remoteSelected = new Set<string>();
 let remoteLastSelected: string | null = null;
 let remoteShowHidden = false;
 let remoteLoading = false;
+let localSortKey: "name" | "size" | "mtime" = "name";
+let localSortAsc = true;
+let remoteSortKey: "name" | "size" | "mtime" = "name";
+let remoteSortAsc = true;
+
+function sortFtEntries<T extends { name: string; isDir: boolean; size: number; mtime: number | null }>(
+  list: T[],
+  key: "name" | "size" | "mtime",
+  asc: boolean
+): T[] {
+  return [...list].sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    let cmp = 0;
+    if (key === "size") cmp = a.size - b.size;
+    else if (key === "mtime") cmp = (a.mtime ?? 0) - (b.mtime ?? 0);
+    if (cmp === 0) cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    return asc ? cmp : -cmp;
+  });
+}
 
 const transfers = new Map<string, TransferProgressEvent>();
 
@@ -1410,8 +1429,16 @@ function render() {
   if (!mountEl || !isVisible) return;
 
   const sessionsList = cbs?.getActiveSshSessions() ?? [];
-  const visibleLocal = localEntries.filter((e) => localShowHidden || !e.name.startsWith("."));
-  const visibleRemote = remoteEntries.filter((e) => remoteShowHidden || !e.name.startsWith("."));
+  const visibleLocal = sortFtEntries(
+    localEntries.filter((e) => localShowHidden || !e.name.startsWith(".")),
+    localSortKey,
+    localSortAsc
+  );
+  const visibleRemote = sortFtEntries(
+    remoteEntries.filter((e) => remoteShowHidden || !e.name.startsWith(".")),
+    remoteSortKey,
+    remoteSortAsc
+  );
   const allLocalChecked =
     visibleLocal.length > 0 && visibleLocal.every((e) => localSelected.has(e.path));
   const allRemoteChecked =
@@ -1503,12 +1530,14 @@ function render() {
             <button type="button" class="icon-btn icon-btn-bordered" id="ft-local-hidden" title="Hidden">${localShowHidden ? FT_ICONS.eye : FT_ICONS.eyeOff}</button>
             <button type="button" class="icon-btn icon-btn-bordered" id="ft-local-refresh" title="Refresh">${FT_ICONS.refresh}</button>
           </div>
-          <div class="ft-list-head">
+          <div class="ft-list-head ft-list-head-sortable">
             <label class="ft-sel-all-label">
               <input type="checkbox" class="ft-check" id="ft-local-select-all" ${allLocalChecked ? "checked" : ""} />
-              <span>${esc(t("ft.select_all"))}</span>
+              <button type="button" class="ft-sort-hdr ${localSortKey === "name" ? "active" : ""}" data-ft-sort="local:name">${esc(t("ft.col_name"))}${localSortKey === "name" ? (localSortAsc ? " ↑" : " ↓") : ""}</button>
             </label>
             <span class="ft-sel-count" id="ft-local-sel-count">${localSelected.size > 0 ? esc(t("ft.selected_count", { count: localSelected.size })) : ""}</span>
+            <button type="button" class="ft-sort-hdr ft-sort-size ${localSortKey === "size" ? "active" : ""}" data-ft-sort="local:size">${esc(t("ft.col_size"))}${localSortKey === "size" ? (localSortAsc ? " ↑" : " ↓") : ""}</button>
+            <button type="button" class="ft-sort-hdr ft-sort-date ${localSortKey === "mtime" ? "active" : ""}" data-ft-sort="local:mtime">${esc(t("ft.col_mtime"))}${localSortKey === "mtime" ? (localSortAsc ? " ↑" : " ↓") : ""}</button>
           </div>
           <div class="ft-list" id="ft-local-list">
             ${localRowsHtml}
@@ -1530,12 +1559,14 @@ function render() {
           </div>
           ${
             activeSessionId
-              ? `<div class="ft-list-head">
+              ? `<div class="ft-list-head ft-list-head-sortable">
                   <label class="ft-sel-all-label">
                     <input type="checkbox" class="ft-check" id="ft-remote-select-all" ${allRemoteChecked ? "checked" : ""} />
-                    <span>${esc(t("ft.select_all"))}</span>
+                    <button type="button" class="ft-sort-hdr ${remoteSortKey === "name" ? "active" : ""}" data-ft-sort="remote:name">${esc(t("ft.col_name"))}${remoteSortKey === "name" ? (remoteSortAsc ? " ↑" : " ↓") : ""}</button>
                   </label>
                   <span class="ft-sel-count" id="ft-remote-sel-count">${remoteSelected.size > 0 ? esc(t("ft.selected_count", { count: remoteSelected.size })) : ""}</span>
+                  <button type="button" class="ft-sort-hdr ft-sort-size ${remoteSortKey === "size" ? "active" : ""}" data-ft-sort="remote:size">${esc(t("ft.col_size"))}${remoteSortKey === "size" ? (remoteSortAsc ? " ↑" : " ↓") : ""}</button>
+                  <button type="button" class="ft-sort-hdr ft-sort-date ${remoteSortKey === "mtime" ? "active" : ""}" data-ft-sort="remote:mtime">${esc(t("ft.col_mtime"))}${remoteSortKey === "mtime" ? (remoteSortAsc ? " ↑" : " ↓") : ""}</button>
                 </div>`
               : ""
           }
@@ -1676,6 +1707,29 @@ function bindEvents(visibleLocal: LocalFsEntry[], visibleRemote: SftpEntry[]) {
       if (remoteSelected.size === 0) remoteLastSelected = null;
     }
     syncSideSelectionDom("remote", visibleRemote);
+  });
+
+  mountEl.querySelectorAll<HTMLElement>("[data-ft-sort]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const [side, key] = (btn.dataset.ftSort || "").split(":") as ["local" | "remote", "name" | "size" | "mtime"];
+      if (!side || !key) return;
+      if (side === "local") {
+        if (localSortKey === key) localSortAsc = !localSortAsc;
+        else {
+          localSortKey = key;
+          localSortAsc = key === "name";
+        }
+      } else {
+        if (remoteSortKey === key) remoteSortAsc = !remoteSortAsc;
+        else {
+          remoteSortKey = key;
+          remoteSortAsc = key === "name";
+        }
+      }
+      render();
+    });
   });
 
   // Remote toolbar

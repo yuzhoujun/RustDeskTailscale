@@ -451,6 +451,7 @@ export interface SavedSession {
   isCustomHost: boolean;
   linkedHost?: string | null;
   startupShell?: string | null;
+  osHint?: string | null;
   updatedAt: number;
 }
 
@@ -459,6 +460,13 @@ export interface VaultSnapshot {
   credentials: VaultCredentialSummary[];
   deviceKeys: VaultDeviceKeySummary[];
   sessions: SavedSession[];
+}
+
+export interface VaultImportResult {
+  snapshot: VaultSnapshot;
+  addedCredentials: number;
+  addedDeviceKeys: number;
+  addedSessions: number;
 }
 
 export interface SaveCredentialInput {
@@ -608,6 +616,7 @@ export interface TransferDefaultPref {
 export interface TcpEndpointProbeResult {
   open: boolean;
   latencyMs: number | null;
+  osHint?: string | null;
 }
 
 export interface UserAccessPolicy {

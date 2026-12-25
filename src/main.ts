@@ -128,6 +128,10 @@ interface UiState {
   wizardStrictFw: boolean;
   wizardDisableBroadFw: boolean;
   wizardServerMode: "preserve" | "update" | "clear";
+  wizardNetMode: "tailscale" | "selfHosted" | "preserve";
+  wizardClearSelfHosted: boolean;
+  wizardShowRdPathEdit: boolean;
+  wizardRdPathDraft: string;
   wizardIdServer: string;
   wizardRelayServer: string;
   wizardApiServer: string;
@@ -137,6 +141,8 @@ interface UiState {
   wizardPermanentPassword: string;
   wizardPrivacyMode: "off" | "overlay" | "black";
   wizardInitializedFromEnv: boolean;
+  hbbsProbeMap: Record<string, TcpEndpointProbeResult>;
+  hbbsProbing: boolean;
   settingsSection: SettingsSection;
   vault: VaultSnapshot;
   openssh: OpenSshStatus | null;
@@ -157,7 +163,8 @@ interface UiState {
   headlessConfirmPeer: PeerInfo | null;
   dashboardPicker: { kind: "rdp" | "ssh" | "transfer"; peer: PeerInfo } | null;
   aliasModal: { key: string; original: string } | null;
-  vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster";
+  vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster" | "exportBackup" | "importBackup";
+  vaultBackupPath: string;
   vaultEditId: string | null;
   vaultError: string;
   sidebarCollapsed: boolean;
@@ -236,6 +243,10 @@ const state: UiState = {
   wizardStrictFw: true,
   wizardDisableBroadFw: true,
   wizardServerMode: "preserve",
+  wizardNetMode: "tailscale",
+  wizardClearSelfHosted: false,
+  wizardShowRdPathEdit: false,
+  wizardRdPathDraft: "",
   wizardIdServer: "",
   wizardRelayServer: "",
   wizardApiServer: "",
@@ -245,6 +256,8 @@ const state: UiState = {
   wizardPermanentPassword: "",
   wizardPrivacyMode: "off",
   wizardInitializedFromEnv: false,
+  hbbsProbeMap: {},
+  hbbsProbing: false,
   settingsSection: "general",
   vault: EMPTY_VAULT,
   openssh: null,
@@ -261,6 +274,7 @@ const state: UiState = {
   dashboardPicker: null,
   aliasModal: null,
   vaultModal: null,
+  vaultBackupPath: "",
   vaultEditId: null,
   vaultError: "",
   sidebarCollapsed: false,
@@ -670,8 +684,23 @@ function syncDiagnosticsSelection(diag: ClashBypassSnippets) {
 function syncWizardDefaults(env: EnvOverview) {
   if (state.wizardInitializedFromEnv) return;
   state.wizardInitializedFromEnv = true;
+  state.wizardRdPathDraft = state.config.customRustdeskPath ?? "";
+  const selfHostedPrimary = state.config.connectionMode === "selfHostedPublic";
+  state.wizardNetMode = selfHostedPrimary
+    ? "selfHosted"
+    : env.rustdesk.serverConfig.hasSelfHosted && !env.tailscale.loggedIn
+    ? "selfHosted"
+    : "tailscale";
+  state.wizardServerMode =
+    state.wizardNetMode === "selfHosted" ? "update" : "preserve";
   state.wizardPort = env.rustdesk.directAccessPort ?? state.config.defaultPort ?? 21118;
-  state.wizardEnableDirect = env.rustdesk.installed ? env.rustdesk.directIpEnabled || true : true;
+  state.wizardEnableDirect =
+    state.wizardNetMode === "selfHosted"
+      ? env.rustdesk.directIpEnabled
+      : env.rustdesk.installed
+      ? env.rustdesk.directIpEnabled || true
+      : true;
+  state.wizardStrictFw = state.wizardNetMode === "selfHosted" ? false : true;
   state.wizardIdServer = env.rustdesk.serverConfig.customRendezvousServer ?? "";
   state.wizardRelayServer = env.rustdesk.serverConfig.relayServer ?? "";
   state.wizardApiServer = env.rustdesk.serverConfig.apiServer ?? "";
@@ -1138,9 +1167,89 @@ async function refreshNetcheck() {
   }
 }
 
+function isSelfHostedPrimary(_env?: EnvOverview | null): boolean {
+  return state.config.connectionMode === "selfHostedPublic";
+}
+
+function parseHostAndDefaultPort(
+  raw: string | null | undefined,
+  fallbackPort: number
+): { host: string; port: number } | null {
+  const s = (raw ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  if (!s) return null;
+  if (s.startsWith("[")) {
+    const closeIdx = s.indexOf("]");
+    if (closeIdx <= 1) return null;
+    const host = s.slice(1, closeIdx);
+    const rest = s.slice(closeIdx + 1);
+    const port = rest.startsWith(":") ? Number(rest.slice(1)) || fallbackPort : fallbackPort;
+    return { host, port };
+  }
+  const lastColon = s.lastIndexOf(":");
+  if (lastColon > 0 && s.indexOf(":") === lastColon) {
+    const maybePort = Number(s.slice(lastColon + 1));
+    if (Number.isInteger(maybePort) && maybePort > 0 && maybePort <= 65535) {
+      return { host: s.slice(0, lastColon), port: maybePort };
+    }
+  }
+  return { host: s, port: fallbackPort };
+}
+
+async function probeSpecificEndpoints(endpoints: Array<{ host: string; port: number }>) {
+  if (endpoints.length === 0) return;
+  try {
+    const res = await invoke<Record<string, TcpEndpointProbeResult>>("probe_tcp_endpoints_detailed", {
+      endpoints,
+    });
+    state.endpointLatencyMap = { ...state.endpointLatencyMap, ...res };
+    for (const [k, v] of Object.entries(res)) {
+      state.endpointProbeMap[k] = v.open;
+    }
+    if (state.tab === "diagnostics") render();
+    refreshTerminalHome();
+  } catch {
+    // Ignore transient probe error
+  }
+}
+
+async function probeSelfHostedEndpoints() {
+  const env = state.overview;
+  if (!env) return;
+  const sc = env.rustdesk.serverConfig;
+  const idTarget = parseHostAndDefaultPort(sc.customRendezvousServer || sc.rendezvousServer, 21116);
+  const relayTarget = parseHostAndDefaultPort(sc.relayServer, 21117);
+  if (!idTarget && !relayTarget) return;
+  const targets: Array<{ host: string; port: number }> = [];
+  if (idTarget) {
+    targets.push({ host: idTarget.host, port: 21115 });
+    targets.push(idTarget);
+  }
+  if (relayTarget) {
+    targets.push(relayTarget);
+  } else if (idTarget) {
+    targets.push({ host: idTarget.host, port: 21117 });
+  }
+  state.hbbsProbing = true;
+  if (state.tab === "diagnostics") render();
+  try {
+    const res = await invoke<Record<string, TcpEndpointProbeResult>>("probe_tcp_endpoints_detailed", {
+      endpoints: targets,
+    });
+    state.hbbsProbeMap = res;
+  } catch {
+    // Ignore transient error
+  } finally {
+    state.hbbsProbing = false;
+    if (state.tab === "diagnostics") render();
+  }
+}
+
 async function refreshDiagnostics(reloadNetcheck = true) {
   if (reloadNetcheck) {
     void refreshNetcheck();
+  }
+  if (state.overview?.rustdesk.serverConfig.hasSelfHosted || isSelfHostedPrimary(state.overview)) {
+    void probeSelfHostedEndpoints();
   }
   if (state.diagLoading) return;
   state.diagLoading = true;
@@ -1400,6 +1509,15 @@ function getFirewallPresentation(env: EnvOverview): {
   badgeClass: string;
   label: string;
 } {
+  if (isSelfHostedPrimary(env)) {
+    if (!env.rustdesk.directIpEnabled && env.firewall.broadRustdeskRulesCount === 0) {
+      return { ok: true, badgeClass: "badge-ok", label: t("status.fw_self_hosted_safe") };
+    }
+    if (env.firewall.strictModeActive) {
+      return { ok: true, badgeClass: "badge-ok", label: t("status.strict_active") };
+    }
+    return { ok: false, badgeClass: "badge-warn", label: t("status.fw_self_hosted_exposed") };
+  }
   if (!env.firewall.supported) {
     if (env.os === "macos") {
       return { ok: false, badgeClass: "badge-muted", label: t("status.fw_os_managed") };
@@ -1480,13 +1598,33 @@ function renderStatusCards(env: EnvOverview): string {
     ? `<span class="badge badge-ok">${escapeHtml(t("status.listening"))}</span>`
     : `<span class="badge badge-muted">${escapeHtml(t("status.not_listening"))}</span>`;
 
-  return `
-    <div class="cards-grid">
-      <div class="card">
+  const selfHostedPrimary = isSelfHostedPrimary(env);
+  const sc = env.rustdesk.serverConfig;
+  const hbbsAddr = sc.customRendezvousServer || sc.rendezvousServer || "";
+  const hbbsHasKey = Boolean(sc.key && sc.key.trim());
+  const firstCardHtml = selfHostedPrimary
+    ? `<div class="card">
+        <div class="card-label">${escapeHtml(t("status.self_hosted_node"))} ${
+          sc.hasSelfHosted
+            ? hbbsHasKey
+              ? `<span class="badge badge-ok">${escapeHtml(t("status.self_hosted_ready"))}</span>`
+              : `<span class="badge badge-warn">${escapeHtml(t("status.self_hosted_no_key"))}</span>`
+            : `<span class="badge badge-err">${escapeHtml(t("status.self_hosted_unset"))}</span>`
+        }</div>
+        <div class="card-value mono">${escapeHtml(hbbsAddr || t("status.self_hosted_unset"))}</div>
+        <div class="card-sub">${escapeHtml(
+          env.tailscale.localIp ? `TS: ${env.tailscale.localIp}` : t("status.hbbs_short")
+        )}</div>
+      </div>`
+    : `<div class="card">
         <div class="card-label">${escapeHtml(t("status.tailscale"))} ${tsBadge}</div>
         <div class="card-value mono">${escapeHtml(env.tailscale.localIp ?? t("status.no_local_ip"))}</div>
         <div class="card-sub">${escapeHtml(env.tailscale.selfHostname ?? env.tailscale.backendState)}</div>
-      </div>
+      </div>`;
+
+  return `
+    <div class="cards-grid">
+      ${firstCardHtml}
       <div class="card">
         <div class="card-label">${escapeHtml(t("status.rustdesk"))} ${rdBadge}</div>
         <div class="card-value">${escapeHtml(t("dashboard.direct_port"))}: <span class="mono">${port}</span></div>
@@ -1659,25 +1797,25 @@ function renderDashboard(env: EnvOverview): string {
 function renderWizard(env: EnvOverview): string {
   const tsOk = env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running;
   const rdOk = env.rustdesk.installed && env.rustdesk.serviceRunning;
-  const portOk = env.rustdesk.directIpEnabled && env.rustdesk.portListening;
+  const sc = env.rustdesk.serverConfig;
+  const hbbsReady = sc.hasSelfHosted && Boolean(sc.key && sc.key.trim());
+  const isSelfHostedStep = state.wizardNetMode === "selfHosted";
+  const isPreserveStep = state.wizardNetMode === "preserve";
+  const portOk = isSelfHostedStep
+    ? !env.rustdesk.directIpEnabled || env.rustdesk.portListening
+    : env.rustdesk.directIpEnabled && env.rustdesk.portListening;
   const fw = getFirewallPresentation(env);
-  const step3Badge = !env.firewall.supported
+  const step3Badge = isSelfHostedStep
+    ? `<span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>`
+    : !env.firewall.supported
     ? `<span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>`
     : env.rustdesk.directIpEnabled && fw.ok
     ? `<span class="badge badge-ok">${escapeHtml(t("status.strict_active"))}</span>`
     : `<span class="badge badge-warn">${escapeHtml(t("status.strict_missing"))}</span>`;
 
   const detectedServer =
-    env.rustdesk.serverConfig.customRendezvousServer ||
-    env.rustdesk.serverConfig.relayServer ||
-    env.rustdesk.serverConfig.rendezvousServer;
+    sc.customRendezvousServer || sc.relayServer || sc.rendezvousServer;
 
-  const serverInfoText =
-    env.rustdesk.serverConfig.hasSelfHosted && detectedServer
-      ? t("wizard.step3.self_hosted_detected", { server: detectedServer })
-      : t("wizard.step3.self_hosted_none");
-
-  const updateFieldsClass = state.wizardServerMode === "update" ? "form-grid" : "form-grid hidden";
   const tsCu = state.companionUpdates?.tailscale;
   const rdCu = state.companionUpdates?.rustdesk;
   const tsCurVer = env.tailscale.version || tsCu?.currentVersion || null;
@@ -1689,6 +1827,87 @@ function renderWizard(env: EnvOverview): string {
       ? `<div class="banner banner-info"><span>${escapeHtml(t("wizard.linux_priv_note"))}</span></div>`
       : "";
 
+  const tsControlsHtml = `
+    <div class="guide-box">
+      <strong>${escapeHtml(t("wizard.step1.guide_title"))}</strong>
+      <p>${escapeHtml(t("wizard.step1.guide_1"))}</p>
+      <p>${escapeHtml(t("wizard.step1.guide_2"))}</p>
+      <p>${escapeHtml(t("wizard.step1.guide_3"))}</p>
+    </div>
+    <div class="toolbar">
+      <button class="btn ${!env.tailscale.installed || tsHasUp ? "btn-primary" : ""}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${btnContent(
+        state.activeAction === "install-ts",
+        tsHasUp
+          ? t("wizard.step1.btn_upgrade", { version: tsCu!.latestVersion! })
+          : t("wizard.step1.btn_install")
+      )}</button>
+      <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
+      <button class="btn" data-action="open-guide">${escapeHtml(t("wizard.step1.btn_guide"))}</button>
+      <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
+      <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
+    </div>
+    ${tsHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
+  `;
+
+  const step1Body = isSelfHostedStep
+    ? `
+      <div class="guide-box" style="display:flex;flex-direction:column;gap:10px">
+        <div class="form-grid">
+          <div class="field">
+            <label>${escapeHtml(t("wizard.step3.id_server"))}</label>
+            <input id="wiz-id-server" type="text" value="${escapeHtml(state.wizardIdServer)}" placeholder="id.example.com" />
+          </div>
+          <div class="field">
+            <label>${escapeHtml(t("wizard.step3.relay_server"))}</label>
+            <input id="wiz-relay-server" type="text" value="${escapeHtml(state.wizardRelayServer)}" placeholder="relay.example.com" />
+          </div>
+          <div class="field">
+            <label>${escapeHtml(t("wizard.step3.api_server"))}</label>
+            <input id="wiz-api-server" type="text" value="${escapeHtml(state.wizardApiServer)}" placeholder="https://api.example.com" />
+          </div>
+          <div class="field">
+            <label>${escapeHtml(t("wizard.step3.key"))}</label>
+            <input id="wiz-key" type="text" value="${escapeHtml(state.wizardKey)}" placeholder="Public Key" />
+          </div>
+        </div>
+        ${
+          !state.wizardKey.trim()
+            ? `<div class="banner banner-warn" style="padding:7px 11px;font-size:12px"><span>${escapeHtml(t("wizard.step1.self_hosted_key_warn"))}</span></div>`
+            : ""
+        }
+        <div class="toolbar">
+          <button type="button" class="btn btn-primary" data-action="deploy-rd-server" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "deploy-rd-server", t("wizard.step1.btn_apply_server"))}</button>
+        </div>
+      </div>
+      <details class="adv-dl-details">
+        <summary>${escapeHtml(t("wizard.step1.ts_optional_toggle"))}</summary>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${tsControlsHtml}</div>
+      </details>
+    `
+    : isPreserveStep
+    ? `
+      <div class="runtime-pill">
+        <span>${escapeHtml(t("status.tailscale"))}: <strong class="mono">${escapeHtml(env.tailscale.localIp ?? t("status.offline"))}</strong></span>
+        <span>${escapeHtml(t("status.self_hosted_node"))}: <strong class="mono">${escapeHtml(detectedServer || t("status.self_hosted_unset"))}</strong></span>
+      </div>
+    `
+    : `
+      ${tsControlsHtml}
+      ${
+        sc.hasSelfHosted
+          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px">
+               <label class="check-row" style="margin:0">
+                 <input type="checkbox" id="wiz-clear-self-hosted" ${state.wizardClearSelfHosted ? "checked" : ""} />
+                 <span>${escapeHtml(t("wizard.step1.clear_self_hosted_chk"))}</span>
+               </label>
+               <button type="button" class="btn btn-sm" data-action="deploy-rd-server" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "deploy-rd-server", t("wizard.step1.btn_apply_server"))}</button>
+             </div>`
+          : ""
+      }
+    `;
+
+  const detectedRdPath = env.rustdesk.binaryPath || state.config.customRustdeskPath || "";
+
   return `
     <div class="page-header">
       <h1 class="page-title">${escapeHtml(t("wizard.title"))}</h1>
@@ -1698,38 +1917,43 @@ function renderWizard(env: EnvOverview): string {
 
     <div class="panel-card">
       <div class="panel-head">
-        <h2 class="panel-title">${escapeHtml(t("wizard.step1.title"))}</h2>
+        <h2 class="panel-title">${escapeHtml(t("wizard.step1.net_title"))}</h2>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${tsCurVer ? `<span class="badge badge-muted mono">v${escapeHtml(tsCurVer)}</span>` : ""}
+          ${tsCurVer ? `<span class="badge badge-muted mono">TS v${escapeHtml(tsCurVer)}</span>` : ""}
           ${tsHasUp ? `<span class="badge badge-warn">${escapeHtml(t("wizard.badge_update_avail", { version: tsCu!.latestVersion! }))}</span>` : ""}
-          ${renderTailscaleBadge(env, true)}
+          ${
+            isSelfHostedStep
+              ? `<span class="badge ${hbbsReady ? "badge-ok" : sc.hasSelfHosted ? "badge-warn" : "badge-err"}">${escapeHtml(
+                  hbbsReady
+                    ? t("status.self_hosted_ready")
+                    : sc.hasSelfHosted
+                    ? t("status.self_hosted_no_key")
+                    : t("status.self_hosted_unset")
+                )}</span>`
+              : renderTailscaleBadge(env, true)
+          }
         </div>
       </div>
-      <p class="panel-desc">${escapeHtml(t("wizard.step1.desc"))}</p>
-      <div class="guide-box">
-        <strong>${escapeHtml(t("wizard.step1.guide_title"))}</strong>
-        <p>${escapeHtml(t("wizard.step1.guide_1"))}</p>
-        <p>${escapeHtml(t("wizard.step1.guide_2"))}</p>
-        <p>${escapeHtml(t("wizard.step1.guide_3"))}</p>
+      <div class="radio-group" style="display:flex;flex-wrap:wrap;gap:14px">
+        <label class="check-row" style="margin:0">
+          <input type="radio" name="wiz-net-mode" value="tailscale" ${state.wizardNetMode === "tailscale" ? "checked" : ""} />
+          <span>${escapeHtml(t("wizard.step1.mode_tailscale"))}</span>
+        </label>
+        <label class="check-row" style="margin:0">
+          <input type="radio" name="wiz-net-mode" value="selfHosted" ${state.wizardNetMode === "selfHosted" ? "checked" : ""} />
+          <span>${escapeHtml(t("wizard.step1.mode_self_hosted"))}</span>
+        </label>
+        <label class="check-row" style="margin:0">
+          <input type="radio" name="wiz-net-mode" value="preserve" ${state.wizardNetMode === "preserve" ? "checked" : ""} />
+          <span>${escapeHtml(t("wizard.step1.mode_preserve"))}</span>
+        </label>
       </div>
-      <div class="toolbar">
-        <button class="btn ${!env.tailscale.installed || tsHasUp ? "btn-primary" : ""}" data-action="install-ts" ${state.busy ? "disabled" : ""}>${btnContent(
-          state.activeAction === "install-ts",
-          tsHasUp
-            ? t("wizard.step1.btn_upgrade", { version: tsCu!.latestVersion! })
-            : t("wizard.step1.btn_install")
-        )}</button>
-        <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
-        <button class="btn" data-action="open-guide">${escapeHtml(t("wizard.step1.btn_guide"))}</button>
-        <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
-        <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
-      </div>
-      ${tsHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
+      ${step1Body}
     </div>
 
     <div class="panel-card">
       <div class="panel-head">
-        <h2 class="panel-title">${escapeHtml(t("wizard.step2.title"))}</h2>
+        <h2 class="panel-title">${escapeHtml(t("wizard.step2.title_merged"))}</h2>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           ${rdCurVer ? `<span class="badge badge-muted mono">v${escapeHtml(rdCurVer)}</span>` : ""}
           ${rdHasUp ? `<span class="badge badge-warn">${escapeHtml(t("wizard.badge_update_avail", { version: rdCu!.latestVersion! }))}</span>` : ""}
@@ -1742,7 +1966,6 @@ function renderWizard(env: EnvOverview): string {
           }
         </div>
       </div>
-      <p class="panel-desc">${escapeHtml(t("wizard.step2.desc"))}</p>
       <div class="toolbar">
         <button class="btn ${!env.rustdesk.installed || rdHasUp ? "btn-primary" : ""}" data-action="install-rd" ${state.busy ? "disabled" : ""}>${btnContent(
           state.activeAction === "install-rd",
@@ -1754,41 +1977,27 @@ function renderWizard(env: EnvOverview): string {
         <button class="btn" data-action="open-rd" ${!env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_open_rustdesk"))}</button>
       </div>
       ${rdHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
-    </div>
 
-    <div class="panel-card">
-      <div class="panel-head">
-        <h2 class="panel-title">${escapeHtml(t("wizard.step3.title"))}</h2>
-        ${step3Badge}
+      <div class="runtime-pill" style="gap:10px">
+        <span style="color:var(--text-muted);white-space:nowrap">${escapeHtml(t("wizard.step2.detected_path_label"))}</span>
+        <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(detectedRdPath || t("wizard.step2.path_not_found"))}</span>
+        <button type="button" class="btn btn-sm" data-action="toggle-wiz-rd-path">${escapeHtml(t("wizard.step2.btn_custom_path"))}</button>
       </div>
-      <p class="panel-desc">${escapeHtml(t("wizard.step3.desc"))}</p>
-
-      <label class="check-row">
-        <input type="checkbox" id="wiz-enable-direct" ${state.wizardEnableDirect ? "checked" : ""} />
-        <span>${escapeHtml(t("wizard.step3.enable_direct_ip"))}</span>
-      </label>
-
-      <div class="field" style="max-width:200px">
-        <label for="wiz-port">${escapeHtml(t("wizard.step3.port_label"))}</label>
-        <input id="wiz-port" type="number" min="1" max="65535" value="${state.wizardPort}" />
-      </div>
-
-      <label class="check-row">
-        <input type="checkbox" id="wiz-strict-fw" ${state.wizardStrictFw ? "checked" : ""} />
-        <span>${escapeHtml(t("wizard.step3.strict_fw"))}</span>
-      </label>
-
-      <label class="check-row">
-        <input type="checkbox" id="wiz-disable-broad" ${state.wizardDisableBroadFw ? "checked" : ""} />
-        <span>${escapeHtml(t("wizard.step3.disable_broad_fw"))}</span>
-      </label>
+      ${
+        state.wizardShowRdPathEdit
+          ? `<div class="input-with-actions" style="max-width:560px">
+               <input id="wiz-rd-custom-path" class="mono" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.wizardRdPathDraft)}" />
+               <button type="button" class="btn btn-sm btn-primary" data-action="save-wiz-rd-path">${escapeHtml(t("term.btn_save"))}</button>
+               <button type="button" class="btn btn-sm" data-action="reset-wiz-rd-path">${escapeHtml(t("wizard.step2.btn_reset_path"))}</button>
+             </div>`
+          : ""
+      }
 
       <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <strong>${escapeHtml(t("wizard.step3.security_title"))}</strong>
           <span class="badge ${env.rustdesk.hasPermanentPassword ? "badge-ok" : "badge-warn"}">${escapeHtml(env.rustdesk.hasPermanentPassword ? t("wizard.step3.pwd_set") : t("wizard.step3.pwd_missing"))}</span>
         </div>
-        <p style="margin:0">${escapeHtml(t("wizard.step3.pwd_hint"))}</p>
         <div class="form-grid">
           <div class="field">
             <label for="wiz-permanent-pwd">${escapeHtml(t("wizard.step3.pwd_label"))}</label>
@@ -1824,101 +2033,61 @@ function renderWizard(env: EnvOverview): string {
           </div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <label class="check-row">
+          <label class="check-row" style="margin:0">
             <input type="checkbox" id="wiz-allow-remote-cfg" ${state.wizardAllowRemoteCfg ? "checked" : ""} />
             <span>${escapeHtml(t("wizard.step3.allow_remote_cfg"))}</span>
           </label>
-          <button class="btn btn-sm" data-action="open-rd" ${!env.rustdesk.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step2.btn_open_rustdesk"))}</button>
+          <button type="button" class="btn btn-sm btn-primary" data-action="deploy-rd-security" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "deploy-rd-security", t("wizard.step2.btn_apply_security"))}</button>
         </div>
-        ${
-          env.os === "windows"
-            ? `<div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
-                <div class="form-grid" style="align-items:end">
-                  <div class="field">
-                    <label for="wiz-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
-                    <select id="wiz-privacy-mode">
-                      <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
-                      <option value="overlay" ${state.wizardPrivacyMode === "overlay" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_overlay"))}</option>
-                      <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_black"))}</option>
-                    </select>
-                  </div>
-                  ${
-                    state.wizardPrivacyMode === "black"
-                      ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:2px">
-                          <span class="badge ${env.rustdesk.virtualDisplayDriverInstalled ? "badge-ok" : "badge-warn"}">${escapeHtml(
-                            env.rustdesk.virtualDisplayDriverInstalled
-                              ? t("wizard.step3.vdd_ready")
-                              : t("wizard.step3.vdd_missing")
-                          )}</span>
-                          ${
-                            !env.rustdesk.virtualDisplayDriverInstalled
-                              ? `<button type="button" class="btn btn-sm btn-primary" data-action="install-vdd" ${
-                                  state.busy || !env.rustdesk.virtualDisplayInfAvailable ? "disabled" : ""
-                                }>${btnContent(state.activeAction === "install-vdd", t("wizard.step3.vdd_btn_install"))}</button>`
-                              : ""
-                          }
-                        </div>`
-                      : ""
-                  }
-                </div>
-                ${
-                  state.wizardPrivacyMode === "black"
-                    ? `<div class="card-sub" style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("wizard.step3.vdd_hint"))}</div>`
-                    : ""
-                }
-              </div>`
-            : env.os === "macos"
-            ? `<div style="padding-top:6px;border-top:1px solid var(--border)">
-                <div class="field" style="max-width:300px">
-                  <label for="wiz-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
-                  <select id="wiz-privacy-mode">
-                    <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
-                    <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_mac_on"))}</option>
-                  </select>
-                </div>
-              </div>`
-            : `<div style="padding-top:6px;border-top:1px solid var(--border);font-size:12px;color:var(--text-muted)">${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}</div>`
-        }
       </div>
+    </div>
 
-      <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <strong>${escapeHtml(t("wizard.step3.self_hosted_title"))}</strong>
-          <span class="mono" style="font-size:11.5px">${escapeHtml(serverInfoText)}</span>
-        </div>
-        <div class="radio-group">
-          <label class="check-row">
-            <input type="radio" name="wiz-server-mode" value="preserve" ${state.wizardServerMode === "preserve" ? "checked" : ""} />
-            <span>${escapeHtml(t("wizard.step3.mode_preserve"))}</span>
-          </label>
-          <label class="check-row">
-            <input type="radio" name="wiz-server-mode" value="update" ${state.wizardServerMode === "update" ? "checked" : ""} />
-            <span>${escapeHtml(t("wizard.step3.mode_update"))}</span>
-          </label>
-          <label class="check-row">
-            <input type="radio" name="wiz-server-mode" value="clear" ${state.wizardServerMode === "clear" ? "checked" : ""} />
-            <span>${escapeHtml(t("wizard.step3.mode_clear"))}</span>
-          </label>
-        </div>
-        <div id="wiz-server-fields" class="${updateFieldsClass}">
-          <div class="field">
-            <label>${escapeHtml(t("wizard.step3.id_server"))}</label>
-            <input id="wiz-id-server" type="text" value="${escapeHtml(state.wizardIdServer)}" placeholder="id.example.com" />
-          </div>
-          <div class="field">
-            <label>${escapeHtml(t("wizard.step3.relay_server"))}</label>
-            <input id="wiz-relay-server" type="text" value="${escapeHtml(state.wizardRelayServer)}" placeholder="relay.example.com" />
-          </div>
-          <div class="field">
-            <label>${escapeHtml(t("wizard.step3.api_server"))}</label>
-            <input id="wiz-api-server" type="text" value="${escapeHtml(state.wizardApiServer)}" placeholder="https://api.example.com" />
-          </div>
-          <div class="field">
-            <label>${escapeHtml(t("wizard.step3.key"))}</label>
-            <input id="wiz-key" type="text" value="${escapeHtml(state.wizardKey)}" placeholder="Public Key" />
-          </div>
-        </div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("wizard.step3.title"))}</h2>
+        ${step3Badge}
       </div>
+      ${
+        isSelfHostedStep
+          ? `<div class="banner banner-info" style="font-size:12px"><span>${escapeHtml(t("wizard.step3.self_hosted_banner"))}</span></div>
+             <label class="check-row">
+               <input type="checkbox" id="wiz-disable-broad" ${state.wizardDisableBroadFw ? "checked" : ""} />
+               <span>${escapeHtml(t("wizard.step3.disable_broad_fw"))}</span>
+             </label>
+             <details class="adv-dl-details">
+               <summary>${escapeHtml(t("wizard.step3.self_hosted_direct_toggle"))}</summary>
+               <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+                 <label class="check-row" style="margin:0">
+                   <input type="checkbox" id="wiz-enable-direct" ${state.wizardEnableDirect ? "checked" : ""} />
+                   <span>${escapeHtml(t("wizard.step3.enable_direct_ip"))}</span>
+                 </label>
+                 <div class="field" style="max-width:200px">
+                   <label for="wiz-port">${escapeHtml(t("wizard.step3.port_label"))}</label>
+                   <input id="wiz-port" type="number" min="1" max="65535" value="${state.wizardPort}" />
+                 </div>
+                 <label class="check-row" style="margin:0">
+                   <input type="checkbox" id="wiz-strict-fw" ${state.wizardStrictFw ? "checked" : ""} />
+                   <span>${escapeHtml(t("wizard.step3.strict_fw"))}</span>
+                 </label>
+               </div>
+             </details>`
+          : `<label class="check-row">
+               <input type="checkbox" id="wiz-enable-direct" ${state.wizardEnableDirect ? "checked" : ""} />
+               <span>${escapeHtml(t("wizard.step3.enable_direct_ip"))}</span>
+             </label>
+             <div class="field" style="max-width:200px">
+               <label for="wiz-port">${escapeHtml(t("wizard.step3.port_label"))}</label>
+               <input id="wiz-port" type="number" min="1" max="65535" value="${state.wizardPort}" />
+             </div>
+             <label class="check-row">
+               <input type="checkbox" id="wiz-strict-fw" ${state.wizardStrictFw ? "checked" : ""} />
+               <span>${escapeHtml(t("wizard.step3.strict_fw"))}</span>
+             </label>
+             <label class="check-row">
+               <input type="checkbox" id="wiz-disable-broad" ${state.wizardDisableBroadFw ? "checked" : ""} />
+               <span>${escapeHtml(t("wizard.step3.disable_broad_fw"))}</span>
+             </label>`
+      }
 
       <div class="toolbar">
         <button class="btn btn-primary" data-action="deploy-rd" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "deploy-rd", t("wizard.step3.btn_apply"))}</button>
@@ -1931,8 +2100,18 @@ function renderWizard(env: EnvOverview): string {
       </div>
       <div class="checklist">
         <div class="check-item">
-          <span>${escapeHtml(t("wizard.step4.check_ts"))}</span>
-          <span class="badge ${tsOk ? "badge-ok" : "badge-warn"}">${escapeHtml(tsOk ? t("status.ready") : t("status.needs_login"))}</span>
+          <span>${escapeHtml(isSelfHostedStep ? t("wizard.step4.check_hbbs") : t("wizard.step4.check_ts"))}</span>
+          <span class="badge ${isSelfHostedStep ? (hbbsReady ? "badge-ok" : "badge-warn") : tsOk ? "badge-ok" : "badge-warn"}">${escapeHtml(
+            isSelfHostedStep
+              ? hbbsReady
+                ? t("status.ready")
+                : sc.hasSelfHosted
+                ? t("status.self_hosted_no_key")
+                : t("status.self_hosted_unset")
+              : tsOk
+              ? t("status.ready")
+              : t("status.needs_login")
+          )}</span>
         </div>
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_rd"))}</span>
@@ -1940,7 +2119,13 @@ function renderWizard(env: EnvOverview): string {
         </div>
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_port"))}</span>
-          <span class="badge ${portOk ? "badge-ok" : "badge-warn"}">${escapeHtml(portOk ? `${t("status.listening")} (${env.rustdesk.directAccessPort ?? ""})` : t("status.not_listening"))}</span>
+          <span class="badge ${portOk ? "badge-ok" : "badge-warn"}">${escapeHtml(
+            isSelfHostedStep && !env.rustdesk.directIpEnabled
+              ? t("wizard.step4.direct_off_safe")
+              : portOk
+              ? `${t("status.listening")} (${env.rustdesk.directAccessPort ?? ""})`
+              : t("status.not_listening")
+          )}</span>
         </div>
         <div class="check-item">
           <span>${escapeHtml(t("wizard.step4.check_fw"))}</span>
@@ -2302,11 +2487,58 @@ function renderNetcheckCard(): string {
   `;
 }
 
+function renderSelfHostedDiagCard(env: EnvOverview): string {
+  const sc = env.rustdesk.serverConfig;
+  if (!sc.hasSelfHosted && !isSelfHostedPrimary(env)) return "";
+  const idTarget = parseHostAndDefaultPort(sc.customRendezvousServer || sc.rendezvousServer, 21116);
+  const relayTarget = parseHostAndDefaultPort(sc.relayServer, 21117);
+  if (!idTarget && !relayTarget) return "";
+  const items: Array<{ label: string; host: string; port: number }> = [];
+  if (idTarget) {
+    items.push({ label: t("diag.hbbs_nat_port"), host: idTarget.host, port: 21115 });
+    items.push({ label: t("diag.hbbs_id_port"), host: idTarget.host, port: idTarget.port });
+  }
+  if (relayTarget) {
+    items.push({ label: t("diag.hbbr_relay_port"), host: relayTarget.host, port: relayTarget.port });
+  } else if (idTarget) {
+    items.push({ label: t("diag.hbbr_relay_port"), host: idTarget.host, port: 21117 });
+  }
+  const gridHtml = items
+    .map((it) => {
+      const k = `${it.host}:${it.port}`;
+      const res = state.hbbsProbeMap[k];
+      const badge = !res
+        ? `<span class="badge badge-muted">...</span>`
+        : res.open
+        ? `<span class="badge badge-ok mono">${res.latencyMs ?? "?"} ms</span>`
+        : `<span class="badge badge-err">×</span>`;
+      return `<div class="hbbs-probe-item">
+        <div>
+          <strong>${escapeHtml(it.label)}</strong>
+          <div class="mono" style="color:var(--text-muted);font-size:11px">${escapeHtml(k)}</div>
+        </div>
+        ${badge}
+      </div>`;
+    })
+    .join("");
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("diag.hbbs_title"))}</h2>
+        <button class="btn btn-sm" data-action="retest-hbbs" ${state.hbbsProbing ? "disabled" : ""}>${btnContent(state.hbbsProbing, t("diag.hbbs_btn_retest"))}</button>
+      </div>
+      <div class="hbbs-probe-grid">${gridHtml}</div>
+    </div>
+  `;
+}
+
   return `
     <div class="page-header">
       <h1 class="page-title">${escapeHtml(t("diag.title"))}</h1>
       <button class="btn" data-action="refresh-diag" ${state.refreshing || state.diagLoading ? "disabled" : ""}>${btnContent(state.refreshing || state.diagLoading, t("diag.btn_refresh"))}</button>
     </div>
+
+    ${renderSelfHostedDiagCard(env)}
 
     <div class="panel-card">
       <div class="panel-head">
@@ -2706,14 +2938,29 @@ function renderVaultSection(): string {
       </div>
       ${keyRows}
     </div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("vault.backup_title"))}</h2>
+        <div class="toolbar" style="gap:6px">
+          <button class="btn btn-sm" data-vault-action="open-export-backup">${escapeHtml(t("vault.btn_export_backup"))}</button>
+          <button class="btn btn-sm" data-vault-action="open-import-backup">${escapeHtml(t("vault.btn_import_backup"))}</button>
+        </div>
+      </div>
+      <p class="panel-desc" style="margin-bottom:0">${escapeHtml(t("vault.backup_desc"))}</p>
+    </div>
   `;
 }
 
 function renderEnvOverviewCards(): string {
   const env = state.overview;
+  const selfHostedPrimary = isSelfHostedPrimary(env);
+  const sc = env?.rustdesk.serverConfig;
+  const hbbsOk = Boolean(sc?.hasSelfHosted && sc.key && sc.key.trim());
   const tsOk = !!(env && env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.running);
   const rdOk = !!(env && env.rustdesk.installed && env.rustdesk.serviceRunning);
-  const portOk = !!(env && env.rustdesk.portListening);
+  const portOk = selfHostedPrimary
+    ? Boolean(env && (!env.rustdesk.directIpEnabled || env.rustdesk.portListening))
+    : !!(env && env.rustdesk.portListening);
   const fw = env ? getFirewallPresentation(env) : { label: "...", badgeClass: "badge-muted" };
   const pwdOk = !!(env && env.rustdesk.hasPermanentPassword);
   const pwrOk = !!(env && !env.power.warning);
@@ -2731,7 +2978,11 @@ function renderEnvOverviewCards(): string {
         </div>
         <div class="env-mini-chips">
           ${
-            state.companionUpdates?.tailscale.hasUpdate && state.companionUpdates.tailscale.latestVersion
+            selfHostedPrimary
+              ? `<span class="badge ${hbbsOk ? "badge-ok" : "badge-warn"}">HBBS: ${escapeHtml(
+                  hbbsOk ? t("status.ready") : sc?.hasSelfHosted ? t("status.self_hosted_no_key") : t("status.self_hosted_unset")
+                )}</span>`
+              : state.companionUpdates?.tailscale.hasUpdate && state.companionUpdates.tailscale.latestVersion
               ? `<button type="button" class="badge badge-warn chip-link" data-nav="wizard" title="${escapeHtml(`${state.companionUpdates.tailscale.currentVersion ?? "?"} → ${state.companionUpdates.tailscale.latestVersion}`)}">${escapeHtml(t("settings.env.chip_update_avail", { name: "TS" }))}</button>`
               : `<span class="badge ${tsOk ? "badge-ok" : "badge-warn"}" title="${escapeHtml(env?.tailscale.version ? `v${env.tailscale.version}` : "")}">TS: ${escapeHtml(tsOk ? t("status.ready") : t("status.needs_login"))}</span>`
           }
@@ -2740,7 +2991,13 @@ function renderEnvOverviewCards(): string {
               ? `<button type="button" class="badge badge-warn chip-link" data-nav="wizard" title="${escapeHtml(`${state.companionUpdates.rustdesk.currentVersion ?? "?"} → ${state.companionUpdates.rustdesk.latestVersion}`)}">${escapeHtml(t("settings.env.chip_update_avail", { name: "RD" }))}</button>`
               : `<span class="badge ${rdOk ? "badge-ok" : "badge-warn"}" title="${escapeHtml(env?.rustdesk.version ? `v${env.rustdesk.version}` : "")}">RD: ${escapeHtml(rdOk ? t("status.running") : t("status.stopped"))}</span>`
           }
-          <span class="badge ${portOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_port"))}: ${escapeHtml(portOk ? String(env?.rustdesk.directAccessPort ?? "") : t("status.not_listening"))}</span>
+          <span class="badge ${portOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_port"))}: ${escapeHtml(
+            selfHostedPrimary && env && !env.rustdesk.directIpEnabled
+              ? t("wizard.step4.direct_off_safe")
+              : portOk
+              ? String(env?.rustdesk.directAccessPort ?? "")
+              : t("status.not_listening")
+          )}</span>
           <span class="badge ${fw.badgeClass}">${escapeHtml(fw.label)}</span>
           <span class="badge ${pwdOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_pwd"))}: ${escapeHtml(pwdOk ? t("status.configured") : t("status.not_configured"))}</span>
           <span class="badge ${pwrOk ? "badge-ok" : "badge-warn"}">${escapeHtml(t("wizard.step4.check_power"))}: ${escapeHtml(pwrOk ? t("wizard.step4.power_ok") : "!")}</span>
@@ -2988,83 +3245,34 @@ function renderSettings(): string {
     sectionHtml = `
       <div class="panel-card">
         <h2 class="panel-title">${escapeHtml(t("settings.sec.general"))}</h2>
-        <div class="field" style="max-width:360px">
-          <label for="set-lang">${escapeHtml(t("settings.language"))}</label>
-          <div class="input-with-actions">
-            <select id="set-lang">${localeOptions}</select>
-            <button class="icon-btn icon-btn-bordered" data-action="open-locales" title="${escapeHtml(t("settings.btn_open_locales"))}" aria-label="${escapeHtml(t("settings.btn_open_locales"))}">${ICONS.folder}</button>
-            <button class="icon-btn icon-btn-bordered" data-action="reload-locales" title="${escapeHtml(t("settings.btn_reload_locales"))}" aria-label="${escapeHtml(t("settings.btn_reload_locales"))}">${ICONS.reload}</button>
-          </div>
+        <div class="input-with-actions" style="max-width:360px">
+          <select id="set-lang" aria-label="${escapeHtml(t("settings.language"))}">${localeOptions}</select>
+          <button class="icon-btn icon-btn-bordered" data-action="open-locales" title="${escapeHtml(t("settings.btn_open_locales"))}" aria-label="${escapeHtml(t("settings.btn_open_locales"))}">${ICONS.folder}</button>
+          <button class="icon-btn icon-btn-bordered" data-action="reload-locales" title="${escapeHtml(t("settings.btn_reload_locales"))}" aria-label="${escapeHtml(t("settings.btn_reload_locales"))}">${ICONS.reload}</button>
         </div>
-        <label class="check-row">
-          <input type="checkbox" id="set-autostart" ${state.autostart ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.autostart"))}</span>
-        </label>
-        <label class="check-row">
-          <input type="checkbox" id="set-close-tray" ${state.config.closeToTray ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.close_to_tray"))}</span>
-        </label>
+        <div class="check-matrix-grid">
+          <label class="check-row" style="margin:0">
+            <input type="checkbox" id="set-autostart" ${state.autostart ? "checked" : ""} />
+            <span>${escapeHtml(t("settings.autostart"))}</span>
+          </label>
+          <label class="check-row" style="margin:0">
+            <input type="checkbox" id="set-close-tray" ${state.config.closeToTray ? "checked" : ""} />
+            <span>${escapeHtml(t("settings.close_to_tray"))}</span>
+          </label>
+          <label class="check-row" style="margin:0">
+            <input type="checkbox" id="set-auto-ping" ${state.config.autoPingOnOpen ? "checked" : ""} />
+            <span>${escapeHtml(t("settings.auto_ping"))}</span>
+          </label>
+          <label class="check-row" style="margin:0">
+            <input type="checkbox" id="set-show-tips" ${state.config.showStartupTips ? "checked" : ""} />
+            <span>${escapeHtml(t("settings.show_tips"))}</span>
+          </label>
+        </div>
         ${
           state.runtime && !state.runtime.traySupported
             ? `<div class="banner banner-warn" style="padding:7px 11px;font-size:12px"><span>${escapeHtml(t("settings.tray_unavailable_hint"))}</span></div>`
             : ""
         }
-        <label class="check-row">
-          <input type="checkbox" id="set-auto-ping" ${state.config.autoPingOnOpen ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.auto_ping"))}</span>
-        </label>
-        <label class="check-row">
-          <input type="checkbox" id="set-show-tips" ${state.config.showStartupTips ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.show_tips"))}</span>
-        </label>
-      </div>
-    `;
-  } else if (sec === "appearance") {
-    sectionHtml = `
-      <div class="panel-card">
-        <h2 class="panel-title">${escapeHtml(t("settings.sec.appearance"))}</h2>
-        <div class="form-grid">
-          <div class="field">
-            <label for="set-theme">${escapeHtml(t("settings.theme"))}</label>
-            <select id="set-theme">
-              <option value="system" ${state.config.theme === "system" ? "selected" : ""}>${escapeHtml(t("settings.theme.system"))}</option>
-              <option value="dark" ${state.config.theme === "dark" ? "selected" : ""}>${escapeHtml(t("settings.theme.dark"))}</option>
-              <option value="light" ${state.config.theme === "light" ? "selected" : ""}>${escapeHtml(t("settings.theme.light"))}</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="set-term-font">${escapeHtml(t("settings.terminal_font_size"))}</label>
-            <input id="set-term-font" type="number" min="10" max="24" value="${state.config.terminalFontSize || 13}" />
-          </div>
-        </div>
-        <label class="check-row">
-          <input type="checkbox" id="set-sidebar-collapsed" ${state.config.sidebarCollapsed ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.sidebar_collapsed_default"))}</span>
-        </label>
-      </div>
-    `;
-  } else if (sec === "environment") {
-    sectionHtml = `
-      ${renderEnvOverviewCards()}
-      <div class="panel-card">
-        <h2 class="panel-title">${escapeHtml(t("settings.env.conn_title"))}</h2>
-        <div class="form-grid">
-          <div class="field">
-            <label for="set-port">${escapeHtml(t("settings.default_port"))}</label>
-            <input id="set-port" type="number" min="1" max="65535" value="${state.config.defaultPort}" />
-          </div>
-          <div class="field">
-            <label for="set-conn-mode">${escapeHtml(t("settings.connection_mode"))}</label>
-            <select id="set-conn-mode">
-              <option value="tailscaleDirect" ${state.config.connectionMode === "tailscaleDirect" ? "selected" : ""}>${escapeHtml(t("settings.mode.direct"))}</option>
-              <option value="selfHostedPublic" ${state.config.connectionMode === "selfHostedPublic" ? "selected" : ""}>${escapeHtml(t("settings.mode.self_hosted"))}</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="set-rd-path">${escapeHtml(t("settings.custom_rustdesk_path"))}</label>
-          <input id="set-rd-path" type="text" placeholder="${escapeHtml(t("settings.custom_rustdesk_placeholder"))}" value="${escapeHtml(state.config.customRustdeskPath ?? "")}" />
-        </div>
         <div class="form-grid">
           <div class="field">
             <label for="set-ext-editor">${escapeHtml(t("settings.external_editor"))}</label>
@@ -3099,6 +3307,113 @@ function renderSettings(): string {
             <input id="set-ext-editor-path" type="text" placeholder="${escapeHtml(t("settings.ext_editor.custom_placeholder"))}" value="${escapeHtml(state.config.externalEditorPath ?? "")}" />
           </div>
         </div>
+      </div>
+    `;
+  } else if (sec === "appearance") {
+    sectionHtml = `
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("settings.sec.appearance"))}</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="set-theme">${escapeHtml(t("settings.theme"))}</label>
+            <select id="set-theme">
+              <option value="system" ${state.config.theme === "system" ? "selected" : ""}>${escapeHtml(t("settings.theme.system"))}</option>
+              <option value="dark" ${state.config.theme === "dark" ? "selected" : ""}>${escapeHtml(t("settings.theme.dark"))}</option>
+              <option value="light" ${state.config.theme === "light" ? "selected" : ""}>${escapeHtml(t("settings.theme.light"))}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="set-term-font">${escapeHtml(t("settings.terminal_font_size"))}</label>
+            <input id="set-term-font" type="number" min="10" max="24" value="${state.config.terminalFontSize || 13}" />
+          </div>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="set-sidebar-collapsed" ${state.config.sidebarCollapsed ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.sidebar_collapsed_default"))}</span>
+        </label>
+      </div>
+    `;
+  } else if (sec === "environment") {
+    const envNow = state.overview;
+    const privacyCardHtml =
+      envNow?.os === "windows"
+        ? `<div class="panel-card">
+            <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+            <p class="panel-desc">${escapeHtml(t("settings.env.privacy_card_desc"))}</p>
+            <div class="form-grid" style="align-items:end">
+              <div class="field">
+                <label for="set-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
+                <select id="set-privacy-mode">
+                  <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
+                  <option value="overlay" ${state.wizardPrivacyMode === "overlay" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_overlay"))}</option>
+                  <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_black"))}</option>
+                </select>
+              </div>
+              <div class="toolbar" style="gap:8px">
+                <button type="button" class="btn btn-primary btn-sm" data-action="apply-privacy-mode" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "apply-privacy-mode", t("settings.env.privacy_btn_apply"))}</button>
+                ${
+                  state.wizardPrivacyMode === "black"
+                    ? `<span class="badge ${envNow.rustdesk.virtualDisplayDriverInstalled ? "badge-ok" : "badge-warn"}">${escapeHtml(
+                        envNow.rustdesk.virtualDisplayDriverInstalled
+                          ? t("wizard.step3.vdd_ready")
+                          : t("wizard.step3.vdd_missing")
+                      )}</span>
+                      ${
+                        !envNow.rustdesk.virtualDisplayDriverInstalled
+                          ? `<button type="button" class="btn btn-sm" data-action="install-vdd" ${
+                              state.busy || !envNow.rustdesk.virtualDisplayInfAvailable ? "disabled" : ""
+                            }>${btnContent(state.activeAction === "install-vdd", t("wizard.step3.vdd_btn_install"))}</button>`
+                          : ""
+                      }`
+                    : ""
+                }
+              </div>
+            </div>
+            ${
+              state.wizardPrivacyMode === "black"
+                ? `<div class="card-sub" style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("wizard.step3.vdd_hint"))}</div>`
+                : ""
+            }
+          </div>`
+        : envNow?.os === "macos"
+        ? `<div class="panel-card">
+            <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+            <p class="panel-desc">${escapeHtml(t("settings.env.privacy_card_desc"))}</p>
+            <div class="form-grid" style="align-items:end">
+              <div class="field">
+                <label for="set-privacy-mode">${escapeHtml(t("wizard.step3.privacy_label"))}</label>
+                <select id="set-privacy-mode">
+                  <option value="off" ${state.wizardPrivacyMode === "off" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_off"))}</option>
+                  <option value="black" ${state.wizardPrivacyMode === "black" ? "selected" : ""}>${escapeHtml(t("wizard.step3.privacy_mac_on"))}</option>
+                </select>
+              </div>
+              <div class="toolbar">
+                <button type="button" class="btn btn-primary btn-sm" data-action="apply-privacy-mode" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "apply-privacy-mode", t("settings.env.privacy_btn_apply"))}</button>
+              </div>
+            </div>
+          </div>`
+        : `<div class="panel-card">
+            <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
+            <p class="panel-desc" style="margin:0">${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}</p>
+          </div>`;
+
+    sectionHtml = `
+      ${renderEnvOverviewCards()}
+      <div class="panel-card">
+        <h2 class="panel-title">${escapeHtml(t("settings.env.conn_title"))}</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="set-port">${escapeHtml(t("settings.default_port"))}</label>
+            <input id="set-port" type="number" min="1" max="65535" value="${state.config.defaultPort}" />
+          </div>
+          <div class="field">
+            <label for="set-conn-mode">${escapeHtml(t("settings.connection_mode"))}</label>
+            <select id="set-conn-mode">
+              <option value="tailscaleDirect" ${state.config.connectionMode === "tailscaleDirect" ? "selected" : ""}>${escapeHtml(t("settings.mode.direct"))}</option>
+              <option value="selfHostedPublic" ${state.config.connectionMode === "selfHostedPublic" ? "selected" : ""}>${escapeHtml(t("settings.mode.self_hosted"))}</option>
+            </select>
+          </div>
+        </div>
         <div class="field">
           <label for="set-rdp-quality">${escapeHtml(t("settings.rdp_quality"))}</label>
           <select id="set-rdp-quality">
@@ -3129,6 +3444,7 @@ function renderSettings(): string {
             .join("")}
         </div>
       </div>
+      ${privacyCardHtml}
       <div class="service-cards-grid">
         ${renderOpenSshCard()}
         ${renderRdpServerCard()}
@@ -3167,7 +3483,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.2")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.3")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3295,6 +3611,73 @@ function renderVaultModal(): string {
             <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
               <button type="button" class="btn" data-vault-action="close-modal">${escapeHtml(t("term.btn_cancel"))}</button>
               <button type="submit" class="btn btn-primary">${escapeHtml(t("term.btn_save"))}</button>
+            </div>
+          </form>
+        </div>
+      </div>`;
+  }
+
+  if (m === "exportBackup") {
+    return `
+      <div class="modal-backdrop" id="vault-modal-backdrop">
+        <div class="modal-dialog" style="width:min(440px,calc(100vw - 32px))">
+          <div class="modal-head">
+            <h3 class="modal-title">${escapeHtml(t("vault.export_modal_title"))}</h3>
+            <button class="icon-btn" data-vault-action="close-modal">×</button>
+          </div>
+          <form class="modal-body" id="vault-export-form">
+            <p class="panel-desc" style="margin:0">${escapeHtml(t("vault.backup_desc"))}</p>
+            <div class="field">
+              <label>${escapeHtml(t("vault.backup_pwd_label"))}</label>
+              <div class="eye-input-wrap">
+                <input id="vb-pwd" type="password" minlength="6" required placeholder="${escapeHtml(t("vault.backup_pwd_placeholder"))}" autocomplete="new-password" />
+                <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vb-pwd">${ICONS.eye}</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("vault.backup_pwd_confirm"))}</label>
+              <div class="eye-input-wrap">
+                <input id="vb-pwd2" type="password" minlength="6" required autocomplete="new-password" />
+                <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vb-pwd2">${ICONS.eye}</button>
+              </div>
+            </div>
+            ${errHtml}
+            <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+              <button type="button" class="btn" data-vault-action="close-modal">${escapeHtml(t("term.btn_cancel"))}</button>
+              <button type="submit" class="btn btn-primary">${escapeHtml(t("vault.btn_export_backup"))}</button>
+            </div>
+          </form>
+        </div>
+      </div>`;
+  }
+
+  if (m === "importBackup") {
+    return `
+      <div class="modal-backdrop" id="vault-modal-backdrop">
+        <div class="modal-dialog" style="width:min(460px,calc(100vw - 32px))">
+          <div class="modal-head">
+            <h3 class="modal-title">${escapeHtml(t("vault.import_modal_title"))}</h3>
+            <button class="icon-btn" data-vault-action="close-modal">×</button>
+          </div>
+          <form class="modal-body" id="vault-import-form">
+            <div class="field">
+              <label>${escapeHtml(t("vault.backup_file_label"))}</label>
+              <div class="input-with-actions">
+                <input id="vb-path" class="mono" type="text" required value="${escapeHtml(state.vaultBackupPath)}" placeholder="rustdesk-tailscale-vault.rtvault" />
+                <button type="button" class="btn btn-sm" data-vault-action="pick-import-file">${escapeHtml(t("vault.backup_pick_file"))}</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("vault.backup_pwd_label"))}</label>
+              <div class="eye-input-wrap">
+                <input id="vb-imp-pwd" type="password" required autocomplete="current-password" />
+                <button type="button" class="icon-btn icon-btn-bordered" data-main-eye="vb-imp-pwd">${ICONS.eye}</button>
+              </div>
+            </div>
+            ${errHtml}
+            <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
+              <button type="button" class="btn" data-vault-action="close-modal">${escapeHtml(t("term.btn_cancel"))}</button>
+              <button type="submit" class="btn btn-primary">${escapeHtml(t("vault.btn_import_backup"))}</button>
             </div>
           </form>
         </div>
@@ -3693,8 +4076,12 @@ function ensureLayoutShell() {
       }),
       getPeerProbe: (ip) => state.probeMap[ip],
       getEndpointProbe: (host, port) => state.endpointProbeMap[`${host}:${port}`],
+      getEndpointProbeDetail: (host, port) => state.endpointLatencyMap[`${host}:${port}`],
       onProbeEndpoints: () => {
         void probeCustomEndpoints();
+      },
+      onProbeSpecificEndpoints: async (endpoints) => {
+        await probeSpecificEndpoints(endpoints);
       },
       getHostAlias: (key) => getHostAlias(key),
       getHostDisplayName: (key, fallback) => getHostDisplayName(key, fallback),
@@ -3883,16 +4270,27 @@ function renderSidebar() {
   const collapsed = state.sidebarCollapsed;
   layoutEl.classList.toggle("collapsed", collapsed);
 
+  const selfHostedPrimary = isSelfHostedPrimary(env);
+  const sc = env?.rustdesk.serverConfig;
+  const hbbsOk = Boolean(sc?.hasSelfHosted && sc.key && sc.key.trim());
   const footerHtml = collapsed
     ? `
       <div class="compact-status-row">
-        <div class="ring-chip ${env ? (tsOk ? "ring-ok" : "ring-err") : ""}" title="Tailscale: ${escapeHtml(env?.tailscale.localIp ?? t("status.offline"))}">TS</div>
+        ${
+          selfHostedPrimary && !tsOk
+            ? `<div class="ring-chip ${env ? (sc?.hasSelfHosted ? (hbbsOk ? "ring-ok" : "ring-warn") : "ring-err") : ""}" title="${escapeHtml(t("status.self_hosted_node"))}: ${escapeHtml(sc?.customRendezvousServer ?? sc?.rendezvousServer ?? t("status.self_hosted_unset"))}">${escapeHtml(t("status.hbbs_short"))}</div>`
+            : `<div class="ring-chip ${env ? (tsOk ? "ring-ok" : "ring-err") : ""}" title="Tailscale: ${escapeHtml(env?.tailscale.localIp ?? t("status.offline"))}">TS</div>`
+        }
         <div class="ring-chip ${env ? (rdOk ? "ring-ok" : "ring-err") : ""}" title="RustDesk: ${escapeHtml(rdOk ? t("status.running") : t("status.stopped"))}">RD</div>
         <button class="lang-short-btn" data-action="cycle-lang" title="${escapeHtml(activeLocale?.nativeName ?? activeLocCode)}">${escapeHtml(shortLang)}</button>
       </div>
     `
     : `
-      <div class="mini-stat ${env ? (tsOk ? "ring-ok" : "ring-err") : ""}"><span>${escapeHtml(t("status.tailscale"))}</span>${tsQuick}</div>
+      ${
+        selfHostedPrimary && !tsOk
+          ? `<div class="mini-stat ${env ? (sc?.hasSelfHosted ? (hbbsOk ? "ring-ok" : "ring-warn") : "ring-err") : ""}"><span>${escapeHtml(t("status.self_hosted_node"))}</span><span class="badge ${sc?.hasSelfHosted ? (hbbsOk ? "badge-ok" : "badge-warn") : "badge-err"}">${escapeHtml(sc?.hasSelfHosted ? (hbbsOk ? t("status.ready") : t("status.self_hosted_no_key")) : t("status.self_hosted_unset"))}</span></div>`
+          : `<div class="mini-stat ${env ? (tsOk ? "ring-ok" : "ring-err") : ""}"><span>${escapeHtml(t("status.tailscale"))}</span>${tsQuick}</div>`
+      }
       <div class="mini-stat ${env ? (rdOk ? "ring-ok" : "ring-err") : ""}"><span>${escapeHtml(t("status.rustdesk"))}</span>${rdQuick}</div>
       <select id="quick-lang" aria-label="Language">${quickLangOpts}</select>
     `;
@@ -3903,7 +4301,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.2")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.3")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -4268,16 +4666,13 @@ function bindEvents() {
 
   const setConnMode = document.getElementById("set-conn-mode") as HTMLSelectElement | null;
   setConnMode?.addEventListener("change", async () => {
+    const next = setConnMode.value as ConnectionMode;
     await saveConfig(
-      { ...state.config, connectionMode: setConnMode.value as ConnectionMode },
+      { ...state.config, connectionMode: next },
       true
     );
-  });
-
-  const setRdPath = document.getElementById("set-rd-path") as HTMLInputElement | null;
-  setRdPath?.addEventListener("change", async () => {
-    await saveConfig({ ...state.config, customRustdeskPath: setRdPath.value.trim() }, true);
-    await refreshAll(false);
+    state.wizardNetMode = next === "selfHostedPublic" ? "selfHosted" : "tailscale";
+    render();
   });
 
   const diagIncludeCustom = document.getElementById("diag-include-custom-hosts") as HTMLInputElement | null;
@@ -4901,6 +5296,22 @@ function bindEvents() {
       } else if (act === "open-disable-master") {
         state.vaultModal = "disableMaster";
         render();
+      } else if (act === "open-export-backup") {
+        state.vaultError = "";
+        state.vaultModal = "exportBackup";
+        render();
+      } else if (act === "open-import-backup") {
+        state.vaultError = "";
+        state.vaultBackupPath = "";
+        state.vaultModal = "importBackup";
+        render();
+      } else if (act === "pick-import-file") {
+        const picked = await invoke<string | null>("pick_vault_backup_open_path");
+        if (picked) {
+          state.vaultBackupPath = picked;
+          const inp = document.getElementById("vb-path") as HTMLInputElement | null;
+          if (inp) inp.value = picked;
+        }
       } else if (act === "lock") {
         try {
           state.vault = await invoke<VaultSnapshot>("vault_lock");
@@ -5078,7 +5489,110 @@ function bindEvents() {
     }
   });
 
+  document.getElementById("vault-export-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const p1 = (document.getElementById("vb-pwd") as HTMLInputElement | null)?.value ?? "";
+    const p2 = (document.getElementById("vb-pwd2") as HTMLInputElement | null)?.value ?? "";
+    if (p1.length < 6) {
+      state.vaultError = "Backup password must be at least 6 characters.";
+      render();
+      return;
+    }
+    if (p1 !== p2) {
+      state.vaultError = "Passwords do not match.";
+      render();
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const dest = await invoke<string | null>("pick_vault_backup_save_path", {
+      defaultName: `rustdesk-tailscale-vault-${stamp}.rtvault`,
+    });
+    if (!dest) return;
+    try {
+      const saved = await invoke<string>("vault_export_backup", {
+        password: p1,
+        destPath: dest,
+      });
+      state.vaultModal = null;
+      state.vaultError = "";
+      showToast(t("vault.backup_exported", { path: saved }));
+      render();
+    } catch (err) {
+      state.vaultError = String(err);
+      render();
+    }
+  });
+
+  document.getElementById("vault-import-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const srcPath = (document.getElementById("vb-path") as HTMLInputElement | null)?.value.trim() ?? "";
+    const pwd = (document.getElementById("vb-imp-pwd") as HTMLInputElement | null)?.value ?? "";
+    if (!srcPath || !pwd) return;
+    try {
+      const res = await invoke<{
+        snapshot: VaultSnapshot;
+        addedCredentials: number;
+        addedDeviceKeys: number;
+        addedSessions: number;
+      }>("vault_import_backup", {
+        password: pwd,
+        srcPath,
+      });
+      state.vault = res.snapshot;
+      const cfg = await invoke<AppConfig>("get_app_config");
+      state.config = { ...state.config, peerAliases: cfg.peerAliases ?? {} };
+      state.vaultModal = null;
+      state.vaultBackupPath = "";
+      state.vaultError = "";
+      void probeCustomEndpoints();
+      showToast(
+        t("vault.backup_imported", {
+          creds: res.addedCredentials,
+          keys: res.addedDeviceKeys,
+          sessions: res.addedSessions,
+        })
+      );
+      render();
+    } catch (err) {
+      state.vaultError = String(err);
+      render();
+    }
+  });
+
   // Wizard input bindings
+  document.querySelectorAll<HTMLInputElement>("input[name='wiz-net-mode']").forEach((radio) => {
+    radio.addEventListener("change", () => {
+      const next = radio.value as "tailscale" | "selfHosted" | "preserve";
+      state.wizardNetMode = next;
+      if (next === "selfHosted") {
+        state.wizardServerMode = "update";
+        state.wizardEnableDirect = false;
+        state.wizardStrictFw = false;
+      } else if (next === "tailscale") {
+        state.wizardServerMode = state.wizardClearSelfHosted ? "clear" : "preserve";
+        state.wizardEnableDirect = true;
+        state.wizardStrictFw = true;
+      } else {
+        state.wizardServerMode = "preserve";
+      }
+      render();
+    });
+  });
+  const wizClearSh = document.getElementById("wiz-clear-self-hosted") as HTMLInputElement | null;
+  wizClearSh?.addEventListener("change", () => {
+    state.wizardClearSelfHosted = wizClearSh.checked;
+    state.wizardServerMode = wizClearSh.checked ? "clear" : "preserve";
+  });
+  const wizRdCustomPath = document.getElementById("wiz-rd-custom-path") as HTMLInputElement | null;
+  wizRdCustomPath?.addEventListener("input", () => (state.wizardRdPathDraft = wizRdCustomPath.value));
+
+  const setPrivacy = document.getElementById("set-privacy-mode") as HTMLSelectElement | null;
+  setPrivacy?.addEventListener("change", () => {
+    const val = setPrivacy.value;
+    state.wizardPrivacyMode = val === "overlay" || val === "black" ? val : "off";
+    render();
+  });
+
   const wizDirect = document.getElementById("wiz-enable-direct") as HTMLInputElement | null;
   wizDirect?.addEventListener("change", () => (state.wizardEnableDirect = wizDirect.checked));
 
@@ -5438,6 +5952,153 @@ function bindEvents() {
         }
         return;
       }
+      if (action === "retest-hbbs") {
+        await probeSelfHostedEndpoints();
+        return;
+      }
+      if (action === "toggle-wiz-rd-path") {
+        state.wizardShowRdPathEdit = !state.wizardShowRdPathEdit;
+        state.wizardRdPathDraft = state.config.customRustdeskPath ?? "";
+        render();
+        return;
+      }
+      if (action === "save-wiz-rd-path") {
+        await saveConfig({ ...state.config, customRustdeskPath: state.wizardRdPathDraft.trim() }, true);
+        state.wizardShowRdPathEdit = false;
+        await refreshAll(false);
+        return;
+      }
+      if (action === "reset-wiz-rd-path") {
+        state.wizardRdPathDraft = "";
+        await saveConfig({ ...state.config, customRustdeskPath: "" }, true);
+        state.wizardShowRdPathEdit = false;
+        await refreshAll(false);
+        return;
+      }
+      if (action === "apply-privacy-mode") {
+        const envNow = state.overview;
+        const port = envNow?.rustdesk.directAccessPort ?? state.config.defaultPort ?? 21118;
+        const opts: RustDeskDeployOptions = {
+          enableDirectIp: envNow?.rustdesk.directIpEnabled ?? state.wizardEnableDirect,
+          directPort: port,
+          applyTailscaleFirewall: false,
+          disableBroadFirewallRules: false,
+          serverConfigAction: { type: "preserve" },
+          allowRemoteConfigModification: null,
+          verificationMethod: null,
+          permanentPassword: null,
+          enablePrivacyMode: state.wizardPrivacyMode !== "off",
+          privacyModeImpl:
+            state.wizardPrivacyMode === "overlay"
+              ? "privacy_mode_impl_exclude_from_capture"
+              : state.wizardPrivacyMode === "black" && envNow?.os === "windows"
+              ? "privacy_mode_impl_virtual_display"
+              : null,
+        };
+        state.busy = true;
+        state.activeAction = "apply-privacy-mode";
+        render();
+        try {
+          const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
+          await handleActionResult(res);
+        } finally {
+          state.busy = false;
+          state.activeAction = null;
+          render();
+        }
+        return;
+      }
+      if (action === "deploy-rd-server") {
+        const envNow = state.overview;
+        const port = envNow?.rustdesk.directAccessPort ?? state.wizardPort ?? state.config.defaultPort ?? 21118;
+        let serverConfigAction: ServerConfigAction = { type: "preserve" };
+        let nextMode: ConnectionMode = state.config.connectionMode;
+        if (state.wizardNetMode === "selfHosted") {
+          serverConfigAction = {
+            type: "update",
+            data: {
+              customRendezvousServer: state.wizardIdServer,
+              relayServer: state.wizardRelayServer,
+              apiServer: state.wizardApiServer,
+              key: state.wizardKey,
+            },
+          };
+          nextMode = "selfHostedPublic";
+        } else if (state.wizardNetMode === "tailscale" && state.wizardClearSelfHosted) {
+          serverConfigAction = { type: "clearToDefault" };
+          nextMode = "tailscaleDirect";
+        } else if (state.wizardNetMode === "tailscale") {
+          nextMode = "tailscaleDirect";
+        }
+        const opts: RustDeskDeployOptions = {
+          enableDirectIp:
+            state.wizardNetMode === "selfHosted"
+              ? false
+              : envNow?.rustdesk.directIpEnabled ?? state.wizardEnableDirect,
+          directPort: port,
+          applyTailscaleFirewall: false,
+          disableBroadFirewallRules: false,
+          serverConfigAction,
+          allowRemoteConfigModification: null,
+          verificationMethod: null,
+          permanentPassword: null,
+          enablePrivacyMode: null,
+          privacyModeImpl: null,
+        };
+        state.busy = true;
+        state.activeAction = "deploy-rd-server";
+        render();
+        showToast(t("msg.deploy_running"));
+        try {
+          const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
+          if (res.success && state.config.connectionMode !== nextMode) {
+            await saveConfig({ ...state.config, connectionMode: nextMode });
+          }
+          await handleActionResult(res);
+        } finally {
+          state.busy = false;
+          state.activeAction = null;
+          render();
+        }
+        return;
+      }
+      if (action === "deploy-rd-security") {
+        const pwdRaw = state.wizardPermanentPassword;
+        if (pwdRaw.length > 0 && !validatePermanentPassword(pwdRaw)) {
+          showToast(t("msg.error_invalid_password"), true);
+          return;
+        }
+        const envNow = state.overview;
+        const port = envNow?.rustdesk.directAccessPort ?? state.wizardPort ?? state.config.defaultPort ?? 21118;
+        const opts: RustDeskDeployOptions = {
+          enableDirectIp: envNow?.rustdesk.directIpEnabled ?? state.wizardEnableDirect,
+          directPort: port,
+          applyTailscaleFirewall: false,
+          disableBroadFirewallRules: false,
+          serverConfigAction: { type: "preserve" },
+          allowRemoteConfigModification: state.wizardAllowRemoteCfg,
+          verificationMethod: state.wizardVerificationMethod || null,
+          permanentPassword: pwdRaw.length > 0 ? pwdRaw : null,
+          enablePrivacyMode: null,
+          privacyModeImpl: null,
+        };
+        state.busy = true;
+        state.activeAction = "deploy-rd-security";
+        render();
+        showToast(t("msg.deploy_running"));
+        try {
+          const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
+          if (res.success) {
+            state.wizardPermanentPassword = "";
+          }
+          await handleActionResult(res);
+        } finally {
+          state.busy = false;
+          state.activeAction = null;
+          render();
+        }
+        return;
+      }
       if (action === "install-vdd") {
         state.busy = true;
         state.activeAction = "install-vdd";
@@ -5476,7 +6137,7 @@ function bindEvents() {
           return;
         }
         let serverConfigAction: ServerConfigAction;
-        if (state.wizardServerMode === "update") {
+        if (state.wizardNetMode === "selfHosted") {
           serverConfigAction = {
             type: "update",
             data: {
@@ -5486,7 +6147,7 @@ function bindEvents() {
               key: state.wizardKey,
             },
           };
-        } else if (state.wizardServerMode === "clear") {
+        } else if (state.wizardNetMode === "tailscale" && state.wizardClearSelfHosted) {
           serverConfigAction = { type: "clearToDefault" };
         } else {
           serverConfigAction = { type: "preserve" };
@@ -5506,13 +6167,8 @@ function bindEvents() {
           allowRemoteConfigModification: state.wizardAllowRemoteCfg,
           verificationMethod: state.wizardVerificationMethod || null,
           permanentPassword: pwdRaw.length > 0 ? pwdRaw : null,
-          enablePrivacyMode: state.wizardPrivacyMode !== "off",
-          privacyModeImpl:
-            state.wizardPrivacyMode === "overlay"
-              ? "privacy_mode_impl_exclude_from_capture"
-              : state.wizardPrivacyMode === "black" && state.overview?.os === "windows"
-              ? "privacy_mode_impl_virtual_display"
-              : null,
+          enablePrivacyMode: null,
+          privacyModeImpl: null,
         };
 
         state.busy = true;
@@ -5523,8 +6179,14 @@ function bindEvents() {
           const res = await invoke<ActionResult>("deploy_rustdesk_config", { opts });
           if (res.success) {
             state.wizardPermanentPassword = "";
-            if (state.config.defaultPort !== port) {
-              await saveConfig({ ...state.config, defaultPort: port });
+            const nextMode: ConnectionMode =
+              state.wizardNetMode === "selfHosted"
+                ? "selfHostedPublic"
+                : state.wizardNetMode === "tailscale"
+                ? "tailscaleDirect"
+                : state.config.connectionMode;
+            if (state.config.defaultPort !== port || state.config.connectionMode !== nextMode) {
+              await saveConfig({ ...state.config, defaultPort: port, connectionMode: nextMode });
             }
           }
           await handleActionResult(res);

@@ -455,11 +455,41 @@ domain:tailscale.io
     }
 }
 
+pub fn infer_os_from_ssh_banner(banner: &str) -> Option<String> {
+    let first_line = banner.lines().next().unwrap_or("").trim();
+    if !first_line.starts_with("SSH-") {
+        return None;
+    }
+    let low = first_line.to_ascii_lowercase();
+    if low.contains("windows") {
+        return Some("windows".to_string());
+    }
+    if [
+        "ubuntu", "debian", "raspbian", "centos", "rhel", "red hat", "fedora", "alpine", "arch",
+        "suse", "gentoo", "kali", "linux", "dropbear",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+    {
+        return Some("linux".to_string());
+    }
+    if ["apple", "macos", "darwin"]
+        .iter()
+        .any(|kw| low.contains(kw))
+    {
+        return Some("macos".to_string());
+    }
+    None
+}
+
 pub async fn tcp_port_probe(ip: &str, port: u16) -> crate::models::TcpEndpointProbeResult {
+    use tokio::io::AsyncReadExt;
+
     if port == 0 || ip.trim().is_empty() {
         return crate::models::TcpEndpointProbeResult {
             open: false,
             latency_ms: None,
+            os_hint: None,
         };
     }
     let addr = if ip.contains(':') && !ip.starts_with('[') {
@@ -468,23 +498,33 @@ pub async fn tcp_port_probe(ip: &str, port: u16) -> crate::models::TcpEndpointPr
         format!("{}:{}", ip.trim(), port)
     };
     let started = std::time::Instant::now();
-    let ok = tokio::time::timeout(
+    let conn = tokio::time::timeout(
         Duration::from_millis(1500),
         tokio::net::TcpStream::connect(&addr),
     )
-    .await
-    .map(|r| r.is_ok())
-    .unwrap_or(false);
-    if ok {
+    .await;
+    if let Ok(Ok(mut stream)) = conn {
         let ms = started.elapsed().as_millis().max(1) as u64;
+        let mut buf = [0u8; 128];
+        let os_hint = tokio::time::timeout(Duration::from_millis(180), stream.read(&mut buf))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .filter(|&n| n > 0)
+            .and_then(|n| {
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                infer_os_from_ssh_banner(&raw)
+            });
         crate::models::TcpEndpointProbeResult {
             open: true,
             latency_ms: Some(ms),
+            os_hint,
         }
     } else {
         crate::models::TcpEndpointProbeResult {
             open: false,
             latency_ms: None,
+            os_hint: None,
         }
     }
 }
@@ -710,5 +750,25 @@ End of search: 2 match(es) found.
         let roundtrip: crate::models::AppConfig = serde_json::from_str(&json).unwrap();
         assert!(!roundtrip.ssh_keepalive_enabled);
         assert_eq!(roundtrip.ssh_keepalive_interval_sec, 60);
+    }
+
+    #[test]
+    fn infers_os_from_ssh_banners() {
+        assert_eq!(
+            infer_os_from_ssh_banner("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n"),
+            Some("linux".to_string())
+        );
+        assert_eq!(
+            infer_os_from_ssh_banner("SSH-2.0-OpenSSH_for_Windows_9.5\r\n"),
+            Some("windows".to_string())
+        );
+        assert_eq!(
+            infer_os_from_ssh_banner("SSH-2.0-OpenSSH_9.6\r\n"),
+            None
+        );
+        assert_eq!(
+            infer_os_from_ssh_banner("HTTP/1.1 200 OK\r\n"),
+            None
+        );
     }
 }

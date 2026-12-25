@@ -248,6 +248,173 @@ pub fn pick_local_folder(initial_dir: Option<&str>) -> Option<String> {
     }
 }
 
+pub fn pick_save_file(default_name: Option<&str>, initial_dir: Option<&str>) -> Option<String> {
+    let fname = default_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rustdesk-tailscale-vault.rtvault");
+    #[cfg(target_os = "windows")]
+    {
+        let mut script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.SaveFileDialog; \
+             $d.Filter = 'RustDeskTailscale Vault Backup (*.rtvault)|*.rtvault|All Files (*.*)|*.*'; \
+             $d.DefaultExt = 'rtvault'; \
+             $d.AddExtension = $true; \
+             $d.OverwritePrompt = $true; \
+             $d.FileName = '{}'; ",
+            fname.replace('\'', "''")
+        );
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = init.replace('\'', "''");
+            script.push_str(&format!(
+                "if (Test-Path -LiteralPath '{0}') {{ $d.InitialDirectory = '{0}' }}; ",
+                escaped
+            ));
+        }
+        script.push_str(
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
+               [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+               Write-Output $d.FileName \
+             }",
+        );
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+        crate::tailscale::configure_hidden_command(&mut cmd);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut zenity = std::process::Command::new("zenity");
+        zenity.args([
+            "--file-selection",
+            "--save",
+            "--confirm-overwrite",
+            "--file-filter=*.rtvault",
+        ]);
+        let init_path = match initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(dir) => format!("{}/{}", dir.trim_end_matches('/'), fname),
+            None => fname.to_string(),
+        };
+        zenity.arg(format!("--filename={}", init_path));
+        if let Ok(out) = zenity.output() {
+            if out.status.success() {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !picked.is_empty() {
+                    return Some(picked);
+                }
+            }
+            return None;
+        }
+        let mut kdialog = std::process::Command::new("kdialog");
+        kdialog.args(["--getsavefilename", &init_path, "*.rtvault"]);
+        let out = kdialog.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "POSIX path of (choose file name default name \"{}\")",
+            fname.replace('"', "\\\"")
+        );
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+}
+
+pub fn pick_open_file(initial_dir: Option<&str>) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut script = String::from(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.OpenFileDialog; \
+             $d.Filter = 'RustDeskTailscale Vault Backup (*.rtvault)|*.rtvault|All Files (*.*)|*.*'; \
+             $d.CheckFileExists = $true; ",
+        );
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = init.replace('\'', "''");
+            script.push_str(&format!(
+                "if (Test-Path -LiteralPath '{0}') {{ $d.InitialDirectory = '{0}' }}; ",
+                escaped
+            ));
+        }
+        script.push_str(
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
+               [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+               Write-Output $d.FileName \
+             }",
+        );
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+        crate::tailscale::configure_hidden_command(&mut cmd);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut zenity = std::process::Command::new("zenity");
+        zenity.args(["--file-selection", "--file-filter=*.rtvault"]);
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            zenity.arg(format!("--filename={}/", init.trim_end_matches('/')));
+        }
+        if let Ok(out) = zenity.output() {
+            if out.status.success() {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !picked.is_empty() {
+                    return Some(picked);
+                }
+            }
+            return None;
+        }
+        let mut kdialog = std::process::Command::new("kdialog");
+        kdialog.arg("--getopenfilename");
+        if let Some(init) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            kdialog.arg(init);
+        } else {
+            kdialog.arg(".");
+        }
+        kdialog.arg("*.rtvault");
+        let out = kdialog.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args(["-e", "POSIX path of (choose file)"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

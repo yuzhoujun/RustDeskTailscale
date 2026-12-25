@@ -774,6 +774,8 @@ pub struct SavedSession {
     #[serde(default)]
     pub startup_shell: Option<String>,
     #[serde(default)]
+    pub os_hint: Option<String>,
+    #[serde(default)]
     pub updated_at: i64,
 }
 
@@ -971,9 +973,20 @@ pub struct TransferDefaultPref {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VaultImportResult {
+    pub snapshot: VaultSnapshot,
+    pub added_credentials: usize,
+    pub added_device_keys: usize,
+    pub added_sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TcpEndpointProbeResult {
     pub open: bool,
     pub latency_ms: Option<u64>,
+    #[serde(default)]
+    pub os_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

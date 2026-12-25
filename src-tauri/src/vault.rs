@@ -1,7 +1,7 @@
 use crate::config;
 use crate::models::{
     SaveCredentialInput, SaveDeviceKeyInput, SavedSession, VaultCredentialSummary,
-    VaultDeviceKeySummary, VaultLockPolicy, VaultSnapshot, VaultStatus,
+    VaultDeviceKeySummary, VaultImportResult, VaultLockPolicy, VaultSnapshot, VaultStatus,
 };
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -21,6 +21,31 @@ const MAX_LOCK_TIMEOUT_MINUTES: u32 = 43_200; // 30 days
 const VAULT_FILE: &str = "vault.enc";
 const SESSIONS_FILE: &str = "sessions.json";
 const MACHINE_KEY_FILE: &str = ".vault-machine-key";
+const VAULT_BACKUP_MAGIC: &str = "RTVAULT1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultBackupEnvelope {
+    magic: String,
+    version: u32,
+    exported_at: i64,
+    salt_b64: String,
+    nonce_b64: String,
+    ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultBackupPayload {
+    #[serde(default)]
+    credentials: Vec<CredentialRecord>,
+    #[serde(default)]
+    device_keys: Vec<DeviceKeyRecord>,
+    #[serde(default)]
+    sessions: Vec<SavedSession>,
+    #[serde(default)]
+    peer_aliases: std::collections::HashMap<String, String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VaultEnvelope {
@@ -1003,6 +1028,199 @@ impl VaultManager {
             .ok_or_else(|| "Saved device key not found.".to_string())?;
         Ok((rec.key_path.clone(), rec.passphrase.clone()))
     }
+
+    /// Exports an encrypted portable backup (`.rtvault`) protected by an explicit backup password.
+    /// Requires the vault to be fully UI-unlocked (`!ui_locked`).
+    pub fn export_backup_json(
+        &self,
+        backup_password: &str,
+        peer_aliases: std::collections::HashMap<String, String>,
+    ) -> Result<String, String> {
+        if backup_password.chars().count() < 6 {
+            return Err("Backup password must be at least 6 characters.".to_string());
+        }
+        let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
+        self.ensure_unlocked_state(&mut guard)?;
+        let st = guard.as_ref().unwrap();
+        let payload = VaultBackupPayload {
+            credentials: st.payload.credentials.clone(),
+            device_keys: st.payload.device_keys.clone(),
+            sessions: self.load_sessions_file(),
+            peer_aliases,
+        };
+        let json = serde_json::to_vec(&payload)
+            .map_err(|e| format!("Failed to serialize backup payload: {}", e))?;
+        let salt = random_bytes::<16>()?;
+        let nonce_bytes = random_bytes::<12>()?;
+        let key = derive_key(backup_password.as_bytes(), &salt)?;
+        let cipher = Aes256Gcm::new((&key).into());
+        let nonce = Nonce::from(nonce_bytes);
+        let ciphertext = cipher
+            .encrypt(&nonce, json.as_slice())
+            .map_err(|e| format!("Backup encryption failed: {}", e))?;
+        let env = VaultBackupEnvelope {
+            magic: VAULT_BACKUP_MAGIC.to_string(),
+            version: VAULT_VERSION,
+            exported_at: Utc::now().timestamp(),
+            salt_b64: BASE64.encode(salt),
+            nonce_b64: BASE64.encode(nonce_bytes),
+            ciphertext_b64: BASE64.encode(ciphertext),
+        };
+        serde_json::to_string_pretty(&env)
+            .map_err(|e| format!("Failed to serialize backup envelope: {}", e))
+    }
+
+    /// Decrypts and non-destructively merges a `.rtvault` backup into the current unlocked vault.
+    pub fn import_backup_json(
+        &self,
+        backup_password: &str,
+        raw_json: &str,
+    ) -> Result<(VaultImportResult, std::collections::HashMap<String, String>), String> {
+        let mut guard = self.state.lock().map_err(|_| "Vault lock poisoned.")?;
+        self.ensure_unlocked_state(&mut guard)?;
+        let clean = raw_json.trim_start_matches('\u{feff}');
+        let env: VaultBackupEnvelope = serde_json::from_str(clean)
+            .map_err(|_| "Invalid backup file format.".to_string())?;
+        if env.magic != VAULT_BACKUP_MAGIC {
+            return Err("Unrecognized backup file header.".to_string());
+        }
+        let salt_vec = BASE64
+            .decode(&env.salt_b64)
+            .map_err(|_| "Corrupted backup salt.".to_string())?;
+        if salt_vec.len() != 16 {
+            return Err("Invalid backup salt length.".to_string());
+        }
+        let nonce_vec = BASE64
+            .decode(&env.nonce_b64)
+            .map_err(|_| "Corrupted backup nonce.".to_string())?;
+        if nonce_vec.len() != 12 {
+            return Err("Invalid backup nonce length.".to_string());
+        }
+        let ciphertext = BASE64
+            .decode(&env.ciphertext_b64)
+            .map_err(|_| "Corrupted backup payload.".to_string())?;
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&salt_vec);
+        let mut nonce_bytes = [0u8; 12];
+        nonce_bytes.copy_from_slice(&nonce_vec);
+        let key = derive_key(backup_password.as_bytes(), &salt)?;
+        let cipher = Aes256Gcm::new((&key).into());
+        let plaintext = cipher
+            .decrypt(&Nonce::from(nonce_bytes), ciphertext.as_slice())
+            .map_err(|_| "Incorrect backup password or corrupted backup file.".to_string())?;
+        let imported: VaultBackupPayload = serde_json::from_slice(&plaintext)
+            .map_err(|_| "Corrupted backup contents.".to_string())?;
+
+        let now = Utc::now().timestamp();
+        let st = guard.as_mut().unwrap();
+
+        let mut cred_id_map = std::collections::HashMap::<String, String>::new();
+        let mut added_credentials = 0usize;
+        for mut cred in imported.credentials {
+            let old_id = cred.id.clone();
+            if let Some(existing) = st.payload.credentials.iter().find(|c| {
+                c.nickname.eq_ignore_ascii_case(&cred.nickname)
+                    && c.username == cred.username
+                    && c.password == cred.password
+            }) {
+                cred_id_map.insert(old_id, existing.id.clone());
+                continue;
+            }
+            if st.payload.credentials.iter().any(|c| {
+                c.nickname.eq_ignore_ascii_case(&cred.nickname) && c.username == cred.username
+            }) {
+                let base = cred.nickname.clone();
+                let mut n = 2usize;
+                loop {
+                    let cand = format!("{} ({})", base, n);
+                    if !st
+                        .payload
+                        .credentials
+                        .iter()
+                        .any(|c| c.nickname.eq_ignore_ascii_case(&cand))
+                    {
+                        cred.nickname = cand;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            let new_id = self.gen_id("cred");
+            cred.id = new_id.clone();
+            if cred.created_at == 0 {
+                cred.created_at = now;
+            }
+            cred.updated_at = now;
+            st.payload.credentials.push(cred);
+            cred_id_map.insert(old_id, new_id);
+            added_credentials += 1;
+        }
+
+        let mut key_id_map = std::collections::HashMap::<String, String>::new();
+        let mut added_device_keys = 0usize;
+        for mut dk in imported.device_keys {
+            let old_id = dk.id.clone();
+            if let Some(existing) = st.payload.device_keys.iter().find(|k| {
+                k.host == dk.host && k.username == dk.username && k.key_path == dk.key_path
+            }) {
+                key_id_map.insert(old_id, existing.id.clone());
+                continue;
+            }
+            let new_id = self.gen_id("dkey");
+            dk.id = new_id.clone();
+            dk.updated_at = now;
+            st.payload.device_keys.push(dk);
+            key_id_map.insert(old_id, new_id);
+            added_device_keys += 1;
+        }
+
+        let mut sessions = self.load_sessions_file();
+        let mut added_sessions = 0usize;
+        let mut sessions_dirty = false;
+        for mut sess in imported.sessions {
+            sess.credential_id = sess
+                .credential_id
+                .and_then(|old| cred_id_map.get(&old).cloned());
+            sess.device_key_id = sess
+                .device_key_id
+                .and_then(|old| key_id_map.get(&old).cloned());
+            if let Some(existing) = sessions.iter_mut().find(|s| {
+                s.protocol == sess.protocol
+                    && s.host == sess.host
+                    && s.port == sess.port
+                    && s.username == sess.username
+                    && s.hostname == sess.hostname
+                    && s.is_custom_host == sess.is_custom_host
+                    && s.linked_host == sess.linked_host
+            }) {
+                if existing.os_hint.is_none() && sess.os_hint.is_some() {
+                    existing.os_hint = sess.os_hint;
+                    sessions_dirty = true;
+                }
+                continue;
+            }
+            sess.id = self.gen_id("sess");
+            sess.updated_at = now;
+            sessions.push(sess);
+            added_sessions += 1;
+            sessions_dirty = true;
+        }
+
+        self.persist_locked(st)?;
+        if sessions_dirty {
+            self.write_sessions_file(&sessions)?;
+        }
+        let snapshot = self.build_snapshot(st);
+        Ok((
+            VaultImportResult {
+                snapshot,
+                added_credentials,
+                added_device_keys,
+                added_sessions,
+            },
+            imported.peer_aliases,
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -1190,6 +1408,7 @@ mod tests {
             is_custom_host: false,
             linked_host: None,
             startup_shell: None,
+            os_hint: None,
             updated_at: 0,
         })
         .unwrap();
@@ -1242,6 +1461,7 @@ mod tests {
                 is_custom_host: true,
                 linked_host: None,
                 startup_shell: None,
+                os_hint: None,
                 updated_at: 0,
             })
             .unwrap();
@@ -1336,5 +1556,70 @@ mod tests {
             .unwrap();
         assert_eq!(third.credentials.len(), 3);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backup_export_import_roundtrip_merges_and_rejects_wrong_password() {
+        let dir_a = temp_vault_dir("backup_a");
+        let dir_b = temp_vault_dir("backup_b");
+        let src = VaultManager::with_dir(dir_a.clone());
+        let snap = src
+            .save_credential(SaveCredentialInput {
+                id: None,
+                nickname: "demo-node".to_string(),
+                username: "alice".to_string(),
+                password: Some("Secret#123".to_string()),
+            })
+            .unwrap();
+        let cid = snap.credentials[0].id.clone();
+        src.save_session(SavedSession {
+            id: String::new(),
+            host: "198.51.100.10".to_string(),
+            hostname: "demo-node".to_string(),
+            protocol: "ssh".to_string(),
+            port: 2222,
+            username: "alice".to_string(),
+            label: "demo-node".to_string(),
+            auth_type: "password".to_string(),
+            credential_id: Some(cid),
+            device_key_id: None,
+            is_custom_host: true,
+            linked_host: None,
+            startup_shell: None,
+            os_hint: Some("linux".to_string()),
+            updated_at: 0,
+        })
+        .unwrap();
+
+        let mut aliases = std::collections::HashMap::new();
+        aliases.insert("demo-node".to_string(), "Lab Node".to_string());
+        let backup = src.export_backup_json("backup-pass-1", aliases).unwrap();
+        assert!(backup.contains("RTVAULT1"));
+        assert!(!backup.contains("Secret#123"));
+
+        let dst = VaultManager::with_dir(dir_b.clone());
+        assert!(dst.import_backup_json("wrong-pass", &backup).is_err());
+
+        let (res1, imported_aliases) = dst.import_backup_json("backup-pass-1", &backup).unwrap();
+        assert_eq!(res1.added_credentials, 1);
+        assert_eq!(res1.added_sessions, 1);
+        assert_eq!(
+            imported_aliases.get("demo-node").map(String::as_str),
+            Some("Lab Node")
+        );
+        let new_cid = res1.snapshot.sessions[0].credential_id.clone().unwrap();
+        assert_eq!(dst.resolve_credential(&new_cid).unwrap().1, "Secret#123");
+        assert_eq!(
+            res1.snapshot.sessions[0].os_hint.as_deref(),
+            Some("linux")
+        );
+
+        // Re-importing same backup is idempotent (0 duplicates added)
+        let (res2, _) = dst.import_backup_json("backup-pass-1", &backup).unwrap();
+        assert_eq!(res2.added_credentials, 0);
+        assert_eq!(res2.added_sessions, 0);
+
+        let _ = fs::remove_dir_all(dir_a);
+        let _ = fs::remove_dir_all(dir_b);
     }
 }

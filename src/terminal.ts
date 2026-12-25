@@ -27,6 +27,7 @@ import type {
   SshMetricsEvent,
   SshOutputEvent,
   SshTunnelInfo,
+  TcpEndpointProbeResult,
   VaultSnapshot,
 } from "./types";
 
@@ -59,7 +60,9 @@ interface WorkbenchCallbacks {
   getPeerPorts: (hostname: string) => { rustdesk: number; rdp: number; ssh: number };
   getPeerProbe: (ip: string) => PeerProbeResult | undefined;
   getEndpointProbe: (host: string, port: number) => boolean | undefined;
+  getEndpointProbeDetail?: (host: string, port: number) => TcpEndpointProbeResult | undefined;
   onProbeEndpoints: () => void;
+  onProbeSpecificEndpoints?: (endpoints: Array<{ host: string; port: number }>) => Promise<void>;
   getHostAlias: (key: string) => string;
   getHostDisplayName: (key: string, fallback: string) => string;
   setHostAlias: (key: string, alias: string, original?: string) => void;
@@ -140,7 +143,10 @@ let homeAvailFilter: "all" | "available" | "unavailable" = "all";
 let homeSort: "online" | "recent" | "name" = "online";
 const expandedHosts = new Set<string>();
 const initializedCustomHosts = new Set<string>();
+const refreshingCustomHosts = new Set<string>();
 const hostChannelFilter = new Map<string, string>();
+let sftpSortKey: "name" | "size" | "mtime" = "name";
+let sftpSortAsc = true;
 let pendingPrefill: {
   protocol: "direct" | "rdp" | "ssh";
   hostname: string;
@@ -1496,6 +1502,95 @@ function askUploadConflict(
   });
 }
 
+function sortFileEntries<T extends { name: string; isDir: boolean; size: number; mtime: number | null }>(
+  list: T[],
+  key: "name" | "size" | "mtime",
+  asc: boolean
+): T[] {
+  return [...list].sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    let cmp = 0;
+    if (key === "size") {
+      cmp = a.size - b.size;
+    } else if (key === "mtime") {
+      cmp = (a.mtime ?? 0) - (b.mtime ?? 0);
+    }
+    if (cmp === 0) {
+      cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    }
+    return asc ? cmp : -cmp;
+  });
+}
+
+async function requestCloseSession(id: string) {
+  const s = sessions.get(id);
+  if (s && s.kind === "ssh" && !s.closed) {
+    try {
+      const tunnels = await invoke<SshTunnelInfo[]>("ssh_list_tunnels", { sessionId: id });
+      if (tunnels.length > 0) {
+        if (!window.confirm(t("term.tab_tunnel_confirm", { count: tunnels.length }))) {
+          return;
+        }
+      }
+    } catch {
+      // Proceed if tunnel listing fails
+    }
+  }
+  await closeSession(id);
+}
+
+function openTabContextMenu(s: TermSession, x: number, y: number) {
+  closeContextMenu();
+  const order = Array.from(sessions.keys());
+  const idx = order.indexOf(s.id);
+  const canReconnect = s.kind === "ssh" && s.closed && !!s.reconnectReq;
+  const connText = s.kind === "local" ? s.label : `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`;
+  const menu = document.createElement("div");
+  menu.id = "sftp-ctx-menu";
+  menu.className = "sftp-ctx-menu";
+  menu.innerHTML = `
+    ${
+      canReconnect
+        ? `<button class="sftp-ctx-item" data-tabctx="reconnect" ${s.reconnecting ? "disabled" : ""}>${SFTP_ICONS.refresh}<span>${esc(t("term.reconnect_btn"))}</span><span class="sftp-ctx-kbd">R</span></button>`
+        : ""
+    }
+    <button class="sftp-ctx-item" data-tabctx="copy-info">${SFTP_ICONS.copy}<span>${esc(t("term.tab_copy_info"))}</span></button>
+    <div class="sftp-ctx-sep"></div>
+    <button class="sftp-ctx-item" data-tabctx="close-others" ${order.length <= 1 ? "disabled" : ""}><span>${esc(t("term.tab_close_others"))}</span></button>
+    <button class="sftp-ctx-item" data-tabctx="close-right" ${idx < 0 || idx >= order.length - 1 ? "disabled" : ""}><span>${esc(t("term.tab_close_right"))}</span></button>
+    <button class="sftp-ctx-item danger" data-tabctx="close"><span>${esc(t("term.tab_close"))}</span></button>
+  `;
+  placeContextMenu(menu, x, y);
+  menu.querySelectorAll<HTMLElement>("[data-tabctx]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.tabctx;
+      closeContextMenu();
+      if (act === "reconnect") {
+        void reconnectSession(s);
+      } else if (act === "copy-info") {
+        try {
+          await navigator.clipboard.writeText(connText);
+          callbacks?.showToast(t("msg.copied_text"));
+        } catch {
+          // Ignore clipboard write failure
+        }
+      } else if (act === "close-others") {
+        for (const tid of order) {
+          if (tid !== s.id) await requestCloseSession(tid);
+        }
+      } else if (act === "close-right") {
+        if (idx >= 0) {
+          for (const tid of order.slice(idx + 1)) {
+            await requestCloseSession(tid);
+          }
+        }
+      } else if (act === "close") {
+        await requestCloseSession(s.id);
+      }
+    });
+  });
+}
+
 function renderTabs() {
   const tabsEl = mountEl?.querySelector<HTMLElement>("#term-tabs");
   if (!tabsEl) return;
@@ -1527,13 +1622,30 @@ function renderTabs() {
       const id = el.dataset.termTab;
       if (id && sessions.has(id)) switchToSession(id);
     });
+    el.addEventListener("mousedown", (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+    el.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        const id = el.dataset.termTab;
+        if (id) void requestCloseSession(id);
+      }
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = el.dataset.termTab;
+      const s = id ? sessions.get(id) : undefined;
+      if (s) openTabContextMenu(s, e.clientX, e.clientY);
+    });
   });
 
   tabsEl.querySelectorAll<HTMLElement>("[data-term-close]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const id = btn.dataset.termClose;
-      if (id) void closeSession(id);
+      if (id) void requestCloseSession(id);
     });
   });
 }
@@ -1585,9 +1697,10 @@ function renderSftp() {
     return;
   }
 
-  const visibleEntries = s.showHidden
+  const filteredEntries = s.showHidden
     ? s.entries
     : s.entries.filter((e) => !e.name.startsWith("."));
+  const visibleEntries = sortFileEntries(filteredEntries, sftpSortKey, sftpSortAsc);
 
   const visibleSelectedCount = visibleEntries.filter((e) => s.selectedPaths.has(e.path)).length;
   const allVisibleSelected =
@@ -1634,6 +1747,15 @@ function renderSftp() {
         <input type="checkbox" class="sftp-check" id="sftp-select-all" ${allVisibleSelected ? "checked" : ""} />
         <span>${esc(t("term.sftp_select_all"))}</span>
       </label>
+      <div class="sftp-sort-chips">
+        ${(["name", "size", "mtime"] as const)
+          .map((k) => {
+            const label = t(`term.sftp_sort_${k}`);
+            const arrow = sftpSortKey === k ? (sftpSortAsc ? "↑" : "↓") : "";
+            return `<button type="button" class="sftp-sort-btn ${sftpSortKey === k ? "active" : ""}" data-sftp-sort="${k}">${esc(label)}${arrow}</button>`;
+          })
+          .join("")}
+      </div>
       ${s.selectedPaths.size > 0 ? `<span class="sftp-sel-count">${esc(t("term.sftp_selected_count", { count: s.selectedPaths.size }))}</span>` : ""}
     </div>
     <div class="sftp-list" id="sftp-drop-zone">${listHtml}</div>
@@ -1676,6 +1798,20 @@ function renderSftp() {
       if (chk) chk.checked = on;
     });
   };
+
+  sftpWrap.querySelectorAll<HTMLElement>("[data-sftp-sort]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.sftpSort as "name" | "size" | "mtime";
+      if (!k) return;
+      if (sftpSortKey === k) {
+        sftpSortAsc = !sftpSortAsc;
+      } else {
+        sftpSortKey = k;
+        sftpSortAsc = k === "name";
+      }
+      renderSftp();
+    });
+  });
 
   const selAllEl = sftpWrap.querySelector<HTMLInputElement>("#sftp-select-all");
   if (selAllEl) {
@@ -2084,17 +2220,15 @@ function renderHomePane() {
       const directSavedHtml = sortSessions(accountSessions.filter((s) => s.protocol === "direct"))
         .map(renderSavedEntryRow)
         .join("");
-      const showSubHeaders =
-        [rdpSavedHtml.length > 0, sshSavedHtml.length > 0, directSavedHtml.length > 0].filter(Boolean).length > 1;
       const savedRows = [
         directSavedHtml
-          ? `${showSubHeaders ? `<div class="home-sub-divider">Direct</div>` : ""}${directSavedHtml}`
+          ? `<div class="home-sub-divider">Direct</div>${directSavedHtml}`
           : "",
         rdpSavedHtml
-          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_rdp"))}</div>` : ""}${rdpSavedHtml}`
+          ? `<div class="home-sub-divider">${esc(t("term.home_group_rdp"))}</div>${rdpSavedHtml}`
           : "",
         sshSavedHtml
-          ? `${showSubHeaders ? `<div class="home-sub-divider">${esc(t("term.home_group_ssh"))}</div>` : ""}${sshSavedHtml}`
+          ? `<div class="home-sub-divider">${esc(t("term.home_group_ssh"))}</div>${sshSavedHtml}`
           : "",
       ].join("");
 
@@ -2277,7 +2411,12 @@ function renderHomePane() {
           : displayName;
       const hasAlias = displayFinal !== fallback && fallback !== primaryHost;
       const chanIsTs = isTailscaleIp(primaryHost);
+      const activeChan = hostChannelFilter.get(key) ?? "";
       const ipGroups = new Map<string, { rd: Set<number>; ssh: Set<number>; rdp: Set<number> }>();
+      let hasOpenDirect = false;
+      let hasOpenRdp = false;
+      let hasOpenSsh = false;
+      let detectedOs = items.find((i) => i.osHint && i.osHint.trim())?.osHint?.trim() || "";
       for (const it of items) {
         const entry = ipGroups.get(it.host) ?? {
           rd: new Set<number>(),
@@ -2288,6 +2427,17 @@ function renderHomePane() {
         else if (it.protocol === "rdp") entry.rdp.add(it.port);
         else entry.ssh.add(it.port);
         ipGroups.set(it.host, entry);
+
+        const detail = callbacks?.getEndpointProbeDetail?.(it.host, it.port);
+        const isOpen = detail ? detail.open : callbacks?.getEndpointProbe(it.host, it.port);
+        if (isOpen === true) {
+          if (it.protocol === "direct") hasOpenDirect = true;
+          else if (it.protocol === "rdp") hasOpenRdp = true;
+          else hasOpenSsh = true;
+        }
+        if (!detectedOs && detail?.osHint) {
+          detectedOs = detail.osHint;
+        }
       }
       const addrPillsHtml = Array.from(ipGroups.entries())
         .map(([ip, ps]) => {
@@ -2299,26 +2449,56 @@ function renderHomePane() {
           if (sshP.length > 0) parts.push(`SSH:${sshP.join(",")}`);
           if (rdpP.length > 0) parts.push(`RDP:${rdpP.join(",")}`);
           const tag = isTailscaleIp(ip) ? "TS" : "NET";
-          return `<span class="home-addr-pill mono">${tag} ${esc(ip)}${parts.length ? ` ${esc(parts.join(" / "))}` : ""}</span>`;
+          const fval = `ip:${ip}`;
+          return `<button type="button" class="home-addr-pill home-filter-pill mono ${activeChan === fval ? "active" : ""}" data-host-filter-key="${esc(key)}" data-host-filter-val="${esc(fval)}" title="${esc(t("term.filter_channel_tip"))}">${tag} ${esc(ip)}${parts.length ? ` ${esc(parts.join(" / "))}` : ""}</button>`;
         })
         .join("");
-      const rowsHtml = items
-        .map((it) =>
-          isChannelEndpointSession(it)
-            ? renderChannelEndpointRow(
-                it,
-                it.protocol === "rdp"
-                  ? t("dashboard.btn.rdp")
-                  : it.protocol === "direct"
-                  ? "RustDesk"
-                  : t("term.quick_ssh")
-              )
-            : renderSavedEntryRow(it)
-        )
+
+      const visibleCustomItems = items.filter((it) => !activeChan || activeChan === `ip:${it.host}`);
+      const primaryItems = visibleCustomItems.filter((it) => isChannelEndpointSession(it));
+      const savedItems = visibleCustomItems.filter((it) => !isChannelEndpointSession(it));
+      const sortByPort = (arr: SavedSession[]) =>
+        [...arr].sort((a, b) => a.port - b.port || (a.username || a.label).localeCompare(b.username || b.label));
+
+      const primaryRowsHtml = [
+        ...sortByPort(primaryItems.filter((i) => i.protocol === "direct")).map((it) =>
+          renderChannelEndpointRow(it, "RustDesk")
+        ),
+        ...sortByPort(primaryItems.filter((i) => i.protocol === "rdp")).map((it) =>
+          renderChannelEndpointRow(it, t("dashboard.btn.rdp"))
+        ),
+        ...sortByPort(primaryItems.filter((i) => i.protocol === "ssh")).map((it) =>
+          renderChannelEndpointRow(it, t("term.quick_ssh"))
+        ),
+      ].join("");
+
+      const directSavedHtml = sortByPort(savedItems.filter((i) => i.protocol === "direct"))
+        .map(renderSavedEntryRow)
         .join("");
+      const rdpSavedHtml = sortByPort(savedItems.filter((i) => i.protocol === "rdp"))
+        .map(renderSavedEntryRow)
+        .join("");
+      const sshSavedHtml = sortByPort(savedItems.filter((i) => i.protocol === "ssh"))
+        .map(renderSavedEntryRow)
+        .join("");
+
+      const savedRowsHtml = [
+        directSavedHtml ? `<div class="home-sub-divider">Direct</div>${directSavedHtml}` : "",
+        rdpSavedHtml ? `<div class="home-sub-divider">${esc(t("term.home_group_rdp"))}</div>${rdpSavedHtml}` : "",
+        sshSavedHtml ? `<div class="home-sub-divider">${esc(t("term.home_group_ssh"))}</div>${sshSavedHtml}` : "",
+      ].join("");
+
+      const rowsHtml = primaryRowsHtml + savedRowsHtml;
       if (homeAvailFilter !== "all" && !rowsHtml.trim()) {
         return "";
       }
+      const isRefreshingHost = refreshingCustomHosts.has(groupKey);
+      const statusPillsHtml = [
+        hasOpenDirect ? `<span class="badge badge-ok" style="font-size:10.5px">DIRECT</span>` : "",
+        hasOpenRdp ? `<span class="badge badge-ok" style="font-size:10.5px">RDP</span>` : "",
+        hasOpenSsh ? `<span class="badge badge-ok" style="font-size:10.5px">SSH</span>` : "",
+        detectedOs ? `<span class="badge badge-muted" style="font-size:10.5px">${esc(detectedOs)}</span>` : "",
+      ].join("");
       return `
         <div class="home-device-card">
           <div class="home-device-head" data-home-toggle="${esc(key)}">
@@ -2329,10 +2509,14 @@ function renderHomePane() {
               <span>${esc(displayFinal)}</span>
               ${hasAlias ? `<span class="home-orig-name mono">${esc(fallback)}</span>` : ""}
               <button type="button" class="host-alias-btn" data-home-edit-alias-key="${esc(groupKey)}" data-home-edit-alias-orig="${esc(fallback)}" title="${esc(t("host.alias_edit_tip"))}">${SFTP_ICONS.rename}</button>
+              <button type="button" class="host-alias-btn ${isRefreshingHost ? "spin" : ""}" data-home-refresh-custom="${esc(groupKey)}" title="${esc(t("term.refresh_host_tip"))}">${SFTP_ICONS.refresh}</button>
               <button type="button" class="host-alias-btn" data-home-ft-custom="${esc(groupKey)}" title="${esc(t("nav.transfer"))}">${SFTP_ICONS.tunnel}</button>
               ${addrPillsHtml}
             </div>
-            <span class="badge badge-muted" style="font-size:10.5px">${items.length}</span>
+            <div class="toolbar" style="gap:6px">
+              ${statusPillsHtml}
+              <span class="badge badge-muted" style="font-size:10.5px">${items.length}</span>
+            </div>
           </div>
           ${expanded ? `<div class="home-entry-list">${rowsHtml}</div>` : ""}
         </div>`;
@@ -2459,6 +2643,28 @@ function renderHomePane() {
         rustdeskOpen: peer.online && (probe ? probe.rustdeskOpen : true),
         rustdeskPort: ports.rustdesk,
       });
+    });
+  });
+  pane.querySelectorAll<HTMLElement>("[data-home-refresh-custom]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const groupKey = btn.dataset.homeRefreshCustom;
+      if (!groupKey || refreshingCustomHosts.has(groupKey)) return;
+      const items = customMap.get(groupKey) ?? [];
+      const endpoints = items.map((it) => ({ host: it.host, port: it.port }));
+      if (endpoints.length === 0) return;
+      refreshingCustomHosts.add(groupKey);
+      renderHomePane();
+      try {
+        if (callbacks?.onProbeSpecificEndpoints) {
+          await callbacks.onProbeSpecificEndpoints(endpoints);
+        } else {
+          callbacks?.onProbeEndpoints();
+        }
+      } finally {
+        refreshingCustomHosts.delete(groupKey);
+        renderHomePane();
+      }
     });
   });
   pane.querySelectorAll<HTMLElement>("[data-home-ft-custom]").forEach((btn) => {
@@ -2841,6 +3047,15 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
             <label>${esc(t("term.host_name_label"))}</label>
             <input id="ch-host-name" type="text" value="${esc(initAlias)}" placeholder="Lab Server" />
           </div>
+          <div class="field">
+            <label>${esc(t("term.os_hint_label"))}</label>
+            <select id="ch-os-hint">
+              <option value="" ${!existing?.osHint ? "selected" : ""}>${esc(t("term.os_auto"))}</option>
+              <option value="linux" ${existing?.osHint === "linux" ? "selected" : ""}>linux</option>
+              <option value="windows" ${existing?.osHint === "windows" ? "selected" : ""}>windows</option>
+              <option value="macos" ${existing?.osHint === "macos" ? "selected" : ""}>macos</option>
+            </select>
+          </div>
           <div class="field hidden" id="ch-host-inherit-note" style="font-size:12px;color:var(--text-muted)"></div>
           <div class="modal-footer" style="padding:10px 0 0;background:transparent;border-top:none">
             <button type="button" class="btn" data-sub-close>${esc(t("term.btn_cancel"))}</button>
@@ -2902,6 +3117,7 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
       const customGroup = rawLink.startsWith("custom:") ? rawLink.slice(7) : null;
       const enteredName = linkedHost || customGroup ? "" : (nameInput?.value ?? "").trim();
       const resolvedHostname = linkedHost || customGroup || enteredName || ip;
+      const osHintVal = host.querySelector<HTMLSelectElement>("#ch-os-hint")?.value || null;
       try {
         const snap = await invoke<VaultSnapshot>("vault_save_session", {
           session: {
@@ -2918,6 +3134,7 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
             isCustomHost: existing ? existing.isCustomHost : !isTailscaleIp(ip),
             linkedHost,
             startupShell: null,
+            osHint: osHintVal,
             updatedAt: 0,
           },
         });
@@ -3136,6 +3353,7 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
           isCustomHost: ownership.isCustomHost,
           linkedHost: explicitLinked ?? ownership.linkedHost,
           startupShell: protocol === "ssh" && shellVal !== "default" ? shellVal : null,
+          osHint: existing.osHint ?? (editTargetOs || null),
           updatedAt: 0,
         },
       });

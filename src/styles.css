@@ -3188,3 +3188,92 @@ tbody tr:last-child td {
     grid-template-columns: 18px 20px minmax(0, 1fr) 70px;
   }
 }
+
+.check-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 10px 16px;
+  align-items: center;
+}
+
+.sftp-sort-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.sftp-sort-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.sftp-sort-btn:hover,
+.sftp-sort-btn.active {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.ft-list-head-sortable {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 72px 118px;
+  align-items: center;
+  gap: 8px;
+}
+
+.ft-sort-hdr {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 2px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ft-sort-hdr.ft-sort-size,
+.ft-sort-hdr.ft-sort-date {
+  text-align: right;
+}
+
+.ft-sort-hdr:hover,
+.ft-sort-hdr.active {
+  color: var(--primary);
+}
+
+.hbbs-probe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.hbbs-probe-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .ft-list-head-sortable {
+    grid-template-columns: minmax(0, 1fr) auto 72px;
+  }
+  .ft-sort-date {
+    display: none;
+  }
+}
