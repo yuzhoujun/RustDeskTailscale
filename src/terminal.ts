@@ -3,7 +3,6 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getActiveLocaleCode, t } from "./i18n";
 import type {
   ActiveSshSessionSummary,
@@ -5659,10 +5658,11 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     s.term.write(bytes);
   });
 
-  void getCurrentWebviewWindow().listen<string>("terminal-adopt-tab", async (ev) => {
-    const adoptKey = ev.payload;
+  void listen<{ targetWindow: string; key: string }>("terminal-adopt-tab", async (ev) => {
+    const selfLabel = detachedWindowLabel ?? "main";
+    if (ev.payload.targetWindow !== selfLabel) return;
     const handoff = await invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
-      key: adoptKey,
+      key: ev.payload.key,
     });
     if (!handoff) return;
     if (!detachedWindowLabel) {

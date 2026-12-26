@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.3-beta.6",
+    "version": "0.6.3-beta.7",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -797,7 +797,7 @@
   "settings.env.privacy_badge_auto": "Auto-Request On",
   "settings.env.privacy_host_label": "As Controlled Host (allow remote privacy screen)",
   "settings.env.privacy_auto_connect": "Auto-request privacy screen on RustDesk connect (Controller preference)",
-  "settings.env.privacy_auto_connect_hint": "Requires privacy mode to be allowed on the target host (if disallowed, RustDesk only shows a permission notice and keeps the session normal). Avoid triggering RustDesk privacy mode while another remote-desktop tool is active on the same host.",
+  "settings.env.privacy_auto_connect_hint": "Requires privacy mode to be allowed on the target host. Avoid triggering RustDesk privacy mode while another remote-desktop tool is active on the same host.",
   "settings.env.privacy_btn_reset": "Reset Stuck Privacy Screen",
   "term.tab_move_left": "Move Tab Left",
   "term.tab_move_right": "Move Tab Right",

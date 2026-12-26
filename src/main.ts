@@ -3547,7 +3547,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.6")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.7")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -4365,7 +4365,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.6")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.7")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -6338,7 +6338,6 @@ function bindEvents() {
 }
 
 async function bootstrapDetachedWindow(winLabel: string) {
-  const curWin = getCurrentWebviewWindow();
   try {
     installNativeDesktopGuards();
     const [handoff, cfg] = await Promise.all([
@@ -6420,14 +6419,14 @@ async function bootstrapDetachedWindow(winLabel: string) {
       adoptDetachedSession(handoff);
     }
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-    await curWin.show();
-    await curWin.setFocus();
+    await invoke("reveal_detached_terminal_window", { windowLabel: winLabel });
+    window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   } catch (err) {
     const appEl = document.getElementById("app");
     if (appEl) {
       appEl.innerHTML = `<div style="padding:24px;font-family:system-ui,sans-serif;color:#ef4444;"><h3>Failed to initialize detached terminal window</h3><pre style="white-space:pre-wrap;font-size:12px;">${escapeHtml(String(err))}</pre></div>`;
     }
-    await curWin.show().catch(() => {});
+    await invoke("reveal_detached_terminal_window", { windowLabel: winLabel }).catch(() => {});
   }
 }
 

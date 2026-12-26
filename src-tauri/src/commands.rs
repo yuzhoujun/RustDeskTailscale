@@ -1306,7 +1306,28 @@ fn spawn_detached_window(
         return Err(format!("Failed to open detached terminal window: {}", e));
     }
 
+    let app_fb = app.clone();
+    let label_fb = win_label.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        if let Some(w) = app_fb.get_webview_window(&label_fb) {
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
+    });
+
     Ok(win_label)
+}
+
+#[tauri::command]
+pub fn reveal_detached_terminal_window(app: AppHandle, window_label: String) {
+    if let Some(w) = app.get_webview_window(&window_label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
 }
 
 fn deliver_tab_to_window(
@@ -1334,18 +1355,18 @@ fn deliver_tab_to_window(
         map.insert(adopt_key.clone(), handoff);
     }
 
+    let payload = serde_json::json!({
+        "targetWindow": target_window,
+        "key": adopt_key,
+    });
     if target_window == "main" {
         crate::show_main_window(app);
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.emit("terminal-adopt-tab", adopt_key);
-        } else {
-            let _ = app.emit("terminal-adopt-tab", adopt_key);
-        }
+        let _ = app.emit("terminal-adopt-tab", payload);
     } else if let Some(target_win) = app.get_webview_window(target_window) {
         let _ = target_win.unminimize();
         let _ = target_win.show();
         let _ = target_win.set_focus();
-        let _ = target_win.emit("terminal-adopt-tab", adopt_key);
+        let _ = app.emit("terminal-adopt-tab", payload);
     } else {
         if let Ok(mut map) = state.detached_handoffs.lock() {
             map.remove(&adopt_key);

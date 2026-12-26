@@ -557,6 +557,7 @@ pub fn run() {
             commands::local_shell_close,
             commands::open_external_ssh_terminal,
             commands::open_detached_terminal_window,
+            commands::reveal_detached_terminal_window,
             commands::take_detached_terminal_handoff,
             commands::list_terminal_windows,
             commands::update_detached_window_session,

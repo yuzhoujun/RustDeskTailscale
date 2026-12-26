@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3-beta.7-win-linux] - 2026-12-26
+
+### Fixed
+- **Detached Terminal Window Vanishing After Tear-Off**: Added missing Tauri v2 `core:window:allow-show` / `core:window:allow-set-focus` permissions, introduced backend `reveal_detached_terminal_window` command (plus a 1500 ms visibility safety net so a detached window can never stay hidden), triggered a post-reveal resize event for xterm `FitAddon`, and switched `terminal-adopt-tab` to a target-filtered global event payload.
+
+### Changed
+- **Concise Privacy Auto-Connect Hint**: Removed the extra parenthetical note from `settings.env.privacy_auto_connect_hint` in both `zh-CN` and `en-US` locales.
+
 ## [0.6.3-beta.6-win-linux] - 2026-12-26
 
 ### Added
