@@ -1854,6 +1854,11 @@ function renderWizard(env: EnvOverview): string {
       <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
     </div>
     ${tsHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
+    <div class="runtime-pill" style="gap:10px">
+      <span style="color:var(--text-muted);white-space:nowrap">${escapeHtml(t("wizard.step1.detected_path_label"))}</span>
+      <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(env.tailscale.binaryPath || t("wizard.step2.path_not_found"))}</span>
+    </div>
+    <p class="card-sub" style="margin:0;font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("wizard.step1.default_dir_hint"))}</p>
   `;
 
   const step1Body = isSelfHostedStep
@@ -1990,6 +1995,7 @@ function renderWizard(env: EnvOverview): string {
         <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(detectedRdPath || t("wizard.step2.path_not_found"))}</span>
         <button type="button" class="btn btn-sm" data-action="toggle-wiz-rd-path">${escapeHtml(t("wizard.step2.btn_custom_path"))}</button>
       </div>
+      <p class="card-sub" style="margin:0;font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("wizard.step2.default_dir_hint"))}</p>
       ${
         state.wizardShowRdPathEdit
           ? `<div class="input-with-actions" style="max-width:560px">
@@ -3342,12 +3348,49 @@ function renderSettings(): string {
     `;
   } else if (sec === "environment") {
     const envNow = state.overview;
-    const privacyBadgeHtml =
-      state.activeAction === "apply-privacy-mode"
-        ? `<span class="badge badge-muted">${btnContent(true, t("settings.env.privacy_status_applying"))}</span>`
-        : envNow?.rustdesk.enablePrivacyMode
-        ? `<span class="badge badge-ok">${escapeHtml(t("settings.env.privacy_status_active"))}</span>`
-        : `<span class="badge badge-muted">${escapeHtml(t("settings.env.privacy_status_off"))}</span>`;
+    const privacyBadges: string[] = [];
+    if (state.activeAction === "apply-privacy-mode") {
+      privacyBadges.push(
+        `<span class="badge badge-muted">${btnContent(true, t("settings.env.privacy_status_applying"))}</span>`
+      );
+    } else {
+      if (envNow?.rustdesk.enablePrivacyMode) {
+        if (envNow.os === "macos") {
+          privacyBadges.push(
+            `<span class="badge badge-ok">${escapeHtml(t("settings.env.privacy_badge_mac"))}</span>`
+          );
+        } else if (envNow.rustdesk.privacyModeImpl === "privacy_mode_impl_virtual_display") {
+          const hasVdd = !!envNow.rustdesk.virtualDisplayDriverInstalled;
+          privacyBadges.push(
+            `<span class="badge ${hasVdd ? "badge-ok" : "badge-warn"}">${escapeHtml(
+              hasVdd
+                ? t("settings.env.privacy_badge_mode2")
+                : t("settings.env.privacy_badge_mode2_novdd")
+            )}</span>`
+          );
+        } else {
+          privacyBadges.push(
+            `<span class="badge badge-ok">${escapeHtml(t("settings.env.privacy_badge_mode1"))}</span>`
+          );
+        }
+      }
+      if (envNow?.os === "windows" && envNow.rustdesk.virtualDisplayDriverInstalled) {
+        privacyBadges.push(
+          `<span class="badge badge-ok">${escapeHtml(t("settings.env.privacy_badge_vdd"))}</span>`
+        );
+      }
+      if (state.config.autoRequestPrivacyOnConnect) {
+        privacyBadges.push(
+          `<span class="badge badge-ok">${escapeHtml(t("settings.env.privacy_badge_auto"))}</span>`
+        );
+      }
+      if (privacyBadges.length === 0) {
+        privacyBadges.push(
+          `<span class="badge badge-muted">${escapeHtml(t("settings.env.privacy_status_unconfigured"))}</span>`
+        );
+      }
+    }
+    const privacyBadgeHtml = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">${privacyBadges.join("")}</div>`;
     const autoPrivacyToggleHtml = `
       <label class="check-row" style="margin-top:8px">
         <input type="checkbox" id="set-auto-privacy-connect" ${state.config.autoRequestPrivacyOnConnect ? "checked" : ""} ${state.busy ? "disabled" : ""} />
@@ -3375,28 +3418,19 @@ function renderSettings(): string {
               </div>
               <div class="toolbar" style="gap:8px;flex-wrap:wrap">
                 ${
-                  state.wizardPrivacyMode === "black"
-                    ? `<span class="badge ${envNow.rustdesk.virtualDisplayDriverInstalled ? "badge-ok" : "badge-warn"}">${escapeHtml(
-                        envNow.rustdesk.virtualDisplayDriverInstalled
-                          ? t("wizard.step3.vdd_ready")
-                          : t("wizard.step3.vdd_missing")
-                      )}</span>
-                      ${
-                        !envNow.rustdesk.virtualDisplayDriverInstalled
-                          ? `<button type="button" class="btn btn-sm" data-action="install-vdd" ${
-                              state.busy || !envNow.rustdesk.virtualDisplayInfAvailable ? "disabled" : ""
-                            }>${btnContent(state.activeAction === "install-vdd", t("wizard.step3.vdd_btn_install"))}</button>`
-                          : ""
-                      }`
+                  !envNow.rustdesk.virtualDisplayDriverInstalled
+                    ? `<button type="button" class="btn btn-sm" data-action="install-vdd" ${
+                        state.busy || !envNow.rustdesk.virtualDisplayInfAvailable ? "disabled" : ""
+                      }>${btnContent(state.activeAction === "install-vdd", t("wizard.step3.vdd_btn_install"))}</button>`
                     : ""
                 }
                 <button type="button" class="btn btn-sm" data-action="reset-privacy-screen" ${state.busy ? "disabled" : ""}>${btnContent(state.activeAction === "reset-privacy-screen", t("settings.env.privacy_btn_reset"))}</button>
               </div>
             </div>
             ${
-              state.wizardPrivacyMode === "black"
-                ? `<div class="card-sub" style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t("wizard.step3.vdd_hint"))}</div>`
-                : ""
+              state.wizardPrivacyMode === "black" && !envNow.rustdesk.virtualDisplayDriverInstalled
+                ? `<div class="card-sub" style="font-size:11.5px;color:#d97706;margin-top:4px">${escapeHtml(t("wizard.step3.vdd_missing"))} — ${escapeHtml(t("wizard.step3.vdd_hint"))}</div>`
+                : `<div class="card-sub" style="font-size:11.5px;color:var(--text-muted);margin-top:4px">${escapeHtml(t("wizard.step3.vdd_hint"))}</div>`
             }
             ${autoPrivacyToggleHtml}
           </div>`
@@ -3418,9 +3452,12 @@ function renderSettings(): string {
         : `<div class="panel-card">
             <div class="panel-head">
               <h2 class="panel-title">${escapeHtml(t("settings.env.privacy_card_title"))}</h2>
-              <span class="badge badge-muted">${escapeHtml(t("settings.env.privacy_status_off"))}</span>
+              ${privacyBadgeHtml}
             </div>
-            <p class="panel-desc" style="margin:0">${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}</p>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <p class="panel-desc" style="margin:0">${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}</p>
+              <button type="button" class="btn btn-sm" disabled title="${escapeHtml(t("wizard.step3.privacy_linux_unsupported"))}">${escapeHtml(t("wizard.step3.vdd_btn_install"))}</button>
+            </div>
             ${autoPrivacyToggleHtml}
           </div>`;
 
@@ -3510,7 +3547,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.5")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.6")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -4328,7 +4365,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.5")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3-beta.6")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -6301,30 +6338,27 @@ function bindEvents() {
 }
 
 async function bootstrapDetachedWindow(winLabel: string) {
+  const curWin = getCurrentWebviewWindow();
   try {
     installNativeDesktopGuards();
-    const [cfg, locales, defDlDir] = await Promise.all([
+    const [handoff, cfg] = await Promise.all([
+      invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
+        key: winLabel,
+      }),
       invoke<AppConfig>("get_app_config"),
-      loadLocalesList(),
-      invoke<string>("get_default_download_dir").catch(() => ""),
     ]);
+    const defDlDir = handoff?.defaultDownloadDir ?? "";
     state.defaultDownloadDir = defDlDir;
     state.config = {
       ...cfg,
-      sftpDownloadDir: cfg.sftpDownloadDir || defDlDir || "",
-      sftpDownloadNoPrompt: !!cfg.sftpDownloadNoPrompt,
+      sftpDownloadDir: handoff?.sftpDownloadDir || cfg.sftpDownloadDir || defDlDir || "",
+      sftpDownloadNoPrompt: handoff?.sftpDownloadNoPrompt ?? !!cfg.sftpDownloadNoPrompt,
       sftpSessionDownloadPrefs: cfg.sftpSessionDownloadPrefs ?? {},
-      terminalFontSize: cfg.terminalFontSize || 13,
+      terminalFontSize: handoff?.terminalFontSize || cfg.terminalFontSize || 13,
       rdpQuality: cfg.rdpQuality || "smooth",
     };
-    state.locales = locales;
-    applyTheme(cfg.theme);
-    await loadLocale(cfg.language);
-    void invoke<DetectedEditor[]>("detect_external_editors")
-      .then((list) => {
-        state.detectedEditors = list;
-      })
-      .catch(() => {});
+    applyTheme(handoff?.theme || cfg.theme);
+    await loadLocale(handoff?.language || cfg.language);
 
     const appEl = document.getElementById("app");
     if (!appEl) return;
@@ -6366,6 +6400,7 @@ async function bootstrapDetachedWindow(winLabel: string) {
       setHostAlias: () => {},
       openHostAliasModal: () => {},
       onOpenFileTransferSession: (sessionId, cwd) => {
+        void invoke("focus_main_window");
         void emit("open-transfer-in-main", { sessionId, cwd });
       },
       getSftpDownloadPrefs: () => ({
@@ -6381,17 +6416,18 @@ async function bootstrapDetachedWindow(winLabel: string) {
     });
     setTerminalVisible(true);
 
-    const handoff = await invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
-      key: winLabel,
-    });
     if (handoff) {
       adoptDetachedSession(handoff);
     }
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await curWin.show();
+    await curWin.setFocus();
   } catch (err) {
     const appEl = document.getElementById("app");
     if (appEl) {
       appEl.innerHTML = `<div style="padding:24px;font-family:system-ui,sans-serif;color:#ef4444;"><h3>Failed to initialize detached terminal window</h3><pre style="white-space:pre-wrap;font-size:12px;">${escapeHtml(String(err))}</pre></div>`;
     }
+    await curWin.show().catch(() => {});
   }
 }
 

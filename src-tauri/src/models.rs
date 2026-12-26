@@ -1003,6 +1003,26 @@ pub struct DetachedTermHandoff {
     pub serialized_buffer_b64: String,
     #[serde(default)]
     pub reconnect_req: Option<SshConnectRequest>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub terminal_font_size: Option<u16>,
+    #[serde(default)]
+    pub default_download_dir: Option<String>,
+    #[serde(default)]
+    pub sftp_download_dir: Option<String>,
+    #[serde(default)]
+    pub sftp_download_no_prompt: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachedWindowInfo {
+    pub label: String,
+    pub title: String,
+    pub session_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

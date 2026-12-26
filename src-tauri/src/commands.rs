@@ -2,7 +2,7 @@ use crate::config;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, CompanionUpdateCheckResult, DetachedTermHandoff,
-    DetectedEditor, EnvOverview, FirewallStatus,
+    DetachedWindowInfo, DetectedEditor, EnvOverview, FirewallStatus,
     LocalePack, LocaleSummary, LocalFsListResult, LocalFsRoot, LocalShellProfile,
     LocalShellStartRequest, LocalShellStartResponse, NetcheckReport, OpenSshStatus, PeerInfo,
     PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus, RuntimeInfo,
@@ -38,7 +38,7 @@ pub struct AppState {
     pub ui_locale_hint: Mutex<Option<String>>,
     pub cached_peers: Mutex<Vec<PeerInfo>>,
     pub detached_handoffs: Mutex<HashMap<String, DetachedTermHandoff>>,
-    pub detached_window_sessions: Mutex<HashMap<String, String>>,
+    pub detached_window_sessions: Mutex<HashMap<String, Vec<String>>>,
     pub detached_window_ready: Mutex<HashSet<String>>,
     pub ssh: ssh_workbench::SshManager,
     pub local_shell: local_shell::LocalShellManager,
@@ -52,6 +52,11 @@ pub fn reveal_main_window(app: AppHandle, state: State<AppState>) {
     {
         crate::show_main_window(&app);
     }
+}
+
+#[tauri::command]
+pub fn focus_main_window(app: AppHandle) {
+    crate::show_main_window(&app);
 }
 
 #[tauri::command]
@@ -696,6 +701,7 @@ pub async fn sftp_rename(
 
 #[tauri::command]
 pub async fn sftp_upload_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     remote_dir: String,
@@ -704,17 +710,21 @@ pub async fn sftp_upload_file(
 ) -> Result<String, String> {
     state
         .ssh
-        .sftp_upload_file(&session_id, &remote_dir, &filename, &data_b64)
+        .sftp_upload_file(&app, &session_id, &remote_dir, &filename, &data_b64)
         .await
 }
 
 #[tauri::command]
 pub async fn sftp_download_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     remote_path: String,
 ) -> Result<String, String> {
-    state.ssh.sftp_download_file(&session_id, &remote_path).await
+    state
+        .ssh
+        .sftp_download_file(&app, &session_id, &remote_path)
+        .await
 }
 
 #[tauri::command]
@@ -863,6 +873,7 @@ pub fn open_external_ssh_terminal(
 
 #[tauri::command]
 pub async fn sftp_download_entry(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     remote_path: String,
@@ -871,7 +882,7 @@ pub async fn sftp_download_entry(
 ) -> Result<String, String> {
     state
         .ssh
-        .sftp_download_entry(&session_id, &remote_path, is_dir, target_dir.as_deref())
+        .sftp_download_entry(&app, &session_id, &remote_path, is_dir, target_dir.as_deref())
         .await
 }
 
@@ -1224,11 +1235,35 @@ pub async fn install_rdp_server(tailscale_only_fw: bool) -> Result<ActionResult,
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn open_detached_terminal_window(
-    app: AppHandle,
-    state: State<'_, AppState>,
+fn remove_session_from_window(state: &AppState, window_label: &str, session_id: &str) -> usize {
+    if let Ok(mut map) = state.detached_window_sessions.lock() {
+        if let Some(list) = map.get_mut(window_label) {
+            list.retain(|s| s != session_id);
+            let left = list.len();
+            if left == 0 {
+                map.remove(window_label);
+            }
+            return left;
+        }
+    }
+    0
+}
+
+fn schedule_destroy_window(app: AppHandle, window_label: String) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        if let Some(w) = app.get_webview_window(&window_label) {
+            let _ = w.destroy();
+        }
+    });
+}
+
+fn spawn_detached_window(
+    app: &AppHandle,
+    state: &AppState,
     handoff: DetachedTermHandoff,
+    screen_x: Option<f64>,
+    screen_y: Option<f64>,
 ) -> Result<String, String> {
     let millis = chrono::Utc::now().timestamp_millis();
     let seq = DETACHED_WIN_SEQ.fetch_add(1, Ordering::SeqCst);
@@ -1240,11 +1275,11 @@ pub async fn open_detached_terminal_window(
         map.insert(win_label.clone(), handoff);
     }
     if let Ok(mut map) = state.detached_window_sessions.lock() {
-        map.insert(win_label.clone(), session_id);
+        map.insert(win_label.clone(), vec![session_id]);
     }
 
-    let build_res = tauri::WebviewWindowBuilder::new(
-        &app,
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
         &win_label,
         tauri::WebviewUrl::App("index.html".into()),
     )
@@ -1252,10 +1287,13 @@ pub async fn open_detached_terminal_window(
     .inner_size(920.0, 620.0)
     .min_inner_size(560.0, 380.0)
     .browser_accelerator_keys(false)
-    .visible(true)
-    .build();
+    .visible(false);
 
-    if let Err(e) = build_res {
+    if let (Some(sx), Some(sy)) = (screen_x, screen_y) {
+        builder = builder.position((sx - 180.0).max(20.0), (sy - 24.0).max(20.0));
+    }
+
+    if let Err(e) = builder.build() {
         if let Ok(mut map) = state.detached_handoffs.lock() {
             map.remove(&win_label);
         }
@@ -1269,6 +1307,73 @@ pub async fn open_detached_terminal_window(
     }
 
     Ok(win_label)
+}
+
+fn deliver_tab_to_window(
+    app: &AppHandle,
+    state: &AppState,
+    source_window: &str,
+    target_window: &str,
+    handoff: DetachedTermHandoff,
+    source_remaining_tabs: usize,
+) -> Result<(), String> {
+    if source_window.starts_with("term-") {
+        remove_session_from_window(state, source_window, &handoff.session_id);
+    }
+    if target_window.starts_with("term-") {
+        if let Ok(mut map) = state.detached_window_sessions.lock() {
+            let entry = map.entry(target_window.to_string()).or_default();
+            if !entry.iter().any(|s| s == &handoff.session_id) {
+                entry.push(handoff.session_id.clone());
+            }
+        }
+    }
+    let seq = DETACHED_WIN_SEQ.fetch_add(1, Ordering::SeqCst);
+    let adopt_key = format!("adopt-{}-{}", target_window, seq);
+    if let Ok(mut map) = state.detached_handoffs.lock() {
+        map.insert(adopt_key.clone(), handoff);
+    }
+
+    if target_window == "main" {
+        crate::show_main_window(app);
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.emit("terminal-adopt-tab", adopt_key);
+        } else {
+            let _ = app.emit("terminal-adopt-tab", adopt_key);
+        }
+    } else if let Some(target_win) = app.get_webview_window(target_window) {
+        let _ = target_win.unminimize();
+        let _ = target_win.show();
+        let _ = target_win.set_focus();
+        let _ = target_win.emit("terminal-adopt-tab", adopt_key);
+    } else {
+        if let Ok(mut map) = state.detached_handoffs.lock() {
+            map.remove(&adopt_key);
+        }
+        return Err("Target terminal window is no longer available.".to_string());
+    }
+
+    if source_window.starts_with("term-") && source_remaining_tabs == 0 {
+        if let Ok(mut map) = state.detached_window_sessions.lock() {
+            map.remove(source_window);
+        }
+        if let Ok(mut ready) = state.detached_window_ready.lock() {
+            ready.remove(source_window);
+        }
+        schedule_destroy_window(app.clone(), source_window.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_detached_terminal_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    handoff: DetachedTermHandoff,
+    screen_x: Option<f64>,
+    screen_y: Option<f64>,
+) -> Result<String, String> {
+    spawn_detached_window(&app, &state, handoff, screen_x, screen_y)
 }
 
 #[tauri::command]
@@ -1289,15 +1394,62 @@ pub fn take_detached_terminal_handoff(
 }
 
 #[tauri::command]
+pub fn list_terminal_windows(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    exclude_label: String,
+) -> Vec<DetachedWindowInfo> {
+    let mut out = Vec::new();
+    let sessions_snap = state
+        .detached_window_sessions
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    for (label, win) in app.webview_windows() {
+        if label == exclude_label || !(label == "main" || label.starts_with("term-")) {
+            continue;
+        }
+        if !win.is_visible().unwrap_or(false) {
+            continue;
+        }
+        let title = win.title().unwrap_or_else(|_| label.clone());
+        let session_count = if label == "main" {
+            0
+        } else {
+            sessions_snap.get(&label).map(|v| v.len()).unwrap_or(0)
+        };
+        out.push(DetachedWindowInfo {
+            label,
+            title,
+            session_count,
+        });
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label));
+    out
+}
+
+#[tauri::command]
 pub fn update_detached_window_session(
     app: AppHandle,
     state: State<'_, AppState>,
     window_label: String,
+    old_session_id: Option<String>,
     session_id: String,
     title: Option<String>,
 ) {
-    if let Ok(mut map) = state.detached_window_sessions.lock() {
-        map.insert(window_label.clone(), session_id);
+    if window_label.starts_with("term-") {
+        if let Ok(mut map) = state.detached_window_sessions.lock() {
+            let list = map.entry(window_label.clone()).or_default();
+            if let Some(old) = old_session_id {
+                if let Some(slot) = list.iter_mut().find(|s| *s == &old) {
+                    *slot = session_id.clone();
+                } else if !list.iter().any(|s| s == &session_id) {
+                    list.push(session_id.clone());
+                }
+            } else if !list.iter().any(|s| s == &session_id) {
+                list.push(session_id.clone());
+            }
+        }
     }
     if let Some(t) = title {
         if let Some(w) = app.get_webview_window(&window_label) {
@@ -1307,33 +1459,96 @@ pub fn update_detached_window_session(
 }
 
 #[tauri::command]
+pub async fn merge_terminal_tab_to_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_window: String,
+    target_window: String,
+    handoff: DetachedTermHandoff,
+    source_remaining_tabs: usize,
+) -> Result<(), String> {
+    deliver_tab_to_window(
+        &app,
+        &state,
+        &source_window,
+        &target_window,
+        handoff,
+        source_remaining_tabs,
+    )
+}
+
+#[tauri::command]
+pub async fn transfer_terminal_tab_by_drop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_window: String,
+    handoff: DetachedTermHandoff,
+    screen_x: f64,
+    screen_y: f64,
+    source_remaining_tabs: usize,
+) -> Result<String, String> {
+    let mut hit_target: Option<String> = None;
+    for (label, win) in app.webview_windows() {
+        if label == source_window || !(label == "main" || label.starts_with("term-")) {
+            continue;
+        }
+        if !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
+            continue;
+        }
+        let Ok(pos) = win.outer_position() else {
+            continue;
+        };
+        let Ok(size) = win.outer_size() else {
+            continue;
+        };
+        let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+        let lx = pos.x as f64 / scale;
+        let ly = pos.y as f64 / scale;
+        let lw = size.width as f64 / scale;
+        let lh = size.height as f64 / scale;
+        if screen_x >= lx && screen_x <= lx + lw && screen_y >= ly && screen_y <= ly + lh {
+            hit_target = Some(label);
+            break;
+        }
+    }
+
+    if let Some(target_label) = hit_target {
+        deliver_tab_to_window(
+            &app,
+            &state,
+            &source_window,
+            &target_label,
+            handoff,
+            source_remaining_tabs,
+        )?;
+        return Ok(format!("merged:{}", target_label));
+    }
+
+    if source_window == "main" || source_remaining_tabs > 0 {
+        if source_window.starts_with("term-") {
+            remove_session_from_window(&state, &source_window, &handoff.session_id);
+        }
+        let new_label = spawn_detached_window(&app, &state, handoff, Some(screen_x), Some(screen_y))?;
+        return Ok(format!("detached:{}", new_label));
+    }
+
+    if let Some(w) = app.get_webview_window(&source_window) {
+        let _ = w.set_position(tauri::LogicalPosition::new(
+            (screen_x - 160.0).max(16.0),
+            (screen_y - 20.0).max(16.0),
+        ));
+    }
+    Ok("noop".to_string())
+}
+
+#[tauri::command]
 pub async fn merge_detached_terminal_to_main(
     app: AppHandle,
     state: State<'_, AppState>,
     window_label: String,
     handoff: DetachedTermHandoff,
 ) -> Result<(), String> {
-    if let Ok(mut map) = state.detached_window_sessions.lock() {
-        map.remove(&window_label);
-    }
-    if let Ok(mut ready) = state.detached_window_ready.lock() {
-        ready.remove(&window_label);
-    }
-    let merge_key = format!("merge-{}", window_label);
-    if let Ok(mut map) = state.detached_handoffs.lock() {
-        map.insert(merge_key.clone(), handoff);
-    }
-    crate::show_main_window(&app);
-    let _ = app.emit("terminal-merge-back", merge_key);
-    let app_destroy = app.clone();
-    let label_destroy = window_label.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        if let Some(w) = app_destroy.get_webview_window(&label_destroy) {
-            let _ = w.destroy();
-        }
-    });
-    Ok(())
+    deliver_tab_to_window(&app, &state, &window_label, "main", handoff, 0)
 }
 
 #[tauri::command]
@@ -1342,27 +1557,39 @@ pub async fn close_detached_terminal_window(
     state: State<'_, AppState>,
     window_label: String,
     session_id: Option<String>,
+    close_window: Option<bool>,
 ) -> Result<(), String> {
-    let mapped_sid = state
-        .detached_window_sessions
-        .lock()
-        .ok()
-        .and_then(|mut m| m.remove(&window_label));
-    if let Ok(mut ready) = state.detached_window_ready.lock() {
-        ready.remove(&window_label);
-    }
-    let target_sid = session_id.or(mapped_sid);
-    if let Some(sid) = target_sid {
-        let _ = app.emit("detached-session-closed", sid);
-    }
-    let app_destroy = app.clone();
-    let label_destroy = window_label.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        if let Some(w) = app_destroy.get_webview_window(&label_destroy) {
-            let _ = w.destroy();
+    let should_close = close_window.unwrap_or(true) || session_id.is_none();
+    if should_close {
+        let removed = state
+            .detached_window_sessions
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&window_label))
+            .unwrap_or_default();
+        if let Ok(mut ready) = state.detached_window_ready.lock() {
+            ready.remove(&window_label);
         }
-    });
+        if removed.is_empty() {
+            if let Some(sid) = session_id {
+                let _ = app.emit("detached-session-closed", sid);
+            }
+        } else {
+            for sid in removed {
+                let _ = app.emit("detached-session-closed", sid);
+            }
+        }
+        schedule_destroy_window(app, window_label);
+    } else if let Some(sid) = session_id {
+        let left = remove_session_from_window(&state, &window_label, &sid);
+        let _ = app.emit("detached-session-closed", sid);
+        if left == 0 {
+            if let Ok(mut ready) = state.detached_window_ready.lock() {
+                ready.remove(&window_label);
+            }
+            schedule_destroy_window(app, window_label);
+        }
+    }
     Ok(())
 }
 

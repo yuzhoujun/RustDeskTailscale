@@ -436,7 +436,7 @@ pub fn run() {
                                 .detached_window_sessions
                                 .lock()
                                 .ok()
-                                .map(|m| m.contains_key(&label))
+                                .map(|m| m.get(&label).map(|v| !v.is_empty()).unwrap_or(false))
                                 .unwrap_or(false);
                             let is_ready = state
                                 .detached_window_ready
@@ -457,12 +457,13 @@ pub fn run() {
                         if let Ok(mut handoffs) = state.detached_handoffs.lock() {
                             handoffs.remove(&label);
                         }
-                        if let Some(sid) = state
+                        let sids = state
                             .detached_window_sessions
                             .lock()
                             .ok()
                             .and_then(|mut m| m.remove(&label))
-                        {
+                            .unwrap_or_default();
+                        for sid in sids {
                             let _ = state.local_shell.close(&sid);
                             let app_h = app.clone();
                             let sid_c = sid.clone();
@@ -479,6 +480,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::reveal_main_window,
+            commands::focus_main_window,
             commands::get_runtime_info,
             commands::get_fast_overview,
             commands::get_system_health,
@@ -556,7 +558,10 @@ pub fn run() {
             commands::open_external_ssh_terminal,
             commands::open_detached_terminal_window,
             commands::take_detached_terminal_handoff,
+            commands::list_terminal_windows,
             commands::update_detached_window_session,
+            commands::merge_terminal_tab_to_window,
+            commands::transfer_terminal_tab_by_drop,
             commands::merge_detached_terminal_to_main,
             commands::close_detached_terminal_window,
             commands::sftp_download_entry,

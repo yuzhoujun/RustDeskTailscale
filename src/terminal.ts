@@ -3,10 +3,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { t } from "./i18n";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { getActiveLocaleCode, t } from "./i18n";
 import type {
   ActiveSshSessionSummary,
   DetachedTermHandoff,
+  DetachedWindowInfo,
   LocalShellClosedEvent,
   LocalShellOutputEvent,
   LocalShellProfile,
@@ -592,6 +594,7 @@ function serializeOutputHistoryB64(s: TermSession): string {
 }
 
 function buildHandoffFromSession(s: TermSession): DetachedTermHandoff {
+  const dlPrefs = callbacks?.getSftpDownloadPrefs?.();
   return {
     sessionId: s.id,
     kind: s.kind,
@@ -608,6 +611,12 @@ function buildHandoffFromSession(s: TermSession): DetachedTermHandoff {
     followCwd: s.followCwd,
     serializedBufferB64: serializeOutputHistoryB64(s),
     reconnectReq: s.reconnectReq ? { ...s.reconnectReq } : null,
+    theme: document.documentElement.dataset.theme || null,
+    language: getActiveLocaleCode() || null,
+    terminalFontSize: callbacks?.getTerminalFontSize() || 13,
+    defaultDownloadDir: dlPrefs?.defaultDir || null,
+    sftpDownloadDir: dlPrefs?.globalDir || null,
+    sftpDownloadNoPrompt: dlPrefs?.globalNoPrompt ?? null,
   };
 }
 
@@ -1631,8 +1640,13 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
   const idx = order.indexOf(s.id);
   const canReconnect = s.kind === "ssh" && s.closed && !!s.reconnectReq;
   const connText = s.kind === "local" ? s.label : `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`;
+  const canDetach = !detachedWindowLabel || sessions.size > 1;
   const detachOrMergeHtml = detachedWindowLabel
-    ? `<button class="sftp-ctx-item" data-tabctx="merge">${SFTP_ICONS.mergeIn}<span>${esc(t("term.tab_merge_main"))}</span></button>`
+    ? `<button class="sftp-ctx-item" data-tabctx="merge-main">${SFTP_ICONS.mergeIn}<span>${esc(t("term.tab_merge_main"))}</span></button>${
+        canDetach
+          ? `<button class="sftp-ctx-item" data-tabctx="detach">${SFTP_ICONS.popOut}<span>${esc(t("term.tab_detach"))}</span></button>`
+          : ""
+      }`
     : `<button class="sftp-ctx-item" data-tabctx="detach">${SFTP_ICONS.popOut}<span>${esc(t("term.tab_detach"))}</span></button>`;
   const menu = document.createElement("div");
   menu.id = "sftp-ctx-menu";
@@ -1644,6 +1658,7 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
         : ""
     }
     ${detachOrMergeHtml}
+    <div id="tabctx-merge-targets"></div>
     <button class="sftp-ctx-item" data-tabctx="copy-info">${SFTP_ICONS.copy}<span>${esc(t("term.tab_copy_info"))}</span></button>
     <div class="sftp-ctx-sep"></div>
     <button class="sftp-ctx-item" data-tabctx="close-others" ${order.length <= 1 ? "disabled" : ""}><span>${esc(t("term.tab_close_others"))}</span></button>
@@ -1659,8 +1674,8 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
         void reconnectSession(s);
       } else if (act === "detach") {
         void detachSessionToWindow(s.id);
-      } else if (act === "merge") {
-        void mergeSessionBackToMain(s.id);
+      } else if (act === "merge-main") {
+        void mergeSessionToWindow(s.id, "main");
       } else if (act === "copy-info") {
         try {
           await navigator.clipboard.writeText(connText);
@@ -1683,6 +1698,30 @@ function openTabContextMenu(s: TermSession, x: number, y: number) {
       }
     });
   });
+
+  const selfLabel = detachedWindowLabel ?? "main";
+  void invoke<DetachedWindowInfo[]>("list_terminal_windows", { excludeLabel: selfLabel })
+    .then((wins) => {
+      if (document.getElementById("sftp-ctx-menu") !== menu) return;
+      const others = wins.filter((w) => w.label.startsWith("term-"));
+      if (others.length === 0) return;
+      const host = menu.querySelector<HTMLElement>("#tabctx-merge-targets");
+      if (!host) return;
+      host.innerHTML = others
+        .map((w) => {
+          const shortTitle = w.title.replace(/\s+—\s+RustDeskTailscale$/, "");
+          return `<button class="sftp-ctx-item" data-tabctx-merge="${esc(w.label)}">${SFTP_ICONS.mergeIn}<span>${esc(t("term.tab_merge_into_window", { title: shortTitle }))}</span></button>`;
+        })
+        .join("");
+      host.querySelectorAll<HTMLElement>("[data-tabctx-merge]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetWin = btn.dataset.tabctxMerge;
+          closeContextMenu();
+          if (targetWin) void mergeSessionToWindow(s.id, targetWin);
+        });
+      });
+    })
+    .catch(() => {});
 }
 
 function renderTabs() {
@@ -1699,8 +1738,12 @@ function renderTabs() {
   const sessionList = Array.from(sessions.values());
   const sessionTabsHtml = sessionList
     .map((s, idx) => {
+      const multi = sessionList.length > 1;
       const hoverActions = detachedWindowLabel
         ? `<span class="term-tab-hover-actions">
+            ${multi ? `<button type="button" class="term-tab-micro" data-term-move="${esc(s.id)}:-1" title="${esc(t("term.tab_move_left"))}" ${idx === 0 ? "disabled" : ""}>${SFTP_ICONS.chevronLeft}</button>` : ""}
+            ${multi ? `<button type="button" class="term-tab-micro" data-term-move="${esc(s.id)}:1" title="${esc(t("term.tab_move_right"))}" ${idx === sessionList.length - 1 ? "disabled" : ""}>${SFTP_ICONS.chevronRight}</button>` : ""}
+            ${multi ? `<button type="button" class="term-tab-micro" data-term-detach="${esc(s.id)}" title="${esc(t("term.tab_detach"))}">${SFTP_ICONS.popOut}</button>` : ""}
             <button type="button" class="term-tab-micro" data-term-merge="${esc(s.id)}" title="${esc(t("term.tab_merge_main"))}">${SFTP_ICONS.mergeIn}</button>
           </span>`
         : `<span class="term-tab-hover-actions">
@@ -1805,12 +1848,10 @@ function renderTabs() {
           if (!dragPill) {
             dragPill = document.createElement("div");
             dragPill.className = "term-drag-pill";
-            dragPill.textContent = detachedWindowLabel
-              ? t("term.drag_merge_hint")
-              : t("term.drag_detach_hint");
+            dragPill.textContent = t("term.drag_detach_or_merge_hint");
             document.body.appendChild(dragPill);
           }
-          dragPill.style.left = `${Math.max(8, Math.min(window.innerWidth - 190, me.clientX + 12))}px`;
+          dragPill.style.left = `${Math.max(8, Math.min(window.innerWidth - 260, me.clientX + 12))}px`;
           dragPill.style.top = `${Math.max(8, Math.min(window.innerHeight - 36, me.clientY + 12))}px`;
           return;
         }
@@ -1819,7 +1860,7 @@ function renderTabs() {
           dragPill.remove();
           dragPill = null;
         }
-        if (!detachedWindowLabel) {
+        if (sessions.size > 1) {
           const siblings = Array.from(tabsEl.querySelectorAll<HTMLElement>("[data-term-tab]"));
           const myIdx = siblings.indexOf(el);
           if (myIdx > 0) {
@@ -1874,11 +1915,7 @@ function renderTabs() {
         const id = el.dataset.termTab;
         cleanupDrag();
         if (shouldTearOff && id) {
-          if (detachedWindowLabel) {
-            void mergeSessionBackToMain(id);
-          } else {
-            void detachSessionToWindow(id);
-          }
+          void transferTabByDrop(id, ue.screenX, ue.screenY);
         } else if (shouldCommitOrder) {
           reorderSessionsFromDom();
           renderTabs();
@@ -4844,38 +4881,78 @@ function createLocalSessionPane(res: LocalShellStartResponse) {
   attachTermCommonBehavior(session);
 }
 
+async function removeLocalTabAfterTransfer(s: TermSession, trackInDetached: boolean) {
+  if (s.cwdDebounceTimer !== null) {
+    window.clearTimeout(s.cwdDebounceTimer);
+    s.cwdDebounceTimer = null;
+  }
+  if (trackInDetached && s.kind === "ssh" && !s.closed && s.sftpReady) {
+    detachedSessions.set(s.id, {
+      id: s.id,
+      label: s.label,
+      hostname: s.hostname,
+      host: s.host,
+      port: s.port,
+      username: s.username,
+      homeDir: s.homeDir,
+      cwd: s.cwd,
+    });
+  }
+  sessions.delete(s.id);
+  s.paneEl.remove();
+  s.term.dispose();
+  if (activeId === s.id) {
+    activeId = Array.from(sessions.keys()).pop() ?? HOME_TAB_ID;
+  }
+  notifyCount();
+  callbacks?.onSshSessionsChanged?.();
+  if (!(detachedWindowLabel && sessions.size === 0)) {
+    switchToSession(activeId ?? HOME_TAB_ID);
+  }
+}
+
 async function detachSessionToWindow(id: string) {
   const s = sessions.get(id);
-  if (!s || detachedWindowLabel || detachingIds.has(id)) return;
+  if (!s || detachingIds.has(id)) return;
+  if (detachedWindowLabel && sessions.size <= 1) return;
   detachingIds.add(id);
   const handoff = buildHandoffFromSession(s);
   try {
-    await invoke<string>("open_detached_terminal_window", { handoff });
-    if (s.cwdDebounceTimer !== null) {
-      window.clearTimeout(s.cwdDebounceTimer);
-      s.cwdDebounceTimer = null;
-    }
-    if (s.kind === "ssh" && !s.closed && s.sftpReady) {
-      detachedSessions.set(s.id, {
-        id: s.id,
-        label: s.label,
-        hostname: s.hostname,
-        host: s.host,
-        port: s.port,
-        username: s.username,
-        homeDir: s.homeDir,
-        cwd: s.cwd,
+    await invoke<string>("open_detached_terminal_window", {
+      handoff,
+      screenX: null,
+      screenY: null,
+    });
+    if (detachedWindowLabel) {
+      await invoke("close_detached_terminal_window", {
+        windowLabel: detachedWindowLabel,
+        sessionId: id,
+        closeWindow: false,
       });
     }
-    sessions.delete(id);
-    s.paneEl.remove();
-    s.term.dispose();
-    if (activeId === id) {
-      activeId = Array.from(sessions.keys()).pop() ?? HOME_TAB_ID;
-    }
-    notifyCount();
-    callbacks?.onSshSessionsChanged?.();
-    switchToSession(activeId ?? HOME_TAB_ID);
+    await removeLocalTabAfterTransfer(s, !detachedWindowLabel);
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  } finally {
+    detachingIds.delete(id);
+  }
+}
+
+async function mergeSessionToWindow(id: string, targetWindow: string) {
+  const s = sessions.get(id);
+  if (!s || detachingIds.has(id)) return;
+  detachingIds.add(id);
+  const handoff = buildHandoffFromSession(s);
+  const sourceWindow = detachedWindowLabel ?? "main";
+  const sourceRemainingTabs = Math.max(0, sessions.size - 1);
+  try {
+    await invoke("merge_terminal_tab_to_window", {
+      sourceWindow,
+      targetWindow,
+      handoff,
+      sourceRemainingTabs,
+    });
+    await removeLocalTabAfterTransfer(s, !detachedWindowLabel && targetWindow.startsWith("term-"));
   } catch (err) {
     callbacks?.showToast(String(err), true);
   } finally {
@@ -4884,23 +4961,32 @@ async function detachSessionToWindow(id: string) {
 }
 
 async function mergeSessionBackToMain(id: string) {
+  await mergeSessionToWindow(id, "main");
+}
+
+async function transferTabByDrop(id: string, screenX: number, screenY: number) {
   const s = sessions.get(id);
-  if (!s || !detachedWindowLabel) return;
+  if (!s || detachingIds.has(id)) return;
+  detachingIds.add(id);
   const handoff = buildHandoffFromSession(s);
-  if (s.cwdDebounceTimer !== null) {
-    window.clearTimeout(s.cwdDebounceTimer);
-    s.cwdDebounceTimer = null;
-  }
-  sessions.delete(id);
-  s.paneEl.remove();
-  s.term.dispose();
+  const sourceWindow = detachedWindowLabel ?? "main";
+  const sourceRemainingTabs = Math.max(0, sessions.size - 1);
   try {
-    await invoke("merge_detached_terminal_to_main", {
-      windowLabel: detachedWindowLabel,
+    const outcome = await invoke<string>("transfer_terminal_tab_by_drop", {
+      sourceWindow,
       handoff,
+      screenX,
+      screenY,
+      sourceRemainingTabs,
     });
+    if (outcome.startsWith("merged:") || outcome.startsWith("detached:")) {
+      const movedAwayFromMain = !detachedWindowLabel && outcome !== "merged:main";
+      await removeLocalTabAfterTransfer(s, movedAwayFromMain);
+    }
   } catch (err) {
     callbacks?.showToast(String(err), true);
+  } finally {
+    detachingIds.delete(id);
   }
 }
 
@@ -4975,7 +5061,7 @@ export function adoptDetachedSession(handoff: DetachedTermHandoff) {
   if (!session.closed && session.kind === "ssh" && session.sftpReady) {
     void loadSftpDir(session.id, session.cwd, true);
   }
-  window.setTimeout(() => fitActiveSession(), 120);
+  window.requestAnimationFrame(() => fitActiveSession());
 }
 
 async function reconnectSession(session: TermSession) {
@@ -5010,6 +5096,7 @@ async function reconnectSession(session: TermSession) {
     if (detachedWindowLabel) {
       void invoke("update_detached_window_session", {
         windowLabel: detachedWindowLabel,
+        oldSessionId: oldId,
         sessionId: session.id,
         title: session.label,
       });
@@ -5135,9 +5222,18 @@ function switchToSession(id: string) {
   renderSftp();
   renderMonitor();
   if (!isHome) {
+    const active = sessions.get(id);
+    if (detachedWindowLabel && active) {
+      void invoke("update_detached_window_session", {
+        windowLabel: detachedWindowLabel,
+        oldSessionId: null,
+        sessionId: active.id,
+        title: active.label,
+      });
+    }
     fitActiveSession();
-    window.setTimeout(() => fitActiveSession(), 120);
-    sessions.get(id)?.term.focus();
+    window.requestAnimationFrame(() => fitActiveSession());
+    active?.term.focus();
   }
 }
 
@@ -5166,12 +5262,20 @@ async function closeSession(id: string) {
   }
   notifyCount();
   callbacks?.onSshSessionsChanged?.();
-  if (detachedWindowLabel && sessions.size === 0) {
+  if (detachedWindowLabel) {
+    if (sessions.size === 0) {
+      void invoke("close_detached_terminal_window", {
+        windowLabel: detachedWindowLabel,
+        sessionId: id,
+        closeWindow: true,
+      });
+      return;
+    }
     void invoke("close_detached_terminal_window", {
       windowLabel: detachedWindowLabel,
       sessionId: id,
+      closeWindow: false,
     });
-    return;
   }
   switchToSession(activeId ?? HOME_TAB_ID);
 }
@@ -5555,17 +5659,22 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     s.term.write(bytes);
   });
 
-  if (!detachedWindowLabel) {
-    void listen<string>("terminal-merge-back", async (ev) => {
-      const mergeKey = ev.payload;
-      const handoff = await invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
-        key: mergeKey,
-      });
-      if (!handoff) return;
-      detachedSessions.delete(handoff.sessionId);
-      adoptDetachedSession(handoff);
-      callbacks?.onOpenTerminalTab();
+  void getCurrentWebviewWindow().listen<string>("terminal-adopt-tab", async (ev) => {
+    const adoptKey = ev.payload;
+    const handoff = await invoke<DetachedTermHandoff | null>("take_detached_terminal_handoff", {
+      key: adoptKey,
     });
+    if (!handoff) return;
+    if (!detachedWindowLabel) {
+      detachedSessions.delete(handoff.sessionId);
+    }
+    adoptDetachedSession(handoff);
+    if (!detachedWindowLabel) {
+      callbacks?.onOpenTerminalTab();
+    }
+  });
+
+  if (!detachedWindowLabel) {
     void listen<string>("detached-session-closed", (ev) => {
       if (detachedSessions.delete(ev.payload)) {
         notifyCount();
@@ -5577,15 +5686,46 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     });
   } else {
     void listen<string>("detached-window-close-requested", async () => {
-      const sid = activeId && activeId !== HOME_TAB_ID ? activeId : Array.from(sessions.keys())[0];
-      if (sid) {
-        await requestCloseSession(sid);
-      } else {
+      const list = Array.from(sessions.values());
+      if (list.length === 0) {
         await invoke("close_detached_terminal_window", {
           windowLabel: detachedWindowLabel,
           sessionId: null,
+          closeWindow: true,
         });
+        return;
       }
+      let totalTunnels = 0;
+      for (const s of list) {
+        if (s.kind === "ssh" && !s.closed) {
+          try {
+            const tuns = await invoke<SshTunnelInfo[]>("ssh_list_tunnels", { sessionId: s.id });
+            totalTunnels += tuns.length;
+          } catch {
+            // Ignore tunnel lookup failures
+          }
+        }
+      }
+      if (totalTunnels > 0 && !window.confirm(t("term.tab_close_tunnel_confirm", { count: totalTunnels }))) {
+        return;
+      }
+      for (const s of list) {
+        if (!s.closed) {
+          if (s.kind === "local") {
+            void invoke("local_shell_close", { sessionId: s.id });
+          } else {
+            void invoke("ssh_disconnect", { sessionId: s.id });
+          }
+        }
+        s.paneEl.remove();
+        s.term.dispose();
+        sessions.delete(s.id);
+      }
+      await invoke("close_detached_terminal_window", {
+        windowLabel: detachedWindowLabel,
+        sessionId: null,
+        closeWindow: true,
+      });
     });
   }
 

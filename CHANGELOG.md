@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3-beta.6-win-linux] - 2026-12-26
+
+### Added
+- **Edge-Style Multi-Tab Detached Terminal Windows & Cross-Window Merging**:
+  - Upgraded detached terminal windows (`term-*`) to hold multiple tabs, reorder tabs horizontally, pop a tab out into another window, or merge tabs between any two open RT windows via pointer drag-and-drop (screen-coordinate hit-testing) or the tab right-click menu (**Merge into Window**).
+  - Clicking **Open in File Transfer** from a detached window now focuses and raises the main window automatically.
+- **SFTP Side-Pane Upload/Download Sync to File Transfer Queue**:
+  - `sftp_upload_file`, `sftp_download_file_to`, and `sftp_download_entry` now emit `transfer-progress` events so uploads and downloads started from the SSH terminal SFTP side pane (in main or detached windows) appear live in the **File Transfer** bottom queue.
+- **Privacy Mode Parallel Status Badges & Always-Visible Driver Button**:
+  - Replaced the single Active/Off badge in **Settings → Environment → Privacy Mode & Virtual Display** with parallel status badges (`Not Configured`, `Mode 1 · RD Overlay`, `Mode 2 · Pure Black` / `Mode 2 · No Driver`, `macOS Pure Black`, `Virtual Display Ready`, `Auto-Request On`).
+  - Kept the one-click **Install Virtual Display Driver** button visible on Windows whenever the driver is not installed (and shown disabled on Linux with an explanatory tooltip).
+
+### Changed
+- **Setup Wizard Path Clarity (Steps 1 & 2)**:
+  - Added a read-only **Detected path** row to Step 1 (Tailscale) matching Step 2 (RustDesk), clarified that official one-click installers use OS system directories (`C:\Program Files\...` / `/usr/bin`), and renamed the Step 2 button to **Specify Portable / Custom Path**.
+- **Privacy Auto-Request Hint**: Clarified that if the target host has not allowed Privacy Mode, RustDesk only shows a permission notice and keeps the session usable.
+
+### Fixed
+- **Detached Terminal Startup Speed & White-Flash Elimination**: Detached windows now start hidden (`visible(false)`), receive theme/locale/font/download prefs in the handoff payload, skip non-essential startup IPCs, fit xterm on the next animation frame, and reveal only once ready.
+
 ## [0.6.3-beta.5-win-linux] - 2026-12-26
 
 ### Added

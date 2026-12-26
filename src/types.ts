@@ -631,6 +631,18 @@ export interface DetachedTermHandoff {
   followCwd: boolean;
   serializedBufferB64: string;
   reconnectReq?: SshConnectRequest | null;
+  theme?: string | null;
+  language?: string | null;
+  terminalFontSize?: number | null;
+  defaultDownloadDir?: string | null;
+  sftpDownloadDir?: string | null;
+  sftpDownloadNoPrompt?: boolean | null;
+}
+
+export interface DetachedWindowInfo {
+  label: string;
+  title: string;
+  sessionCount: number;
 }
 
 export interface TcpEndpointProbeResult {

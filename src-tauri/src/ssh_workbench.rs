@@ -1681,8 +1681,43 @@ impl SshManager {
             .map_err(|e| format!("Failed to rename: {}", e))
     }
 
+    fn emit_simple_transfer(
+        app: &AppHandle,
+        id: &str,
+        session_id: &str,
+        direction: &str,
+        filename: &str,
+        local_path: &str,
+        remote_path: &str,
+        is_dir: bool,
+        transferred_bytes: u64,
+        total_bytes: u64,
+        speed_bps: f64,
+        status: &str,
+        error: Option<String>,
+    ) {
+        let _ = app.emit(
+            "transfer-progress",
+            TransferProgressEvent {
+                id: id.to_string(),
+                session_id: session_id.to_string(),
+                direction: direction.to_string(),
+                filename: filename.to_string(),
+                local_path: local_path.to_string(),
+                remote_path: remote_path.to_string(),
+                is_dir,
+                transferred_bytes,
+                total_bytes,
+                speed_bps,
+                status: status.to_string(),
+                error,
+            },
+        );
+    }
+
     pub async fn sftp_upload_file(
         &self,
+        app: &AppHandle,
         session_id: &str,
         remote_dir: &str,
         filename: &str,
@@ -1697,43 +1732,125 @@ impl SshManager {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Invalid filename.".to_string())?;
         let remote_path = join_remote_path(remote_dir, safe_name);
+        let total = bytes.len() as u64;
+        let xfer_id = format!(
+            "sftp-up-{}-{}",
+            std::process::id(),
+            self.next_id.fetch_add(1, Ordering::SeqCst)
+        );
+        let started = Instant::now();
+        Self::emit_simple_transfer(
+            app,
+            &xfer_id,
+            session_id,
+            "upload",
+            safe_name,
+            safe_name,
+            &remote_path,
+            false,
+            0,
+            total,
+            0.0,
+            "running",
+            None,
+        );
 
-        let entry = self.get_entry(session_id).await?;
+        let entry = match self.get_entry(session_id).await {
+            Ok(e) => e,
+            Err(err) => {
+                Self::emit_simple_transfer(
+                    app,
+                    &xfer_id,
+                    session_id,
+                    "upload",
+                    safe_name,
+                    safe_name,
+                    &remote_path,
+                    false,
+                    0,
+                    total,
+                    0.0,
+                    "error",
+                    Some(err.clone()),
+                );
+                return Err(err);
+            }
+        };
         let guard = entry.sftp.lock().await;
-        let sftp = guard
-            .as_ref()
-            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
-        sftp.write(&remote_path, &bytes)
-            .await
-            .map_err(|e| format!("Upload failed: {}", e))?;
+        let Some(sftp) = guard.as_ref() else {
+            let err = "SFTP subsystem is unavailable.".to_string();
+            Self::emit_simple_transfer(
+                app,
+                &xfer_id,
+                session_id,
+                "upload",
+                safe_name,
+                safe_name,
+                &remote_path,
+                false,
+                0,
+                total,
+                0.0,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(err);
+        };
+        if let Err(e) = sftp.write(&remote_path, &bytes).await {
+            let err = format!("Upload failed: {}", e);
+            Self::emit_simple_transfer(
+                app,
+                &xfer_id,
+                session_id,
+                "upload",
+                safe_name,
+                safe_name,
+                &remote_path,
+                false,
+                0,
+                total,
+                0.0,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(err);
+        }
+        let elapsed = started.elapsed().as_secs_f64().max(0.001);
+        Self::emit_simple_transfer(
+            app,
+            &xfer_id,
+            session_id,
+            "upload",
+            safe_name,
+            safe_name,
+            &remote_path,
+            false,
+            total,
+            total,
+            (total as f64) / elapsed,
+            "done",
+            None,
+        );
         Ok(remote_path)
     }
 
     pub async fn sftp_download_file(
         &self,
+        app: &AppHandle,
         session_id: &str,
         remote_path: &str,
     ) -> Result<String, String> {
-        self.sftp_download_file_to(session_id, remote_path, None).await
+        self.sftp_download_file_to(app, session_id, remote_path, None)
+            .await
     }
 
     pub async fn sftp_download_file_to(
         &self,
+        app: &AppHandle,
         session_id: &str,
         remote_path: &str,
         target_dir: Option<&str>,
     ) -> Result<String, String> {
-        let entry = self.get_entry(session_id).await?;
-        let bytes = {
-            let guard = entry.sftp.lock().await;
-            let sftp = guard
-                .as_ref()
-                .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
-            sftp.read(remote_path)
-                .await
-                .map_err(|e| format!("Download failed: {}", e))?
-        };
-
         let filename = remote_path
             .rsplit('/')
             .next()
@@ -1745,11 +1862,152 @@ impl SshManager {
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir),
         };
-        fs::create_dir_all(&download_dir)
-            .map_err(|e| format!("Failed to create download folder: {}", e))?;
+        let xfer_id = format!(
+            "sftp-dl-{}-{}",
+            std::process::id(),
+            self.next_id.fetch_add(1, Ordering::SeqCst)
+        );
+        let started = Instant::now();
+        Self::emit_simple_transfer(
+            app,
+            &xfer_id,
+            session_id,
+            "download",
+            filename,
+            &download_dir.to_string_lossy(),
+            remote_path,
+            false,
+            0,
+            0,
+            0.0,
+            "running",
+            None,
+        );
+
+        let entry = match self.get_entry(session_id).await {
+            Ok(e) => e,
+            Err(err) => {
+                Self::emit_simple_transfer(
+                    app,
+                    &xfer_id,
+                    session_id,
+                    "download",
+                    filename,
+                    &download_dir.to_string_lossy(),
+                    remote_path,
+                    false,
+                    0,
+                    0,
+                    0.0,
+                    "error",
+                    Some(err.clone()),
+                );
+                return Err(err);
+            }
+        };
+        let bytes = {
+            let guard = entry.sftp.lock().await;
+            let Some(sftp) = guard.as_ref() else {
+                let err = "SFTP subsystem is unavailable.".to_string();
+                Self::emit_simple_transfer(
+                    app,
+                    &xfer_id,
+                    session_id,
+                    "download",
+                    filename,
+                    &download_dir.to_string_lossy(),
+                    remote_path,
+                    false,
+                    0,
+                    0,
+                    0.0,
+                    "error",
+                    Some(err.clone()),
+                );
+                return Err(err);
+            };
+            match sftp.read(remote_path).await {
+                Ok(b) => b,
+                Err(e) => {
+                    let err = format!("Download failed: {}", e);
+                    Self::emit_simple_transfer(
+                        app,
+                        &xfer_id,
+                        session_id,
+                        "download",
+                        filename,
+                        &download_dir.to_string_lossy(),
+                        remote_path,
+                        false,
+                        0,
+                        0,
+                        0.0,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    return Err(err);
+                }
+            }
+        };
+
+        if let Err(e) = fs::create_dir_all(&download_dir) {
+            let err = format!("Failed to create download folder: {}", e);
+            Self::emit_simple_transfer(
+                app,
+                &xfer_id,
+                session_id,
+                "download",
+                filename,
+                &download_dir.to_string_lossy(),
+                remote_path,
+                false,
+                0,
+                bytes.len() as u64,
+                0.0,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(err);
+        }
         let dest = unique_download_path(&download_dir, filename);
-        fs::write(&dest, bytes).map_err(|e| format!("Failed to save downloaded file: {}", e))?;
-        Ok(dest.to_string_lossy().to_string())
+        let dest_str = dest.to_string_lossy().to_string();
+        let total = bytes.len() as u64;
+        if let Err(e) = fs::write(&dest, bytes) {
+            let err = format!("Failed to save downloaded file: {}", e);
+            Self::emit_simple_transfer(
+                app,
+                &xfer_id,
+                session_id,
+                "download",
+                filename,
+                &dest_str,
+                remote_path,
+                false,
+                0,
+                total,
+                0.0,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(err);
+        }
+        let elapsed = started.elapsed().as_secs_f64().max(0.001);
+        Self::emit_simple_transfer(
+            app,
+            &xfer_id,
+            session_id,
+            "download",
+            filename,
+            &dest_str,
+            remote_path,
+            false,
+            total,
+            total,
+            (total as f64) / elapsed,
+            "done",
+            None,
+        );
+        Ok(dest_str)
     }
 
     pub async fn sftp_exists(&self, session_id: &str, path: &str) -> Result<bool, String> {
@@ -2040,6 +2298,7 @@ impl SshManager {
 
     pub async fn sftp_download_entry(
         &self,
+        app: &AppHandle,
         session_id: &str,
         remote_path: &str,
         is_dir: bool,
@@ -2047,10 +2306,9 @@ impl SshManager {
     ) -> Result<String, String> {
         if !is_dir {
             return self
-                .sftp_download_file_to(session_id, remote_path, target_dir)
+                .sftp_download_file_to(app, session_id, remote_path, target_dir)
                 .await;
         }
-        let entry = self.get_entry(session_id).await?;
         let folder_name = remote_path
             .trim_end_matches('/')
             .rsplit('/')
@@ -2066,13 +2324,75 @@ impl SshManager {
         fs::create_dir_all(&download_dir)
             .map_err(|e| format!("Failed to create download folder: {}", e))?;
         let dest_root = unique_download_path(&download_dir, folder_name);
+        let dest_root_str = dest_root.to_string_lossy().to_string();
         fs::create_dir_all(&dest_root)
             .map_err(|e| format!("Failed to create local folder: {}", e))?;
 
+        let xfer_id = format!(
+            "sftp-dir-{}-{}",
+            std::process::id(),
+            self.next_id.fetch_add(1, Ordering::SeqCst)
+        );
+        let started = Instant::now();
+        let mut last_emit = Instant::now();
+        let mut transferred: u64 = 0;
+        Self::emit_simple_transfer(
+            app,
+            &xfer_id,
+            session_id,
+            "download",
+            folder_name,
+            &dest_root_str,
+            remote_path,
+            true,
+            0,
+            0,
+            0.0,
+            "running",
+            None,
+        );
+
+        let entry = match self.get_entry(session_id).await {
+            Ok(e) => e,
+            Err(err) => {
+                Self::emit_simple_transfer(
+                    app,
+                    &xfer_id,
+                    session_id,
+                    "download",
+                    folder_name,
+                    &dest_root_str,
+                    remote_path,
+                    true,
+                    0,
+                    0,
+                    0.0,
+                    "error",
+                    Some(err.clone()),
+                );
+                return Err(err);
+            }
+        };
         let guard = entry.sftp.lock().await;
-        let sftp = guard
-            .as_ref()
-            .ok_or_else(|| "SFTP subsystem is unavailable.".to_string())?;
+        let Some(sftp) = guard.as_ref() else {
+            let err = "SFTP subsystem is unavailable.".to_string();
+            Self::emit_simple_transfer(
+                app,
+                &xfer_id,
+                session_id,
+                "download",
+                folder_name,
+                &dest_root_str,
+                remote_path,
+                true,
+                0,
+                0,
+                0.0,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(err);
+        };
 
         // Iterative BFS with depth cap 8 (skips symlinks to avoid cycles).
         let mut queue: Vec<(String, PathBuf, usize)> = vec![(remote_path.to_string(), dest_root.clone(), 0)];
@@ -2080,10 +2400,28 @@ impl SshManager {
             if depth > 8 {
                 continue;
             }
-            let items = sftp
-                .read_dir(&cur_remote)
-                .await
-                .map_err(|e| format!("Failed to list {}: {}", cur_remote, e))?;
+            let items = match sftp.read_dir(&cur_remote).await {
+                Ok(list) => list,
+                Err(e) => {
+                    let err = format!("Failed to list {}: {}", cur_remote, e);
+                    Self::emit_simple_transfer(
+                        app,
+                        &xfer_id,
+                        session_id,
+                        "download",
+                        folder_name,
+                        &dest_root_str,
+                        remote_path,
+                        true,
+                        transferred,
+                        transferred,
+                        0.0,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    return Err(err);
+                }
+            };
             for item in items {
                 let meta = item.metadata();
                 if meta.is_symlink() {
@@ -2097,16 +2435,71 @@ impl SshManager {
                         .map_err(|e| format!("Failed to create folder {}: {}", child_local.display(), e))?;
                     queue.push((child_remote, child_local, depth + 1));
                 } else {
-                    let bytes = sftp
-                        .read(&child_remote)
-                        .await
-                        .map_err(|e| format!("Failed to download {}: {}", child_remote, e))?;
+                    let bytes = match sftp.read(&child_remote).await {
+                        Ok(b) => b,
+                        Err(e) => {
+                            let err = format!("Failed to download {}: {}", child_remote, e);
+                            Self::emit_simple_transfer(
+                                app,
+                                &xfer_id,
+                                session_id,
+                                "download",
+                                folder_name,
+                                &dest_root_str,
+                                remote_path,
+                                true,
+                                transferred,
+                                transferred,
+                                0.0,
+                                "error",
+                                Some(err.clone()),
+                            );
+                            return Err(err);
+                        }
+                    };
+                    let sz = bytes.len() as u64;
                     fs::write(&child_local, bytes)
                         .map_err(|e| format!("Failed to save {}: {}", child_local.display(), e))?;
+                    transferred += sz;
+                    if last_emit.elapsed() >= Duration::from_millis(120) {
+                        let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                        Self::emit_simple_transfer(
+                            app,
+                            &xfer_id,
+                            session_id,
+                            "download",
+                            folder_name,
+                            &dest_root_str,
+                            remote_path,
+                            true,
+                            transferred,
+                            0,
+                            (transferred as f64) / elapsed,
+                            "running",
+                            None,
+                        );
+                        last_emit = Instant::now();
+                    }
                 }
             }
         }
-        Ok(dest_root.to_string_lossy().to_string())
+        let elapsed = started.elapsed().as_secs_f64().max(0.001);
+        Self::emit_simple_transfer(
+            app,
+            &xfer_id,
+            session_id,
+            "download",
+            folder_name,
+            &dest_root_str,
+            remote_path,
+            true,
+            transferred,
+            transferred,
+            (transferred as f64) / elapsed,
+            "done",
+            None,
+        );
+        Ok(dest_root_str)
     }
 
     pub async fn sftp_pause_transfer(&self, id: &str, paused: bool) -> Result<(), String> {
