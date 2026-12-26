@@ -103,6 +103,19 @@ pub mod tray_helper {
         .map_err(|e| e.to_string())?;
         menu.append(&restart_item).map_err(|e| e.to_string())?;
 
+        #[cfg(target_os = "windows")]
+        {
+            let reset_privacy_item = MenuItem::with_id(
+                app,
+                "reset_privacy_screen",
+                tr(&pack, "tray.reset_privacy_screen", "Reset Stuck Privacy Screen"),
+                true,
+                None::<&str>,
+            )
+            .map_err(|e| e.to_string())?;
+            menu.append(&reset_privacy_item).map_err(|e| e.to_string())?;
+        }
+
         let auto_enabled = app.autolaunch().is_enabled().unwrap_or(false);
         let auto_item = CheckMenuItem::with_id(
             app,
@@ -277,6 +290,7 @@ pub fn run() {
             cached_peers: Mutex::new(Vec::new()),
             detached_handoffs: Mutex::new(std::collections::HashMap::new()),
             detached_window_sessions: Mutex::new(std::collections::HashMap::new()),
+            detached_window_ready: Mutex::new(std::collections::HashSet::new()),
             ssh: ssh_workbench::SshManager::default(),
             local_shell: local_shell::LocalShellManager::default(),
             vault: vault::VaultManager::default(),
@@ -317,6 +331,9 @@ pub fn run() {
                         "open_dashboard" => show_main_window(app),
                         "restart_rustdesk" => {
                             let _ = std::thread::spawn(platform::restart_rustdesk_service);
+                        }
+                        "reset_privacy_screen" => {
+                            let _ = std::thread::spawn(platform::reset_stuck_privacy_screen);
                         }
                         "toggle_autostart" => {
                             let mgr = app.autolaunch();
@@ -421,13 +438,25 @@ pub fn run() {
                                 .ok()
                                 .map(|m| m.contains_key(&label))
                                 .unwrap_or(false);
-                            if has_session {
+                            let is_ready = state
+                                .detached_window_ready
+                                .lock()
+                                .ok()
+                                .map(|s| s.contains(&label))
+                                .unwrap_or(false);
+                            if has_session && is_ready {
                                 api.prevent_close();
                                 let _ = window.emit("detached-window-close-requested", label);
                             }
                         }
                     }
                     WindowEvent::Destroyed => {
+                        if let Ok(mut ready) = state.detached_window_ready.lock() {
+                            ready.remove(&label);
+                        }
+                        if let Ok(mut handoffs) = state.detached_handoffs.lock() {
+                            handoffs.remove(&label);
+                        }
                         if let Some(sid) = state
                             .detached_window_sessions
                             .lock()
@@ -474,6 +503,8 @@ pub fn run() {
             commands::install_rustdesk_virtual_display_driver,
             commands::deploy_rustdesk_config,
             commands::restart_rustdesk_service,
+            commands::reset_rustdesk_privacy_screen,
+            commands::set_viewer_auto_privacy,
             commands::connect_peer,
             commands::connect_rustdesk_file_transfer,
             commands::local_fs_list_roots,

@@ -201,6 +201,10 @@ pub fn find_rustdesk_binary() -> Option<String> {
     find_via_where("RustDesk.exe").or_else(|| find_via_where("rustdesk.exe"))
 }
 
+pub fn rustdesk_user_config_dir() -> Option<PathBuf> {
+    user_rustdesk_toml_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
 fn user_rustdesk_toml_path() -> Option<PathBuf> {
     dirs::config_dir()
         .map(|d| d.join("RustDesk").join("config").join("RustDesk2.toml"))
@@ -1296,6 +1300,22 @@ if (-not $svc) {
 }
 Restart-Service -Name 'RustDesk' -Force
 Write-Result $true 'RustDesk service restarted.' $null
+"#;
+    run_elevated_powershell(script)
+}
+
+pub fn reset_stuck_privacy_screen() -> ActionResult {
+    let script = r#"
+Stop-Process -Name 'RuntimeBroker_rustdesk' -Force -ErrorAction SilentlyContinue
+try {
+    Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool BlockInput(bool fBlockIt);' -Name 'WinInputReset' -Namespace 'RdtsRescue' -ErrorAction SilentlyContinue
+    [void][RdtsRescue.WinInputReset]::BlockInput($false)
+} catch {}
+$svc = Get-Service -Name 'RustDesk' -ErrorAction SilentlyContinue
+if ($svc) {
+    Restart-Service -Name 'RustDesk' -Force
+}
+Write-Result $true 'Stopped stuck privacy overlay and restarted RustDesk service.' $null
 "#;
     run_elevated_powershell(script)
 }

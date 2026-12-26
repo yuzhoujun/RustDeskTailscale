@@ -35,6 +35,10 @@ pub fn find_rustdesk_binary() -> Option<String> {
     }
 }
 
+pub fn rustdesk_user_config_dir() -> Option<PathBuf> {
+    user_rustdesk_toml_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
 fn user_rustdesk_toml_path() -> Option<PathBuf> {
     dirs::home_dir().map(|h| {
         h.join("Library")
@@ -275,6 +279,10 @@ pub fn deploy_rustdesk_config(opts: &RustDeskDeployOptions) -> ActionResult {
 
 pub fn restart_rustdesk_service() -> ActionResult {
     ActionResult::ok("Restart RustDesk manually from the macOS menu bar if needed.", None)
+}
+
+pub fn reset_stuck_privacy_screen() -> ActionResult {
+    restart_rustdesk_service()
 }
 
 pub fn connect_rustdesk_target(target: &str) -> ActionResult {

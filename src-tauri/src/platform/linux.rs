@@ -109,6 +109,10 @@ pub fn find_rustdesk_binary() -> Option<String> {
     find_in_path("rustdesk")
 }
 
+pub fn rustdesk_user_config_dir() -> Option<PathBuf> {
+    user_rustdesk_toml_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
 fn user_rustdesk_toml_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("rustdesk").join("RustDesk2.toml"))
 }
@@ -757,6 +761,10 @@ pub fn restart_rustdesk_service() -> ActionResult {
     } else {
         res
     }
+}
+
+pub fn reset_stuck_privacy_screen() -> ActionResult {
+    restart_rustdesk_service()
 }
 
 pub fn connect_rustdesk_target(target: &str) -> ActionResult {

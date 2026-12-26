@@ -22,7 +22,7 @@ use crate::tailscale;
 use crate::tray_helper;
 use crate::updater;
 use crate::vault;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -39,6 +39,7 @@ pub struct AppState {
     pub cached_peers: Mutex<Vec<PeerInfo>>,
     pub detached_handoffs: Mutex<HashMap<String, DetachedTermHandoff>>,
     pub detached_window_sessions: Mutex<HashMap<String, String>>,
+    pub detached_window_ready: Mutex<HashSet<String>>,
     pub ssh: ssh_workbench::SshManager,
     pub local_shell: local_shell::LocalShellManager,
     pub vault: vault::VaultManager,
@@ -437,6 +438,25 @@ pub async fn restart_rustdesk_service() -> Result<ActionResult, String> {
     tauri::async_runtime::spawn_blocking(platform::restart_rustdesk_service)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn reset_rustdesk_privacy_screen() -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(platform::reset_stuck_privacy_screen)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_viewer_auto_privacy(enabled: bool) -> Result<ActionResult, String> {
+    let mut cfg = config::load_config();
+    cfg.auto_request_privacy_on_connect = enabled;
+    config::save_config(&cfg)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::apply_viewer_auto_privacy_preference(enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1205,7 +1225,7 @@ pub async fn install_rdp_server(tailscale_only_fw: bool) -> Result<ActionResult,
 }
 
 #[tauri::command]
-pub fn open_detached_terminal_window(
+pub async fn open_detached_terminal_window(
     app: AppHandle,
     state: State<'_, AppState>,
     handoff: DetachedTermHandoff,
@@ -1223,11 +1243,10 @@ pub fn open_detached_terminal_window(
         map.insert(win_label.clone(), session_id);
     }
 
-    let url = format!("index.html?detachedWindow={}", win_label);
     let build_res = tauri::WebviewWindowBuilder::new(
         &app,
         &win_label,
-        tauri::WebviewUrl::App(url.into()),
+        tauri::WebviewUrl::App("index.html".into()),
     )
     .title(title)
     .inner_size(920.0, 620.0)
@@ -1243,6 +1262,9 @@ pub fn open_detached_terminal_window(
         if let Ok(mut map) = state.detached_window_sessions.lock() {
             map.remove(&win_label);
         }
+        if let Ok(mut ready) = state.detached_window_ready.lock() {
+            ready.remove(&win_label);
+        }
         return Err(format!("Failed to open detached terminal window: {}", e));
     }
 
@@ -1254,6 +1276,11 @@ pub fn take_detached_terminal_handoff(
     state: State<'_, AppState>,
     key: String,
 ) -> Option<DetachedTermHandoff> {
+    if key.starts_with("term-") {
+        if let Ok(mut ready) = state.detached_window_ready.lock() {
+            ready.insert(key.clone());
+        }
+    }
     state
         .detached_handoffs
         .lock()
@@ -1280,7 +1307,7 @@ pub fn update_detached_window_session(
 }
 
 #[tauri::command]
-pub fn merge_detached_terminal_to_main(
+pub async fn merge_detached_terminal_to_main(
     app: AppHandle,
     state: State<'_, AppState>,
     window_label: String,
@@ -1289,37 +1316,54 @@ pub fn merge_detached_terminal_to_main(
     if let Ok(mut map) = state.detached_window_sessions.lock() {
         map.remove(&window_label);
     }
+    if let Ok(mut ready) = state.detached_window_ready.lock() {
+        ready.remove(&window_label);
+    }
     let merge_key = format!("merge-{}", window_label);
     if let Ok(mut map) = state.detached_handoffs.lock() {
         map.insert(merge_key.clone(), handoff);
     }
     crate::show_main_window(&app);
     let _ = app.emit("terminal-merge-back", merge_key);
-    if let Some(w) = app.get_webview_window(&window_label) {
-        let _ = w.destroy();
-    }
+    let app_destroy = app.clone();
+    let label_destroy = window_label.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        if let Some(w) = app_destroy.get_webview_window(&label_destroy) {
+            let _ = w.destroy();
+        }
+    });
     Ok(())
 }
 
 #[tauri::command]
-pub fn close_detached_terminal_window(
+pub async fn close_detached_terminal_window(
     app: AppHandle,
     state: State<'_, AppState>,
     window_label: String,
     session_id: Option<String>,
-) {
+) -> Result<(), String> {
     let mapped_sid = state
         .detached_window_sessions
         .lock()
         .ok()
         .and_then(|mut m| m.remove(&window_label));
+    if let Ok(mut ready) = state.detached_window_ready.lock() {
+        ready.remove(&window_label);
+    }
     let target_sid = session_id.or(mapped_sid);
     if let Some(sid) = target_sid {
         let _ = app.emit("detached-session-closed", sid);
     }
-    if let Some(w) = app.get_webview_window(&window_label) {
-        let _ = w.destroy();
-    }
+    let app_destroy = app.clone();
+    let label_destroy = window_label.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        if let Some(w) = app_destroy.get_webview_window(&label_destroy) {
+            let _ = w.destroy();
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]

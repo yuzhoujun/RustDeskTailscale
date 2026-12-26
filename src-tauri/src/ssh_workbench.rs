@@ -1839,10 +1839,7 @@ impl SshManager {
             .read(path)
             .await
             .map_err(|e| format!("Failed to read file: {}", e))?;
-        if bytes.iter().take(4096).any(|&b| b == 0) {
-            return Err("Binary file cannot be previewed. Please download it instead.".to_string());
-        }
-        Ok(String::from_utf8_lossy(&bytes).to_string())
+        decode_preview_text(&bytes)
     }
 
     pub async fn sftp_write_text(
@@ -2601,4 +2598,69 @@ Host other-box
         assert_eq!(hint.candidates[1].port, Some(2222));
         assert_eq!(hint.known_users, vec!["alice", "bob", "carol"]);
     }
+
+    #[test]
+    fn decodes_utf16_and_utf8_bom_and_rejects_binary() {
+        let sample = "[.ShellClassInfo]\r\nLocalizedResourceName=Demo\r\n";
+
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for unit in sample.encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_preview_text(&utf16_le).unwrap(), sample);
+
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for unit in sample.encode_utf16() {
+            utf16_be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_preview_text(&utf16_be).unwrap(), sample);
+
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(sample.as_bytes());
+        assert_eq!(decode_preview_text(&utf8_bom).unwrap(), sample);
+
+        assert_eq!(decode_preview_text(sample.as_bytes()).unwrap(), sample);
+
+        assert!(decode_preview_text(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00").is_err());
+        assert!(decode_preview_text(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").is_err());
+    }
+}
+
+fn decode_preview_text(bytes: &[u8]) -> Result<String, String> {
+    const BINARY_ERR: &str = "Binary file cannot be previewed. Please download it instead.";
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let body = &bytes[2..];
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        if text.contains('\0') {
+            return Err(BINARY_ERR.to_string());
+        }
+        return Ok(text);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let body = &bytes[2..];
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        if text.contains('\0') {
+            return Err(BINARY_ERR.to_string());
+        }
+        return Ok(text);
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let body = &bytes[3..];
+        if body.iter().take(4096).any(|&b| b == 0) {
+            return Err(BINARY_ERR.to_string());
+        }
+        return Ok(String::from_utf8_lossy(body).to_string());
+    }
+    if bytes.iter().take(4096).any(|&b| b == 0) {
+        return Err(BINARY_ERR.to_string());
+    }
+    Ok(String::from_utf8_lossy(bytes).to_string())
 }

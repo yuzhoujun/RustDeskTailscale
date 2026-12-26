@@ -84,7 +84,88 @@ pub fn restart_rustdesk_service() -> ActionResult {
     imp::restart_rustdesk_service()
 }
 
+pub fn reset_stuck_privacy_screen() -> ActionResult {
+    imp::reset_stuck_privacy_screen()
+}
+
+pub fn apply_viewer_auto_privacy_preference(enabled: bool) -> ActionResult {
+    let Some(cfg_dir) = imp::rustdesk_user_config_dir() else {
+        return ActionResult::err("Could not locate local RustDesk config directory.", None);
+    };
+    if let Err(e) = std::fs::create_dir_all(&cfg_dir) {
+        return ActionResult::err(
+            "Failed to create local RustDesk config directory.",
+            Some(e.to_string()),
+        );
+    }
+    let main_toml_path = cfg_dir.join("RustDesk2.toml");
+    let existing = std::fs::read_to_string(&main_toml_path).unwrap_or_default();
+    let patched = match crate::rustdesk_toml::patch_viewer_privacy_default(&existing, enabled) {
+        Ok(s) => s,
+        Err(e) => return ActionResult::err("Failed to patch RustDesk2.toml.", Some(e)),
+    };
+    if let Err(e) = std::fs::write(&main_toml_path, patched) {
+        return ActionResult::err("Failed to write RustDesk2.toml.", Some(e.to_string()));
+    }
+
+    let mut updated_peers = 0usize;
+    let peers_dir = cfg_dir.join("peers");
+    if peers_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&peers_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("toml") {
+                    continue;
+                }
+                let Ok(raw) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                if let Ok(next) = crate::rustdesk_toml::patch_peer_privacy_mode(&raw, enabled) {
+                    if std::fs::write(&p, next).is_ok() {
+                        updated_peers += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let state_word = if enabled { "enabled" } else { "disabled" };
+    ActionResult::ok(
+        format!(
+            "Auto-request privacy mode {} (updated RustDesk2.toml and {} peer profile(s)).",
+            state_word, updated_peers
+        ),
+        None,
+    )
+}
+
+fn sync_peer_auto_privacy_before_connect(target: &str) {
+    let cfg = crate::config::load_config();
+    if !cfg.auto_request_privacy_on_connect {
+        return;
+    }
+    let Some(cfg_dir) = imp::rustdesk_user_config_dir() else {
+        return;
+    };
+    let main_toml_path = cfg_dir.join("RustDesk2.toml");
+    let existing = std::fs::read_to_string(&main_toml_path).unwrap_or_default();
+    if let Ok(patched) = crate::rustdesk_toml::patch_viewer_privacy_default(&existing, true) {
+        let _ = std::fs::write(&main_toml_path, patched);
+    }
+    let peer_file = cfg_dir
+        .join("peers")
+        .join(crate::rustdesk_toml::peer_config_filename(target));
+    if peer_file.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&peer_file) {
+            if let Ok(next) = crate::rustdesk_toml::patch_peer_privacy_mode(&raw, true) {
+                let _ = std::fs::write(&peer_file, next);
+            }
+        }
+    }
+}
+
 pub fn connect_rustdesk_target(target: &str) -> ActionResult {
+    sync_peer_auto_privacy_before_connect(target);
     imp::connect_rustdesk_target(target)
 }
 

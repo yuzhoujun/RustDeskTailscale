@@ -1,4 +1,5 @@
 use crate::models::{RustDeskDeployOptions, RustDeskServerConfig, ServerConfigAction};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use toml_edit::{value, DocumentMut, Item, Table};
 
 #[derive(Debug, Clone, Default)]
@@ -220,6 +221,54 @@ pub fn patch_toml(existing: &str, opts: &RustDeskDeployOptions) -> Result<String
     Ok(doc.to_string())
 }
 
+/// Patches the local viewer's default privacy mode preference (`[options] privacy-mode = 'Y'/'N'`)
+/// inside user-level `RustDesk2.toml`, preserving all comments and unrelated keys.
+pub fn patch_viewer_privacy_default(existing: &str, enabled: bool) -> Result<String, String> {
+    let mut doc = if existing.trim().is_empty() {
+        DocumentMut::new()
+    } else {
+        existing
+            .parse::<DocumentMut>()
+            .map_err(|e| format!("Failed to parse RustDesk2.toml: {}", e))?
+    };
+    if !doc.contains_key("options") || !doc["options"].is_table() {
+        doc.insert("options", Item::Table(Table::new()));
+    }
+    let options = doc["options"]
+        .as_table_mut()
+        .ok_or_else(|| "Invalid [options] table in RustDesk2.toml".to_string())?;
+    options.insert("privacy-mode", value(if enabled { "Y" } else { "N" }));
+    Ok(doc.to_string())
+}
+
+/// Patches a per-peer RustDesk config file's root `privacy_mode = true/false` key
+/// while preserving all `[options]`, `[ui_flutter]`, `[info]`, and `[transfer]` tables.
+pub fn patch_peer_privacy_mode(existing: &str, enabled: bool) -> Result<String, String> {
+    let mut doc = if existing.trim().is_empty() {
+        DocumentMut::new()
+    } else {
+        existing
+            .parse::<DocumentMut>()
+            .map_err(|e| format!("Failed to parse peer TOML: {}", e))?
+    };
+    doc["privacy_mode"] = value(enabled);
+    Ok(doc.to_string())
+}
+
+/// Maps a RustDesk connect target (numeric ID or direct `host:port`) to its filename in `peers/`.
+pub fn peer_config_filename(target: &str) -> String {
+    let trimmed = target.trim();
+    if !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        format!("{}.toml", trimmed)
+    } else {
+        format!("base64_{}.toml", BASE64.encode(trimmed.as_bytes()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +473,43 @@ direct-access-port = '21118'
         // Contains whitespace
         assert!(validate_permanent_password("Str0ng Pass").is_err());
         assert!(validate_permanent_password(" Str0ngPass").is_err());
+    }
+
+    #[test]
+    fn patches_viewer_default_and_peer_privacy_mode() {
+        let viewer_on = patch_viewer_privacy_default(SAMPLE_TOML, true).unwrap();
+        assert!(viewer_on.contains("# User RustDesk Config"));
+        assert!(viewer_on.contains("av1-test = 'Y'"));
+        let doc_on = viewer_on.parse::<DocumentMut>().unwrap();
+        assert_eq!(doc_on["options"]["privacy-mode"].as_str(), Some("Y"));
+
+        let viewer_off = patch_viewer_privacy_default(&viewer_on, false).unwrap();
+        let doc_off = viewer_off.parse::<DocumentMut>().unwrap();
+        assert_eq!(doc_off["options"]["privacy-mode"].as_str(), Some("N"));
+
+        let peer_sample = r#"privacy_mode = false
+keyboard_mode = 'map'
+
+[options]
+foo = 'bar'
+
+[ui_flutter]
+view_only = false
+"#;
+        let peer_on = patch_peer_privacy_mode(peer_sample, true).unwrap();
+        assert!(peer_on.contains("privacy_mode = true"));
+        assert!(peer_on.contains("keyboard_mode = 'map'"));
+        assert!(peer_on.contains("[options]"));
+        assert!(peer_on.contains("[ui_flutter]"));
+        assert!(peer_on.contains("foo = 'bar'"));
+
+        let peer_off = patch_peer_privacy_mode(&peer_on, false).unwrap();
+        assert!(peer_off.contains("privacy_mode = false"));
+
+        assert_eq!(peer_config_filename("123456789"), "123456789.toml");
+        assert_eq!(
+            peer_config_filename("100.64.0.10:21118"),
+            format!("base64_{}.toml", BASE64.encode(b"100.64.0.10:21118"))
+        );
     }
 }

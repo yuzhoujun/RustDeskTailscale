@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3-beta.5-win-linux] - 2026-12-26
+
+### Added
+- **Viewer Auto-Request Privacy Mode Preference (`Settings → Environment`)**:
+  - Added a cross-platform controller preference toggle to automatically request Privacy Mode on RustDesk connect, syncing `[options] privacy-mode = 'Y'/'N'` in local `RustDesk2.toml`, updating existing `peers/*.toml` profiles (`privacy_mode = true/false`), and syncing the target peer profile before launching RustDesk.
+  - Clearly labeled host-side options as **Mode 1** (RD Overlay / driver-free) and **Mode 2** (Pure Black / VirtualDisplay driver) and separated host permission from controller auto-request behavior, with a warning against overlapping with other remote-desktop tools.
+- **Reset Stuck Privacy Screen Recovery Action**:
+  - Added a one-click **Reset Stuck Privacy Screen** button inside the Privacy Mode card (Windows) and in the Windows system tray menu to terminate lingering `RuntimeBroker_rustdesk.exe`, call best-effort `BlockInput(false)`, and restart the RustDesk service.
+
+### Changed
+- **Setup Wizard Privacy Mode Default**: Stopped automatically enabling `RD Overlay` on Windows first deploy; Privacy Mode now remains off until explicitly enabled by the user.
+
+### Fixed
+- **SFTP UTF-16 / BOM Text Preview & Edit**: Added `decode_preview_text` handling for UTF-16 LE, UTF-16 BE, and UTF-8 BOM text files (e.g., Windows `desktop.ini`) so they open in the built-in preview/editor instead of being rejected as binary, while still rejecting true binary headers.
+- **Detached Terminal Window WebView2 Deadlock & Drag Tear-Off**:
+  - Converted `open_detached_terminal_window`, `merge_detached_terminal_to_main`, and `close_detached_terminal_window` to `async` Tauri commands to eliminate the Windows WebView2 STA deadlock that produced blank child windows.
+  - Switched detached window detection to `getCurrentWebviewWindow().label`, added a `detached_window_ready` guard so uninitialized windows can never block `CloseRequested`, delayed window destroy by 40 ms after IPC replies, added error fallback rendering, and hardened pointer-event tab drag/tear-off handling (`detachingIds` lock, `preventDefault`, separated `pointercancel`, `touch-action: none`, `40px` vertical threshold).
+
 ## [0.6.3-beta.4-win-linux] - 2026-12-25
 
 ### Added

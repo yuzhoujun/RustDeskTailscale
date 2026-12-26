@@ -1247,6 +1247,7 @@ tbody tr:last-child td {
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
+  touch-action: none;
   flex-shrink: 0;
   transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
 }
@@ -1255,6 +1256,10 @@ tbody tr:last-child td {
   opacity: 0.6;
   border-color: var(--primary);
   z-index: 20;
+}
+
+.term-tab.dragging .term-tab-hover-actions {
+  display: none !important;
 }
 
 .term-tab-hover-actions {

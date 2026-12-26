@@ -153,6 +153,7 @@ let sftpSortKey: "name" | "size" | "mtime" = "name";
 let sftpSortAsc = true;
 const MAX_OUTPUT_HISTORY_BYTES = 256 * 1024;
 const detachedSessions = new Map<string, ActiveSshSessionSummary>();
+const detachingIds = new Set<string>();
 let detachedWindowLabel: string | null = null;
 let pendingPrefill: {
   protocol: "direct" | "rdp" | "ssh";
@@ -1771,6 +1772,7 @@ function renderTabs() {
       if (e.button !== 0) return;
       const target = e.target as HTMLElement;
       if (target.closest(".term-tab-close") || target.closest(".term-tab-micro")) return;
+      e.preventDefault();
       startX = e.clientX;
       startY = e.clientY;
       didReorder = false;
@@ -1793,7 +1795,7 @@ function renderTabs() {
         if (!dragActive) return;
 
         const outOfBar =
-          Math.abs(dy) > 48 ||
+          Math.abs(dy) > 40 ||
           me.clientY < 0 ||
           me.clientY > window.innerHeight ||
           me.clientX < 0 ||
@@ -1841,15 +1843,32 @@ function renderTabs() {
         }
       };
 
-      const onUp = (ue: PointerEvent) => {
+      const removeListeners = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+      };
+
+      const releaseCapture = (pointerId: number) => {
         try {
-          if (el.hasPointerCapture(ue.pointerId)) el.releasePointerCapture(ue.pointerId);
+          if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
         } catch {
           // Ignore
         }
+      };
+
+      const onCancel = (ce: PointerEvent) => {
+        removeListeners();
+        releaseCapture(ce.pointerId);
+        cleanupDrag();
+        window.setTimeout(() => {
+          suppressClick = false;
+        }, 0);
+      };
+
+      const onUp = (ue: PointerEvent) => {
+        removeListeners();
+        releaseCapture(ue.pointerId);
         const shouldTearOff = dragActive && tearOffReady;
         const shouldCommitOrder = dragActive && didReorder && !shouldTearOff;
         const id = el.dataset.termTab;
@@ -1871,7 +1890,7 @@ function renderTabs() {
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("pointercancel", onCancel);
     });
 
     el.addEventListener("click", (e) => {
@@ -4827,7 +4846,8 @@ function createLocalSessionPane(res: LocalShellStartResponse) {
 
 async function detachSessionToWindow(id: string) {
   const s = sessions.get(id);
-  if (!s || detachedWindowLabel) return;
+  if (!s || detachedWindowLabel || detachingIds.has(id)) return;
+  detachingIds.add(id);
   const handoff = buildHandoffFromSession(s);
   try {
     await invoke<string>("open_detached_terminal_window", { handoff });
@@ -4858,6 +4878,8 @@ async function detachSessionToWindow(id: string) {
     switchToSession(activeId ?? HOME_TAB_ID);
   } catch (err) {
     callbacks?.showToast(String(err), true);
+  } finally {
+    detachingIds.delete(id);
   }
 }
 

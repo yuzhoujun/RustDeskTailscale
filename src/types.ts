@@ -46,6 +46,7 @@ export interface AppConfig {
   externalEditorPreset?: string;
   externalEditorPath?: string;
   rdpQuality?: "smooth" | "low_bw" | "quality" | string;
+  autoRequestPrivacyOnConnect?: boolean;
 }
 
 export interface PeerInfo {

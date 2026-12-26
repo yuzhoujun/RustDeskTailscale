@@ -147,6 +147,8 @@ pub struct AppConfig {
     pub external_editor_path: String,
     #[serde(default = "default_rdp_quality")]
     pub rdp_quality: String,
+    #[serde(default)]
+    pub auto_request_privacy_on_connect: bool,
 }
 
 impl Default for AppConfig {
@@ -185,6 +187,7 @@ impl Default for AppConfig {
             external_editor_preset: default_external_editor_preset(),
             external_editor_path: String::new(),
             rdp_quality: default_rdp_quality(),
+            auto_request_privacy_on_connect: false,
         }
     }
 }
