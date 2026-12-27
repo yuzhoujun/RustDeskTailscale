@@ -8,6 +8,31 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
 
 > **License & Compliance**: This repository contains only the orchestrator GUI and automation code. **Versions 0.5.5 and earlier are licensed under the MIT License; version 0.6.0 and later versions are licensed under the AGPL-3.0 License.** It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## Screenshots
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/dashboard-en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/dashboard-en-light.webp">
+    <img alt="Dashboard" src="docs/assets/screenshots/dashboard-en-dark.webp" width="92%">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/terminal-en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/terminal-en-light.webp">
+    <img alt="Terminal & SFTP" src="docs/assets/screenshots/terminal-en-dark.webp" width="49%">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/transfer-en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/transfer-en-light.webp">
+    <img alt="Dual-Pane File Transfer" src="docs/assets/screenshots/transfer-en-dark.webp" width="49%">
+  </picture>
+</p>
+
+*Rendered via our zero-PII sandbox generator (`npm run screenshots`) using placeholder data only.*
+
 ---
 
 ## Downloads & Supported Platforms

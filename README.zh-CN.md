@@ -8,6 +8,31 @@
 
 > **开源协议与合规声明**：本仓库仅包含编排界面与自动化脚本。**v0.5.5 及更早版本采用 MIT 协议；自 v0.6.0 及后续新版本起采用 AGPL-3.0 协议。** **绝不打包、不二次分发** RustDesk 或 Tailscale 本体；两者均通过官方渠道安装，完整保留各自原始数字签名与原始许可协议。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
+## 界面预览
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/dashboard-zh-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/dashboard-zh-light.webp">
+    <img alt="设备面板" src="docs/assets/screenshots/dashboard-zh-dark.webp" width="92%">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/terminal-zh-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/terminal-zh-light.webp">
+    <img alt="终端工作台与 SFTP" src="docs/assets/screenshots/terminal-zh-dark.webp" width="49%">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/transfer-zh-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/transfer-zh-light.webp">
+    <img alt="双栏文件传输" src="docs/assets/screenshots/transfer-zh-dark.webp" width="49%">
+  </picture>
+</p>
+
+*所有预览图均由零隐私沙箱脚本（`npm run screenshots`）使用占位示例数据自动渲染生成。*
+
 ---
 
 ## 下载与支持平台
