@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-27
+
+Cross-platform stable release rolling up `v0.6.4-beta.1-win-linux` along with enriched diagnostic details, localized Windows power-check fixes, and cleaner Issue templates / documentation.
+
+### Added
+- **Lightweight Diagnostic Ring-Buffer Logger (`diag_log`)**: Bounded in-memory ring buffer (200 entries) + rolling `diag.log` (512 KB cap) recording startup, `netcheck`, updater, install/deploy, elevation cancellations, privacy toggles, OpenSSH/RDP setup, user-access policy, and connection errors with strict inline secret scrubbing.
+- **One-Click Sanitized Diagnostic Report Export**: Available in **Network** and **Settings → About** with auto-sanitization (ON by default), **Copy Issue Markdown**, native **Export Report (`.md`)**, **Preview Report** modal, and **Open GitHub Issues** link. Includes:
+  - OS build / Linux distro & desktop session (`XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `DISPLAY`), app/runtime mode.
+  - Tailscale `local_v6`, `exit_node`, and sanitized `Health` warnings.
+  - Full `tailscale netcheck`: NAT type, `GlobalV4` / `GlobalV6` presence (sanitized), `HairPinning`, UPnP/PMP/PCP, preferred DERP, and top 6 DERP latencies.
+  - Safe allow-listed VPN/TUN interface state, Tailscale interface state, and boolean system-proxy status (never exposes proxy URLs or arbitrary LAN adapters).
+  - Peer table with `Home DERP` header and active `CurAddr` fallback when no manual live ping has been run yet.
+- **GitHub Issue Templates & README Troubleshooting Guides**: Clean separated English/Chinese Issue forms (`.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,config.yml}`) and concise diagnostic export instructions in `README.md` and `README.zh-CN.md`.
+
+### Changed
+- **Cleaner `netcheck` Diagnostic Log Formatting**: Replaced Rust `Some(...)` Debug output with clean `true` / `false` / `unknown` and `hkg(76.1ms)` values.
+
+### Fixed
+- **Localized Windows Power-Plan Detection**: Fixed `parse_powercfg_ac_minutes` on Chinese/non-English Windows where `powercfg /q` translates `"AC"`, restoring accurate sleep/hibernate warnings.
+- **Dashboard Peer Table Responsive Action Column**: Tightened `.peer-table` spacing and wrapped action buttons below `980px` so buttons remain visible without horizontal clipping on laptop viewports.
+
 ## [0.6.4-beta.1-win-linux] - 2026-12-27
 
 ### Added

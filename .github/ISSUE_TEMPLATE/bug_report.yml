@@ -1,18 +1,19 @@
-name: Bug Report / 问题反馈
-description: Report a bug, connection/DERP issue, or UI problem (with sanitized diagnostic report)
+name: Bug Report
+description: Report a bug, connection/DERP issue, or UI problem
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue!
-        To help us diagnose connection, DERP relay, firewall, or crash issues quickly, please open **Network Diagnostics (`网络优化`)** or **Settings → About (`系统设置 → 关于`)**, keep **Auto-sanitize (`自动脱敏`)** enabled, and click **Copy Issue Markdown (`复制 Issue 诊断报告`)** or **Export Report (`.md`)**.
+        To help us diagnose direct-connection, DERP relay, or firewall issues, open **Network** or **Settings → About**, keep **Auto-sanitize** enabled, and click **Copy Issue Markdown** (or attach the exported `.md` file) below.
+
+        如需排查直连、中继或防火墙问题，请在软件内打开 **网络优化** 或 **系统设置 → 关于**，保持 **自动脱敏** 开启，点击 **复制 Issue 诊断报告** 并粘贴到下方（或上传导出的 `.md` 文件）。
 
   - type: dropdown
     id: os
     attributes:
-      label: Operating System / 操作系统
+      label: Operating System
       options:
         - Windows 11
         - Windows 10
@@ -25,16 +26,18 @@ body:
   - type: input
     id: version
     attributes:
-      label: App Version / 软件版本
-      placeholder: e.g. v0.6.4-beta.1
+      label: App Version
+      placeholder: e.g. v0.6.4
     validations:
       required: true
 
   - type: textarea
     id: description
     attributes:
-      label: Problem Description & Steps to Reproduce / 问题描述与复现步骤
-      description: What happened, and what did you expect to happen?
+      label: Description & Steps to Reproduce
+      description: |
+        What happened, and what did you expect?
+        请描述出现的问题及复现步骤。
       placeholder: |
         1. Opened ...
         2. Clicked ...
@@ -45,15 +48,17 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Sanitized Diagnostic Report / 脱敏诊断报告
-      description: Paste the Markdown copied from **Network Diagnostics → Copy Issue Markdown** (or attach the exported `.md` file below).
+      label: Sanitized Diagnostic Report
+      description: |
+        Paste the Markdown report copied from the app, or attach the `.md` file below.
+        粘贴软件导出的脱敏诊断报告 Markdown，或在下方上传 `.md` 文件。
       placeholder: "# RustDeskTailscale Diagnostic Report ..."
       render: markdown
 
   - type: checkboxes
     id: privacy
     attributes:
-      label: Privacy Check / 隐私确认
+      label: Privacy Check
       options:
-        - label: I confirmed the pasted report and screenshots do NOT contain passwords, private keys, self-hosted keys, real personal IPs, or sensitive usernames.
+        - label: I confirmed the pasted report and screenshots contain no passwords, private keys, self-hosted keys, real personal IPs, or sensitive usernames.
           required: true

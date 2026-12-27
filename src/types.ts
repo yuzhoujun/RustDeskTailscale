@@ -137,7 +137,10 @@ export interface TailscaleStatus {
   backendState: string;
   selfHostname: string | null;
   localIp: string | null;
+  selfIpv6?: string | null;
   authUrl: string | null;
+  health?: string[];
+  exitNodeActive?: boolean;
   peers: PeerInfo[];
   error: string | null;
 }
@@ -528,6 +531,9 @@ export interface NetcheckReport {
   preferredDerpId: number | null;
   preferredDerpCode: string | null;
   preferredDerpMs: number | null;
+  globalV4?: string | null;
+  globalV6?: string | null;
+  hairPinning?: boolean | null;
   topDerpLatencies?: DerpLatencyEntry[];
   captivePortal: boolean;
   tipCodes: string[];

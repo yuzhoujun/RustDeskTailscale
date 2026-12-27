@@ -559,6 +559,47 @@ foreach ($f in $appFilters) {{
     }
 }
 
+fn parse_powercfg_ac_minutes_from_output(text: &str) -> Option<u32> {
+    // First pass: English powercfg output contains "ac" on the Current AC Power Setting line.
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        if lower.contains("ac") && lower.contains("0x") {
+            if let Some(idx) = lower.rfind("0x") {
+                let hex_part = lower[idx + 2..].trim();
+                if !hex_part.is_empty()
+                    && hex_part.len() <= 8
+                    && hex_part.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    if let Ok(secs) = u32::from_str_radix(hex_part, 16) {
+                        return Some(secs / 60);
+                    }
+                }
+            }
+        }
+    }
+    // Fallback pass for localized Windows (e.g. Chinese GBK output where "AC" is translated):
+    // powercfg /q always lists Current AC Power Setting Index immediately before DC as the last two 0x lines.
+    let mut hex_vals = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.to_ascii_lowercase().rfind("0x") {
+            let hex_part = trimmed[idx + 2..].trim();
+            if !hex_part.is_empty()
+                && hex_part.len() <= 8
+                && hex_part.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                if let Ok(secs) = u32::from_str_radix(hex_part, 16) {
+                    hex_vals.push(secs);
+                }
+            }
+        }
+    }
+    if hex_vals.len() >= 2 {
+        return Some(hex_vals[hex_vals.len() - 2] / 60);
+    }
+    None
+}
+
 fn parse_powercfg_ac_minutes(guid_alias: &str) -> Option<u32> {
     let mut cmd = Command::new("powercfg");
     cmd.args(["/q", "SCHEME_CURRENT", "SUB_SLEEP", guid_alias]);
@@ -568,18 +609,7 @@ fn parse_powercfg_ac_minutes(guid_alias: &str) -> Option<u32> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let lower = line.to_lowercase();
-        if lower.contains("ac") && lower.contains("0x") {
-            if let Some(idx) = lower.rfind("0x") {
-                let hex_part = lower[idx + 2..].trim();
-                if let Ok(secs) = u32::from_str_radix(hex_part, 16) {
-                    return Some(secs / 60);
-                }
-            }
-        }
-    }
-    None
+    parse_powercfg_ac_minutes_from_output(&text)
 }
 
 pub fn get_power_health() -> PowerHealthStatus {
@@ -1728,5 +1758,41 @@ mod tests {
     #[test]
     fn shellexecuteinfow_has_expected_x64_size() {
         assert_eq!(std::mem::size_of::<SHELLEXECUTEINFOW>(), 112);
+    }
+
+    #[test]
+    fn parses_powercfg_ac_minutes_english_and_localized() {
+        let en = "\
+Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)
+  Subgroup GUID: 238c9fa8-0aad-41ed-83f4-97be242c8f20  (Sleep)
+    Power Setting GUID: 29f6c1db-86da-48c5-9fdb-f2b67b1f44da  (Sleep after)
+      Minimum Possible Setting: 0x00000000
+      Maximum Possible Setting: 0xffffffff
+      Possible Settings increment: 0x00000001
+    Current AC Power Setting Index: 0x00000708
+    Current DC Power Setting Index: 0x00000258
+";
+        assert_eq!(parse_powercfg_ac_minutes_from_output(en), Some(30));
+
+        // Localized / garbled non-UTF-8 output without the token "AC"
+        let zh_like = "\
+???? GUID: 381b4222-f694-41f0-9685-ff5bb260df2e
+  ??? GUID: 238c9fa8-0aad-41ed-83f4-97be242c8f20
+      ??????: 0x00000000
+      ??????: 0xffffffff
+      ??????: 0x00000001
+    ?????????: 0x00000384
+    ?????????: 0x0000012c
+";
+        assert_eq!(parse_powercfg_ac_minutes_from_output(zh_like), Some(15));
+
+        let zh_zero = "\
+      ??????: 0x00000000
+      ??????: 0xffffffff
+      ??????: 0x00000001
+    ?????????: 0x00000000
+    ?????????: 0x00000384
+";
+        assert_eq!(parse_powercfg_ac_minutes_from_output(zh_zero), Some(0));
     }
 }

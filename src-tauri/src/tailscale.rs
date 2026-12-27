@@ -65,6 +65,34 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
                 .map(|s| s.to_string())
         });
 
+    let self_ipv6 = self_obj
+        .and_then(|s| s.get("TailscaleIPs"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .find(|s| s.contains(':'))
+                .map(|s| s.to_string())
+        });
+
+    let health: Vec<String> = root
+        .get("Health")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let exit_node_active = root
+        .get("ExitNodeStatus")
+        .map(|v| !v.is_null())
+        .unwrap_or(false);
+
     let mut peers = Vec::new();
     if let Some(peer_map) = root.get("Peer").and_then(|v| v.as_object()) {
         for (_k, v) in peer_map {
@@ -164,7 +192,10 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         backend_state,
         self_hostname,
         local_ip,
+        self_ipv6,
         auth_url,
+        health,
+        exit_node_active,
         peers,
         error: None,
     })
@@ -503,6 +534,20 @@ pub fn parse_netcheck_json(
             .map(|ns| (ns / 100_000.0).round() / 10.0)
     });
 
+    let global_v4 = val
+        .get("GlobalV4")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let global_v6 = val
+        .get("GlobalV6")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let hair_pinning = val.get("HairPinning").and_then(|v| v.as_bool());
+
     let mut top_derp_latencies: Vec<crate::models::DerpLatencyEntry> = val
         .get("RegionLatency")
         .and_then(|m| m.as_object())
@@ -576,6 +621,9 @@ pub fn parse_netcheck_json(
         preferred_derp_id,
         preferred_derp_code,
         preferred_derp_ms,
+        global_v4,
+        global_v6,
+        hair_pinning,
         top_derp_latencies,
         captive_portal,
         tip_codes,
@@ -596,6 +644,9 @@ pub fn run_netcheck(proxy_running: bool) -> crate::models::NetcheckReport {
         preferred_derp_id: None,
         preferred_derp_code: None,
         preferred_derp_ms: None,
+        global_v4: None,
+        global_v6: None,
+        hair_pinning: None,
         top_derp_latencies: Vec::new(),
         captive_portal: false,
         tip_codes: Vec::new(),
@@ -634,6 +685,8 @@ mod tests {
         let raw = r#"{
             "BackendState": "Running",
             "AuthURL": "https://login.tailscale.com/a/abc123",
+            "Health": ["Tailscale could not connect to the relay server"],
+            "ExitNodeStatus": { "ID": "node-exit" },
             "Self": {
                 "HostName": "my-desktop",
                 "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::1"]
@@ -666,6 +719,9 @@ mod tests {
         assert!(st.running);
         assert!(st.logged_in);
         assert_eq!(st.local_ip.as_deref(), Some("100.64.0.10"));
+        assert_eq!(st.self_ipv6.as_deref(), Some("fd7a:115c:a1e0::1"));
+        assert_eq!(st.health.len(), 1);
+        assert!(st.exit_node_active);
         assert_eq!(
             st.auth_url.as_deref(),
             Some("https://login.tailscale.com/a/abc123")
@@ -728,6 +784,9 @@ Warning: sample stderr notice
   "PMP": false,
   "PCP": false,
   "PreferredDERP": 20,
+  "GlobalV4": "198.51.100.10:41641",
+  "GlobalV6": "[2001:db8::10]:41641",
+  "HairPinning": true,
   "RegionLatency": { "20": 118947700 },
   "CaptivePortal": false
 }
@@ -741,6 +800,9 @@ Warning: sample stderr notice
         assert_eq!(rep.preferred_derp_id, Some(20));
         assert_eq!(rep.preferred_derp_code.as_deref(), Some("hkg"));
         assert_eq!(rep.preferred_derp_ms, Some(118.9));
+        assert_eq!(rep.global_v4.as_deref(), Some("198.51.100.10:41641"));
+        assert_eq!(rep.global_v6.as_deref(), Some("[2001:db8::10]:41641"));
+        assert_eq!(rep.hair_pinning, Some(true));
         assert_eq!(rep.top_derp_latencies.len(), 1);
         assert_eq!(rep.top_derp_latencies[0].code, "hkg");
         assert!((rep.top_derp_latencies[0].latency_ms - 118.9).abs() < 0.01);

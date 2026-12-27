@@ -223,19 +223,31 @@ pub async fn get_tailscale_netcheck() -> Result<NetcheckReport, String> {
                 ),
             );
         } else {
+            let nat_str = match rep.mapping_varies_by_dest_ip {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "unknown",
+            };
+            let derp_str = match (
+                rep.preferred_derp_code.as_deref(),
+                rep.preferred_derp_ms,
+            ) {
+                (Some(c), Some(ms)) => format!("{}({:.1}ms)", c, ms),
+                (Some(c), None) => c.to_string(),
+                _ => "-".to_string(),
+            };
             diag_log::info(
                 "netcheck",
                 format!(
-                    "udp={} ipv4={} ipv6={} nat_varies={:?} upnp={} pmp={} pcp={} derp={}({:?}ms)",
+                    "udp={} ipv4={} ipv6={} nat_varies={} upnp={} pmp={} pcp={} derp={}",
                     rep.udp,
                     rep.ipv4,
                     rep.ipv6,
-                    rep.mapping_varies_by_dest_ip,
+                    nat_str,
                     rep.upnp,
                     rep.pmp,
                     rep.pcp,
-                    rep.preferred_derp_code.as_deref().unwrap_or("-"),
-                    rep.preferred_derp_ms
+                    derp_str
                 ),
             );
         }
@@ -254,13 +266,14 @@ pub async fn generate_diagnostic_report(
     let runtime = config::get_runtime_info();
     let pings = peer_pings.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let (ts, rd, pwr, proxies, openssh, rdp) = std::thread::scope(|s| {
+        let (ts, rd, pwr, proxies, openssh, rdp, env_details) = std::thread::scope(|s| {
             let t_h = s.spawn(|| tailscale::get_status(&cfg));
             let r_h = s.spawn(|| platform::get_rustdesk_status(cfg.default_port));
             let p_h = s.spawn(platform::get_power_health);
             let px_h = s.spawn(network::detect_proxy_clients);
             let ssh_h = s.spawn(platform::get_openssh_status);
             let rdp_h = s.spawn(platform::get_rdp_server_status);
+            let env_h = s.spawn(diag_log::collect_env_details);
             (
                 t_h.join().unwrap(),
                 r_h.join().unwrap(),
@@ -268,6 +281,7 @@ pub async fn generate_diagnostic_report(
                 px_h.join().unwrap(),
                 ssh_h.join().unwrap(),
                 rdp_h.join().unwrap(),
+                env_h.join().unwrap(),
             )
         });
         let port = rd.direct_access_port.unwrap_or(cfg.default_port);
@@ -279,6 +293,7 @@ pub async fn generate_diagnostic_report(
         let generated_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
         let markdown = diag_log::build_diagnostic_report(
             &runtime,
+            &env_details,
             &cfg,
             &ts,
             &rd,

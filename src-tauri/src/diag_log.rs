@@ -791,9 +791,272 @@ fn opt_bool_mark(v: Option<bool>) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DiagEnvDetails {
+    pub os_detail: String,
+    pub session_type: Option<String>,
+    pub desktop_env: Option<String>,
+    pub display_present: Option<bool>,
+    pub tun_adapters: Vec<String>,
+    pub tailscale_iface_up: Option<bool>,
+    pub system_proxy_enabled: Option<bool>,
+}
+
+const SAFE_VPN_KEYWORDS: [&str; 12] = [
+    "tailscale",
+    "meta",
+    "mihomo",
+    "clash",
+    "sing",
+    "wintun",
+    "utun",
+    "tun",
+    "wireguard",
+    "v2ray",
+    "xray",
+    "nekobox",
+];
+
+fn is_safe_vpn_adapter_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.starts_with("wg") && lower.len() <= 8 {
+        return true;
+    }
+    SAFE_VPN_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+#[cfg(target_os = "windows")]
+pub fn collect_env_details() -> DiagEnvDetails {
+    use std::process::Command;
+    let mut details = DiagEnvDetails {
+        os_detail: "windows".to_string(),
+        ..Default::default()
+    };
+
+    // Windows DisplayVersion & BuildNumber
+    let mut reg_ver = Command::new("reg.exe");
+    reg_ver.args([
+        "query",
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+    ]);
+    crate::tailscale::configure_hidden_command(&mut reg_ver);
+    if let Ok(out) = reg_ver.output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut disp_ver = String::new();
+            let mut build_num = String::new();
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("DisplayVersion") {
+                    if let Some(v) = rest.split("REG_SZ").nth(1) {
+                        disp_ver = v.trim().to_string();
+                    }
+                } else if let Some(rest) = t.strip_prefix("CurrentBuildNumber") {
+                    if let Some(v) = rest.split("REG_SZ").nth(1) {
+                        build_num = v.trim().to_string();
+                    }
+                }
+            }
+            if let Ok(bn) = build_num.parse::<u32>() {
+                let edition = if bn >= 22000 { "Windows 11" } else { "Windows 10" };
+                details.os_detail = if disp_ver.is_empty() {
+                    format!("{} (build {})", edition, bn)
+                } else {
+                    format!("{} {} (build {})", edition, disp_ver, bn)
+                };
+            }
+        }
+    }
+
+    // Active VPN / TUN / Tailscale interfaces (strictly allow-listed keywords only)
+    let mut netsh = Command::new("netsh");
+    netsh.args(["interface", "show", "interface"]);
+    crate::tailscale::configure_hidden_command(&mut netsh);
+    if let Ok(out) = netsh.output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut ts_up = false;
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with("---") {
+                    continue;
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.contains("disconnected") || trimmed.contains("已断开") {
+                    continue;
+                }
+                // Interface name is the last column separated by 2+ spaces
+                if let Some(pos) = trimmed.rfind("  ") {
+                    let iface_name = trimmed[pos..].trim();
+                    if is_safe_vpn_adapter_name(iface_name) {
+                        if iface_name.to_ascii_lowercase().contains("tailscale") {
+                            ts_up = true;
+                        }
+                        if !details
+                            .tun_adapters
+                            .iter()
+                            .any(|x| x.eq_ignore_ascii_case(iface_name))
+                        {
+                            details.tun_adapters.push(iface_name.to_string());
+                        }
+                    }
+                }
+            }
+            details.tailscale_iface_up = Some(ts_up);
+        }
+    }
+
+    // System proxy toggle (boolean only; never read or emit proxy server URLs)
+    let mut reg_px = Command::new("reg.exe");
+    reg_px.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        "/v",
+        "ProxyEnable",
+    ]);
+    crate::tailscale::configure_hidden_command(&mut reg_px);
+    if let Ok(out) = reg_px.output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            details.system_proxy_enabled = Some(text.contains("0x1"));
+        }
+    }
+
+    details
+}
+
+#[cfg(target_os = "linux")]
+pub fn collect_env_details() -> DiagEnvDetails {
+    let mut details = DiagEnvDetails {
+        os_detail: "linux".to_string(),
+        ..Default::default()
+    };
+
+    if let Ok(raw) = fs::read_to_string("/etc/os-release") {
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("PRETTY_NAME=") {
+                let cleaned = rest.trim().trim_matches('"').trim_matches('\'');
+                if !cleaned.is_empty() {
+                    details.os_detail = cleaned.to_string();
+                }
+                break;
+            }
+        }
+    }
+
+    let xrdp = std::env::var("XRDP_SESSION")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let sess = std::env::var("XDG_SESSION_TYPE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    details.session_type = match (sess, xrdp) {
+        (Some(s), true) => Some(format!("{} (xrdp)", s)),
+        (Some(s), false) => Some(s),
+        (None, true) => Some("xrdp".to_string()),
+        (None, false) => None,
+    };
+
+    details.desktop_env = std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    details.display_present = Some(
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+    );
+
+    if let Ok(rd) = fs::read_dir("/sys/class/net") {
+        let mut ts_up = false;
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !is_safe_vpn_adapter_name(&name) {
+                continue;
+            }
+            let state = fs::read_to_string(entry.path().join("operstate"))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if state == "down" {
+                continue;
+            }
+            if name.to_ascii_lowercase().contains("tailscale") {
+                ts_up = true;
+            }
+            details.tun_adapters.push(name);
+        }
+        details.tun_adapters.sort();
+        details.tailscale_iface_up = Some(ts_up);
+    }
+
+    let env_proxy_on = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|k| {
+        std::env::var(k)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    });
+    details.system_proxy_enabled = Some(env_proxy_on);
+
+    details
+}
+
+#[cfg(target_os = "macos")]
+pub fn collect_env_details() -> DiagEnvDetails {
+    use std::process::Command;
+    let mut details = DiagEnvDetails {
+        os_detail: "macOS".to_string(),
+        ..Default::default()
+    };
+
+    if let Ok(out) = Command::new("sw_vers").arg("-productVersion").output() {
+        if out.status.success() {
+            let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !ver.is_empty() {
+                details.os_detail = format!("macOS {}", ver);
+            }
+        }
+    }
+
+    if let Ok(out) = Command::new("ifconfig").arg("-l").output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let utun_count = text
+                .split_whitespace()
+                .filter(|n| n.starts_with("utun"))
+                .count();
+            if utun_count > 0 {
+                details.tun_adapters.push(format!("utun ({} active)", utun_count));
+            }
+        }
+    }
+
+    if let Ok(out) = Command::new("scutil").arg("--proxy").output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let on = text.contains("HTTPEnable : 1")
+                || text.contains("HTTPSEnable : 1")
+                || text.contains("SOCKSEnable : 1");
+            details.system_proxy_enabled = Some(on);
+        }
+    }
+
+    details
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_diagnostic_report(
     runtime: &RuntimeInfo,
+    env_details: &DiagEnvDetails,
     cfg: &AppConfig,
     ts: &TailscaleStatus,
     rd: &RustDeskStatus,
@@ -871,10 +1134,30 @@ pub fn build_diagnostic_report(
     out.push_str("# RustDeskTailscale Diagnostic Report\n\n");
     out.push_str(&format!("- **Generated**: {}\n", generated));
     out.push_str(&format!("- **App Version**: v{}\n", runtime.version));
+    let os_label = if env_details.os_detail.trim().is_empty() {
+        runtime.os.as_str()
+    } else {
+        env_details.os_detail.trim()
+    };
     out.push_str(&format!(
         "- **OS / Arch / Mode**: {} / {} ({})\n",
-        runtime.os, runtime.arch, mode_label
+        os_label, runtime.arch, mode_label
     ));
+    if env_details.session_type.is_some()
+        || env_details.desktop_env.is_some()
+        || env_details.display_present.is_some()
+    {
+        let sess = env_details.session_type.as_deref().unwrap_or("-");
+        let de = env_details.desktop_env.as_deref().unwrap_or("-");
+        let disp = env_details
+            .display_present
+            .map(yn)
+            .unwrap_or("-");
+        out.push_str(&format!(
+            "- **Desktop Session**: {} / {}, display={}\n",
+            sess, de, disp
+        ));
+    }
     out.push_str(&format!("- **Connection Mode**: `{}`\n", conn_mode));
     out.push_str(&format!(
         "- **Privacy Sanitization**: {}\n\n",
@@ -913,15 +1196,26 @@ pub fn build_diagnostic_report(
     out.push_str("## 1. Local Environment\n\n");
     out.push_str("| Component | Status |\n| --- | --- |\n");
     out.push_str(&format!(
-        "| Tailscale | installed={}, ver={}, state=`{}`, running={}, logged_in={}, local_ip=`{}`, auth_url={} |\n",
+        "| Tailscale | installed={}, ver={}, state=`{}`, running={}, logged_in={}, local_ip=`{}`, local_v6={}, exit_node={}, auth_url={} |\n",
         yn(ts.installed),
         ts.version.as_deref().unwrap_or("-"),
         ts.backend_state,
         yn(ts.running),
         yn(ts.logged_in),
         local_ip,
+        yn(ts.self_ipv6.is_some()),
+        yn(ts.exit_node_active),
         auth_url_state
     ));
+    if !ts.health.is_empty() {
+        let health_text = ts
+            .health
+            .iter()
+            .map(|h| apply_text(&mut san, h).replace('|', "/"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push_str(&format!("| Tailscale Health | {} |\n", health_text));
+    }
     out.push_str(&format!(
         "| RustDesk | installed={}, ver={}, service_running={}, direct_ip={}, port=`{}`, listening={}, self_hosted={}, key={}, verify=`{}`, has_pwd={}, privacy={}, impl=`{}`, vdd={} |\n",
         yn(rd.installed),
@@ -1033,6 +1327,22 @@ pub fn build_diagnostic_report(
             "- **Captive Portal**: {}\n",
             yn(netcheck.captive_portal)
         ));
+        let gv4 = match netcheck.global_v4.as_deref() {
+            Some(v) => format!("present (`{}`)", apply_text(&mut san, v)),
+            None => "none".to_string(),
+        };
+        let gv6 = match netcheck.global_v6.as_deref() {
+            Some(v) => format!("present (`{}`)", apply_text(&mut san, v)),
+            None => "none".to_string(),
+        };
+        let hp = match netcheck.hair_pinning {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        };
+        out.push_str(&format!("- **GlobalV4**: {}\n", gv4));
+        out.push_str(&format!("- **GlobalV6**: {}\n", gv6));
+        out.push_str(&format!("- **HairPinning**: {}\n", hp));
         out.push_str(&format!("- **Preferred DERP**: {}\n", pref_derp));
         if !netcheck.top_derp_latencies.is_empty() {
             let list = netcheck
@@ -1054,8 +1364,26 @@ pub fn build_diagnostic_report(
 
     // 3. Local Proxy / TUN Clients
     out.push_str("## 3. Local Proxy / TUN Clients\n\n");
+    let sys_px_str = match env_details.system_proxy_enabled {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    };
+    let ts_if_str = match env_details.tailscale_iface_up {
+        Some(true) => "up",
+        Some(false) => "down",
+        None => "unknown",
+    };
+    let tun_str = if env_details.tun_adapters.is_empty() {
+        "none detected".to_string()
+    } else {
+        env_details.tun_adapters.join(", ")
+    };
+    out.push_str(&format!("- **System Proxy**: {}\n", sys_px_str));
+    out.push_str(&format!("- **Tailscale Interface**: {}\n", ts_if_str));
+    out.push_str(&format!("- **VPN / TUN Adapters**: {}\n", tun_str));
     if proxies.is_empty() {
-        out.push_str("None detected.\n\n");
+        out.push_str("- **Proxy Clients**: none detected\n\n");
     } else {
         for c in proxies {
             let matched = if c.matched_names.is_empty() {
@@ -1081,14 +1409,14 @@ pub fn build_diagnostic_report(
             .map(|p| (p.tailscale_ip.trim(), p))
             .collect();
         out.push_str(
-            "| Node | IP | OS | Online | Route | Relay | Live Ping | Ports (RD/RDP/SSH) |\n",
+            "| Node | IP | OS | Online | Route | Home DERP | Live Ping | Ports (RD/RDP/SSH) |\n",
         );
         out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
         for p in &ts.peers {
             let node = apply_host(&mut san, &p.hostname);
             let ip = apply_ip(&mut san, &p.tailscale_ip);
             let relay = p.relay.as_deref().unwrap_or("-");
-            let (ping_desc, ports_desc) = if let Some(pp) = ping_by_ip.get(p.tailscale_ip.trim()) {
+            let (mut ping_desc, ports_desc) = if let Some(pp) = ping_by_ip.get(p.tailscale_ip.trim()) {
                 let ping_s = match (pp.ping_mode.as_deref(), pp.ping_endpoint.as_deref(), pp.ping_latency_ms) {
                     (Some(m), Some(ep), Some(ms)) => {
                         format!("{} {} {:.1}ms", m, apply_text(&mut san, ep), ms)
@@ -1108,6 +1436,11 @@ pub fn build_diagnostic_report(
             } else {
                 ("-".to_string(), "-/-/-".to_string())
             };
+            if ping_desc == "-" {
+                if let Some(cur) = p.cur_addr.as_deref().filter(|s| !s.trim().is_empty()) {
+                    ping_desc = format!("active {}", apply_text(&mut san, cur));
+                }
+            }
             out.push_str(&format!(
                 "| {} | `{}` | {} | {} | {} | {} | {} | {} |\n",
                 node,
@@ -1217,19 +1550,36 @@ mod tests {
             backend_state: "Running".to_string(),
             self_hostname: Some("alpha-box".to_string()),
             local_ip: Some("100.99.88.1".to_string()),
+            self_ipv6: Some("fd7a:115c:a1e0::1".to_string()),
             auth_url: Some("https://login.tailscale.com/a/secret-token-123".to_string()),
-            peers: vec![PeerInfo {
-                hostname: "demo-host".to_string(),
-                os: "linux".to_string(),
-                online: true,
-                tailscale_ip: "100.99.88.77".to_string(),
-                ipv6: Some("fd7a:115c:a1e0::42".to_string()),
-                dns_name: "demo-host.tail123456.ts.net".to_string(),
-                effective_port: 21118,
-                connection_type: "relay".to_string(),
-                cur_addr: None,
-                relay: Some("hkg".to_string()),
-            }],
+            health: vec!["DERP warning for 198.51.100.10".to_string()],
+            exit_node_active: false,
+            peers: vec![
+                PeerInfo {
+                    hostname: "demo-host".to_string(),
+                    os: "linux".to_string(),
+                    online: true,
+                    tailscale_ip: "100.99.88.77".to_string(),
+                    ipv6: Some("fd7a:115c:a1e0::42".to_string()),
+                    dns_name: "demo-host.tail123456.ts.net".to_string(),
+                    effective_port: 21118,
+                    connection_type: "relay".to_string(),
+                    cur_addr: None,
+                    relay: Some("hkg".to_string()),
+                },
+                PeerInfo {
+                    hostname: "demo-direct".to_string(),
+                    os: "windows".to_string(),
+                    online: true,
+                    tailscale_ip: "100.99.88.78".to_string(),
+                    ipv6: None,
+                    dns_name: "demo-direct.tail123456.ts.net".to_string(),
+                    effective_port: 21118,
+                    connection_type: "direct".to_string(),
+                    cur_addr: Some("[2001:db8::9]:41641".to_string()),
+                    relay: Some("hkg".to_string()),
+                },
+            ],
             error: None,
         };
         let rd = RustDeskStatus {
@@ -1273,6 +1623,9 @@ mod tests {
             preferred_derp_id: Some(20),
             preferred_derp_code: Some("hkg".to_string()),
             preferred_derp_ms: Some(45.4),
+            global_v4: Some("198.51.100.10:41641".to_string()),
+            global_v6: Some("[2001:db8::10]:41641".to_string()),
+            hair_pinning: Some(true),
             top_derp_latencies: vec![
                 DerpLatencyEntry {
                     id: 20,
@@ -1306,8 +1659,17 @@ mod tests {
             ssh_open: Some(true),
         }];
 
+        let env_details = DiagEnvDetails {
+            os_detail: "Windows 11 24H2 (build 26100)".to_string(),
+            tun_adapters: vec!["Tailscale".to_string()],
+            tailscale_iface_up: Some(true),
+            system_proxy_enabled: Some(false),
+            ..Default::default()
+        };
+
         let md = build_diagnostic_report(
             &runtime,
+            &env_details,
             &cfg,
             &ts,
             &rd,
@@ -1323,14 +1685,25 @@ mod tests {
         );
 
         assert!(md.contains("## 1. Local Environment"));
+        assert!(md.contains("| Tailscale Health |"));
         assert!(md.contains("## 2. Tailscale NAT & Channel (`netcheck`)"));
+        assert!(md.contains("- **GlobalV4**: present"));
+        assert!(md.contains("- **GlobalV6**: present"));
+        assert!(md.contains("- **HairPinning**: yes"));
         assert!(md.contains("## 3. Local Proxy / TUN Clients"));
+        assert!(md.contains("- **System Proxy**: off"));
+        assert!(md.contains("- **Tailscale Interface**: up"));
         assert!(md.contains("## 4. Tailscale Peers & Link Summary"));
+        assert!(md.contains("| Home DERP |"));
+        assert!(md.contains("active [IPV6_"));
         assert!(md.contains("## 5. Recent Diagnostic Logs (`diag_log`)"));
         assert!(md.contains("HKG=45.4ms, TOK=72.1ms"));
         assert!(md.contains("Symmetric / Hard"));
 
         assert!(!md.contains("demo-host"));
+        assert!(!md.contains("demo-direct"));
+        assert!(!md.contains("2001:db8::9"));
+        assert!(!md.contains("2001:db8::10"));
         assert!(!md.contains("alpha-box"));
         assert!(!md.contains("alice"));
         assert!(!md.contains("100.99.88.77"));

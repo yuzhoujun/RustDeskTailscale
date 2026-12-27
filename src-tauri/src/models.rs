@@ -298,7 +298,13 @@ pub struct TailscaleStatus {
     pub backend_state: String,
     pub self_hostname: Option<String>,
     pub local_ip: Option<String>,
+    #[serde(default)]
+    pub self_ipv6: Option<String>,
     pub auth_url: Option<String>,
+    #[serde(default)]
+    pub health: Vec<String>,
+    #[serde(default)]
+    pub exit_node_active: bool,
     pub peers: Vec<PeerInfo>,
     pub error: Option<String>,
 }
@@ -877,6 +883,12 @@ pub struct NetcheckReport {
     pub preferred_derp_id: Option<u32>,
     pub preferred_derp_code: Option<String>,
     pub preferred_derp_ms: Option<f64>,
+    #[serde(default)]
+    pub global_v4: Option<String>,
+    #[serde(default)]
+    pub global_v6: Option<String>,
+    #[serde(default)]
+    pub hair_pinning: Option<bool>,
     #[serde(default)]
     pub top_derp_latencies: Vec<DerpLatencyEntry>,
     pub captive_portal: bool,

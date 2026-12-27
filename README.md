@@ -175,6 +175,12 @@ Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --t
 
 ---
 
+## Troubleshooting & Bug Reports
+
+If you run into relay fallbacks (e.g. unexpected `DERP`), firewall mismatches, or connection errors, open **Network** or **Settings → About**, keep **Auto-sanitize** enabled, and click **Copy Issue Markdown** (or **Export Report (`.md`)**). The report includes OS/app versions, `tailscale netcheck` (NAT type, `GlobalV4`/`GlobalV6`, `HairPinning`, top DERP latencies), proxy/TUN adapter status, peer link summaries, and recent diagnostic logs while automatically stripping hostnames, usernames, `100.x` / public IPs, and inline secrets. Never attach unredacted passwords, private keys, or self-hosted server keys to an issue.
+
+---
+
 ## Author Statement & Disclaimer
 
 1. **Open-Source Scope & Third-Party Rights**: **Versions 0.5.5 and earlier are licensed under the MIT License; version 0.6.0 and later versions are licensed under the AGPL-3.0 License** (matching upstream RustDesk's license). This covers only the RustDeskTailscale orchestrator GUI, automation scripts, and documentation. This project **does not bundle, modify, or redistribute** RustDesk or Tailscale binaries. Both remain independent projects governed by their respective licenses, digital signatures, and trademarks.
