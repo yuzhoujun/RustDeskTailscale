@@ -35,7 +35,7 @@
   - **自定义直连端口、安全密码与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml`（直连端口、`allow-remote-config-modification`、`verification-method`），支持检测与通过官方 `rustdesk --password` 设置固定访问密码（零明文留存），修改前自动 `.bak` 备份。
   - **零黑框本软件名义提权**：Windows 直接通过 Win32 `ShellExecuteExW` 隐藏提权拉起自身（UAC 显示 `RustDeskTailscale.exe`，告别 PowerShell 闪框），Linux 通过 `pkexec` 自调用（兼容 `.AppImage` 回退），macOS 通过 `osascript` 提示软件名提权。
   - **仅限 Tailscale 的严格防火墙加固**：自动创建 Windows Defender / Linux `ufw` 入站规则，仅放行 Tailscale CGNAT 网段（`100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`）访问直连端口，并可一键禁用过宽的 `Any` 入站规则。
-  - **自部署公网节点兼容**：默认无损保留现有 `custom-rendezvous-server`、`relay-server`、`api-server`、`key` 配置，同时支持更新/重置与主面板 ID 快速直连。
+  - **自部署公网节点端到端模式**：在部署向导第一步与第三步完整集成 `hbbs` / `hbbr` 配置（默认安全，绝不放行 `0.0.0.0/0` 入站），并在网络优化页支持 `21115`/`21116`/`21117` 实时探测，同时无损保留现有节点配置。
   - **防休眠自检**：检测 Windows 插电状态睡眠/休眠超时，提前提醒避免主机休眠掉线。
 - **设备面板与原生桌面体验**
   - 支持侧栏收缩（`212px` / `64px`）、`TS` / `RD` 绿红环徽章、`简`/`En` 紧凑语言简写、跨平台统一风格下拉框（修复 Ubuntu WebKitGTK 截断）、禁用网页选中/右键，以及支持悬停暂停的右下角软提示。
@@ -48,13 +48,13 @@
   - 默认 `自动优选` 并行测速（在 GitHub 直连、`ghfast.top`、`gh-proxy.org`、每周动态探测镜像与自定义前缀间择优），同步加速自更新与 RustDesk 官方安装包下载。
   - 自动识别**安装版**（NSIS `/UPDATE`）与**便携版**（存在 `.portable` 或 `data/` 时数据随目录，支持 `.zip` 自替换升级），全程校验 `SHA256SUMS.txt` 与数字签名。
 - **内置终端工作台与 SFTP**
-  - 多标签 SSH 与本机 Shell（`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`），集成 SFTP 文件侧栏、轻量远程文本编辑器（支持 `CRLF` / `LF` / `CR` 与外部编辑器监听）以及快捷历史选择。
+  - 多标签与可脱离多独立窗口 SSH / 本机 Shell（`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`），支持 Edge 式跨窗拖拉合并、完整 `htop`/`tmux`/`vim` TUI 键鼠交互、SSH 自动保活与一键重连（`R`）、SFTP 文件侧栏（实时同步底部传输队列 + UTF-16/BOM 文本预览/编辑）及远程文本编辑器。
 - **虚拟屏（RDP）与无显示器检测**
   - 多通道自动探测（`直连` / `虚拟屏` / `终端` / `传输`），自动识别无头主机并给出提醒，设备面板点击直接弹出快捷历史选择弹窗。
 - **双栏文件传输工作台**
   - 支持本地 + 远程 SFTP 及 RustDesk 文件传输，提供复选框与 `Ctrl` / `Shift` 多选批量操作、主机合并、实时测速选择及全局/单会话默认下载目录。
-- **加密凭证库与多用户访问白名单**
-  - 基于 Argon2id + AES-256-GCM 的本地加密凭证库，支持总密码、软锁定与自动锁定策略；支持 `Windows` / `Linux` / `macOS` 系统级多用户启动白名单及快捷方式可见性限制。
+- **加密凭证库、隐私屏管理与多用户访问白名单**
+  - 基于 Argon2id + AES-256-GCM 的本地加密凭证库，支持总密码、软锁定、自动锁定策略及 `.rtvault` 加密备份导出/导入（需完全解锁）；集成 RustDesk 隐私屏模式 1/2 并列状态气泡、主控端连接自动请求偏好、一键「解除卡死的隐私屏」（Windows 设置页及托盘菜单）及系统级多用户启动白名单。
 - **关联组件更新链条与统一通知栈**
   - 自动检测 Tailscale 与 RustDesk 官方新版本，在部署向导一键升级（Windows 优先官方 `.msi` + 签名校验 + 优雅停启服务，Linux 支持 `apt` / `.deb` 原地覆盖）；内置 PCL/VS Code 风格右下角通知栈、定时查更新与 15 条启动 Tips。
 - **开放 JSON 语言包**

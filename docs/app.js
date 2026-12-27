@@ -1,7 +1,7 @@
 (function () {
   const REPO = "yuzhoujun/RustDeskTailscale";
   const GITCODE_REPO = "yuzhoujun111/RustDeskTailscale";
-  let currentVersion = "0.6.2";
+  let currentVersion = "0.6.3";
 
   const I18N = {
     zh: {
@@ -35,11 +35,11 @@
       "feat.fw_t": "仅限 Tailscale 的专属防火墙",
       "feat.fw_d": "仅放行 100.64.0.0/10 与 fd7a:115c:a1e0::/48 访问直连端口，并可一键禁用过宽的 Any 入站规则。",
       "feat.term_t": "内置终端、虚拟屏与 SFTP",
-      "feat.term_d": "集成多标签 SSH / 本机 Shell、虚拟屏（RDP）与无头主机检测、SFTP 文件侧栏及在线文本编辑，支持快捷历史选择。",
+      "feat.term_d": "集成多标签/多独立窗口 SSH 与本机 Shell（支持 Edge 式跨窗拖拉合并、保活与一键重连、完整 TUI 键鼠交互）、虚拟屏（RDP）、SFTP 侧栏（同步传输队列与 UTF-16 预览）及在线文本编辑。",
       "feat.ft_t": "双栏文件传输工作台",
       "feat.ft_d": "本地与远程 SFTP / RustDesk 传输一体化，支持复选框与 Ctrl/Shift 多选、主机合并与自定义默认下载目录。",
       "feat.vault_t": "加密凭证库与多用户白名单",
-      "feat.vault_d": "Argon2id + AES-256-GCM 本地加密凭证库（支持总密码与软锁定），并提供系统级多用户访问白名单与图标可见性限制。",
+      "feat.vault_d": "Argon2id + AES-256-GCM 本地加密凭证库（支持总密码、软锁定与 .rtvault 加密备份导出/导入），并提供系统级多用户访问白名单与隐私屏 Mode 1/2 状态管理。",
       "feat.proxy_t": "TSMP 唤醒与智能代理绕过",
       "feat.proxy_d": "TSMP 轻量唤醒解决冷启动 DERP 中继，自动识别 Clash Verge、Mihomo、sing-box、v2rayN 并输出绕过规则。",
       "feat.mirror_t": "组件更新链条与镜像加速",
@@ -100,11 +100,11 @@
       "feat.fw_t": "Tailscale-Only Firewall",
       "feat.fw_d": "Allows inbound Direct IP only from 100.64.0.0/10 and fd7a:115c:a1e0::/48, with one-click cleanup for broad Any-IP rules.",
       "feat.term_t": "Built-in Terminal, RDP & SFTP",
-      "feat.term_d": "Multi-tab SSH / local shells, Virtual Screen (RDP) with headless detection, SFTP side pane, remote text editor, and quick history picker.",
+      "feat.term_d": "Multi-tab & detachable multi-window SSH / local shells (Edge-style drag merging, keepalive & quick reconnect, full TUI mouse/key support), Virtual Screen (RDP), SFTP side pane (queue sync & UTF-16 preview), and remote editor.",
       "feat.ft_t": "Dual-Pane File Transfer",
       "feat.ft_d": "Integrated local + remote SFTP and RustDesk transfer with checkbox & Ctrl/Shift multi-select, host merging, and default download folders.",
       "feat.vault_t": "Encrypted Vault & Multi-User Whitelist",
-      "feat.vault_d": "Argon2id + AES-256-GCM vault with optional master password and soft lock, plus OS-level user whitelist and shortcut hiding.",
+      "feat.vault_d": "Argon2id + AES-256-GCM vault with optional master password, soft lock, and .rtvault encrypted backup export/import, plus OS-level user whitelist and Privacy Mode 1/2 controls.",
       "feat.proxy_t": "TSMP Warmup & Proxy Bypass",
       "feat.proxy_d": "Lightweight TSMP probing wakes cold tunnels; detects Clash Verge, Mihomo, sing-box, and v2rayN and generates bypass rules.",
       "feat.mirror_t": "Companion Updates & Mirrors",

@@ -35,7 +35,7 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
   - **Custom Direct IP Port, Security & Lossless TOML Patching**: Configures `direct-server = 'Y'`, `direct-access-port`, `allow-remote-config-modification`, `verification-method`, and optional permanent password (via official `rustdesk --password`, never storing plaintext) with timestamped `.bak` backups.
   - **Zero-Window App-Branded Elevation**: Uses direct Win32 `ShellExecuteExW` (`SW_HIDE`, UAC shows `RustDeskTailscale.exe`), Linux `pkexec` self-helper (with `.AppImage` fallback), and macOS `osascript` branded prompt.
   - **Strict Tailscale-Only Firewall Hardening**: Restricts inbound access on the chosen port **only to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`** (Windows Defender Firewall / Linux `ufw`), with one-click cleanup for broad `Any`-IP RustDesk rules.
-  - **Self-Hosted Public Node Compatibility**: Preserves existing `custom-rendezvous-server`, `relay-server`, `api-server`, and `key` settings by default, with optional update/reset and quick-connect by ID.
+  - **Self-Hosted Public Node Compatibility**: End-to-end `hbbs` / `hbbr` mode inside Setup Wizard Step 1 & Step 3 (safe defaults, no `0.0.0.0/0` inbound rule), live TCP connectivity & latency probes (`21115`/`21116`/`21117`), and lossless preservation of existing server keys.
   - **Anti-Sleep Health Check**: Detects Windows AC sleep/hibernate timeouts so unattended machines stay reachable.
 - **Dashboard & Native Desktop Experience**
   - Collapsible sidebar (`212px` / `64px`) with `TS`/`RD` health ring badges, compact language switcher (`简`/`En`), WebKitGTK/WebView2-safe dropdowns, native interaction guards, and hover-pausing startup tips.
@@ -48,13 +48,13 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
   - Supports **Installed** (NSIS `/UPDATE`) and **Portable** (`.portable` / `data/` + zip self-replace) runtime modes.
   - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, dynamic weekly-probed mirrors, and custom prefix, with `SHA256SUMS.txt` and signature verification.
 - **Built-in Terminal Workbench & SFTP**
-  - Multi-tab SSH and local shells (`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`), integrated SFTP file side pane, remote text editor (`CRLF` / `LF` / `CR` + external editor watch), and quick-connect history picker.
+  - Multi-tab & detachable multi-window SSH and local shells (`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`) with Edge-style cross-window drag merging, full `htop`/`tmux`/`vim` TUI mouse & keyboard support, SSH auto-keepalive & quick reconnect (`R`), integrated SFTP file side pane (synced to the File Transfer queue + UTF-16/BOM preview), and remote text editor (`CRLF` / `LF` / `CR` + external editor watch).
 - **Virtual Screen (RDP) & Headless Detection**
   - Multi-channel probing (`Direct` / `RDP` / `SSH` / `Files`), automatic headless display detection & warnings, and a Dashboard Quick History Picker for saved sessions.
 - **Dual-Pane File Transfer Workbench**
   - Local + Remote SFTP and RustDesk transfer with checkbox & `Ctrl`/`Shift` multi-select, merged host rows, live latency picker, and configurable global / per-session download directories.
-- **Encrypted Credential Vault & Multi-User Access Whitelist**
-  - Argon2id + AES-256-GCM vault with optional master password, soft-lock mode, and auto-lock policy; OS-level multi-user whitelist and shortcut visibility restriction (`Windows` / `Linux` / `macOS`).
+- **Encrypted Credential Vault, Privacy Mode & Multi-User Access Whitelist**
+  - Argon2id + AES-256-GCM vault with optional master password, soft-lock mode, auto-lock policy, and encrypted `.rtvault` backup export/import (requires full UI unlock); RustDesk Privacy Mode 1/2 parallel status badges, viewer auto-request preference, one-click stuck-overlay reset (Windows + tray), and OS-level multi-user whitelist.
 - **Companion Update Chain & Unified Notification Stack**
   - Detects and upgrades official Tailscale & RustDesk directly from Setup Wizard (Windows MSI-first + Authenticode signature verification, Linux `apt`/`.deb`), periodic background update checks, PCL/VS Code-style bottom-right notification stack, and 15 startup tips.
 - **Open JSON Language Packs**

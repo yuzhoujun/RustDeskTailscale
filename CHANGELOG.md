@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-27
+
+Cross-platform stable release rolling up all improvements and fixes verified across `v0.6.3-beta.1-win-linux` through `v0.6.3-beta.7-win-linux` (all prerelease entries remain preserved below).
+
+### Added
+- **Multi-Tab Detached Terminal Windows & Edge-Style Cross-Window Merging**: Pop any SSH or local shell tab into a standalone native window (`term-*`) with live PTY/SFTP/monitor/tunnels, hover micro-buttons (`‹` / `›` / `↗` / `↙`), pointer-drag reordering, screen-coordinate cross-window drag merging, right-click **Merge into Window**, and instant zero-flash startup.
+- **SSH Auto-Keepalive & In-Place Quick Reconnect**: Configurable `keepalive_interval` (15s/30s/60s/120s chips, `keepalive_max = 5`, `nodelay = true`) and one-key `R` / toolbar / context-menu reconnect preserving exact tab position.
+- **End-to-End Self-Hosted (`hbbs`/`hbbr`) Mode & Probes**: 3-way network access mode in Setup Wizard Step 1 & mode-aware Step 3 (never exposing inbound `0.0.0.0/0`), plus live TCP probes for `hbbs`/`hbbr` (`21115`/`21116`/`21117`).
+- **Encrypted Credential Vault Backup (`.rtvault`)**: Cross-platform Argon2id + AES-256-GCM export and idempotent merge import (strictly gated on full UI unlock).
+- **SFTP Side-Pane Sync, Sortable Lists & Zero-Login OS Sniff**: Synced SSH SFTP uploads/downloads live into the File Transfer bottom queue, added folder-first sorting (`Name`/`Size`/`Modified Time`), SSH banner OS sniff + standalone custom host grouping, and single-host refresh.
+- **Privacy Mode 1/2 Controls, Auto-Request & Recovery**: Instant-apply Privacy Mode card with dynamic parallel status badges (`Not Configured`, `Mode 1 · RD Overlay`, `Mode 2 · Pure Black` / `No Driver`, `macOS Pure Black`, `Virtual Display Ready`, `Auto-Request On`), always-visible Windows VDD install button (disabled on Linux with tooltip), controller-side auto-request preference, and one-click **Reset Stuck Privacy Screen** (Settings + Windows tray menu).
+
+### Changed
+- **Setup Wizard & Settings Reorganization**: Merged Step 2 Security + RustDesk path detection, added Step 1 Tailscale detected path row and clearer system-directory install hints, moved Privacy Mode to `Settings → Environment` (defaulting off on first deploy), and moved External Editor to `Settings → General` with responsive checkbox layout.
+
+### Fixed
+- **Full TUI Mouse & Keyboard Interaction**: Fixed `htop`, `tmux`, and `vim` interaction (`onBinary` raw-byte writes, `browserAcceleratorKeys: false`, `.xterm` keydown guard bypass, `Ctrl+Shift+V` / `Cmd+V`, `Shift+Right-Click`, `macOptionIsMeta: true`, and `FitAddon` bottom-row clipping).
+- **SFTP UTF-16 / BOM Preview & Detached Window Lifecycle**: Fixed UTF-16 LE/BE and UTF-8 BOM text preview/editing (e.g. Windows `desktop.ini`), eliminated the Windows WebView2 STA deadlock on detached windows via `async` commands + `detached_window_ready` guard + `reveal_detached_terminal_window` + ACL permissions, and raised the main window when jumping to File Transfer.
+
 ## [0.6.3-beta.7-win-linux] - 2026-12-26
 
 ### Fixed
