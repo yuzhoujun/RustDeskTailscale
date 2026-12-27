@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation & Portal / 项目主页与文档
+    url: https://yuzhoujun.github.io/RustDeskTailscale/
+    about: Setup guide, mirror downloads, and FAQ.

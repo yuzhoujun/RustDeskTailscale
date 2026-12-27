@@ -1,0 +1,31 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement or new capability for RustDeskTailscale
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like to improve or add? / 希望新增或优化的功能
+      placeholder: Describe the problem you want to solve and your suggested workflow.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / 所属模块
+      options:
+        - Dashboard & P2P Direct (设备面板 / 直连)
+        - Terminal / SSH / SFTP (终端工作台)
+        - File Transfer (文件传输)
+        - Setup Wizard & Firewall (部署向导 / 防火墙)
+        - Network Diagnostics (网络优化 / 诊断日志)
+        - Settings & Credential Vault (系统设置 / 凭证库)
+        - Other (其他)
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / 补充说明
+      placeholder: Optional screenshots, platform notes (Windows/Linux/macOS), or alternatives considered.

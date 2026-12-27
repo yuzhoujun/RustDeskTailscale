@@ -1,5 +1,6 @@
 mod commands;
 mod config;
+mod diag_log;
 mod i18n;
 mod local_fs;
 mod local_shell;
@@ -307,6 +308,14 @@ pub fn run() {
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
+            let rt = config::get_runtime_info();
+            diag_log::info(
+                "app",
+                format!(
+                    "Startup v{} ({}/{} mode={:?})",
+                    rt.version, rt.os, rt.arch, rt.mode
+                ),
+            );
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .tooltip("RustDeskTailscale")
@@ -489,6 +498,9 @@ pub fn run() {
             commands::ping_peer,
             commands::get_network_diagnostics,
             commands::get_tailscale_netcheck,
+            commands::generate_diagnostic_report,
+            commands::pick_diagnostic_save_path,
+            commands::save_diagnostic_report,
             commands::detect_external_editors,
             commands::check_app_update,
             commands::check_companion_updates,

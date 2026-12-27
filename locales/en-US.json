@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.3",
+    "version": "0.6.4-beta.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -807,5 +807,22 @@
   "term.btn_merge_main": "Merge to Main",
   "term.drag_detach_hint": "Release to pop out into a new window",
   "term.drag_detach_or_merge_hint": "Release to pop out, or drop onto another RT window to merge",
-  "term.drag_merge_hint": "Release to merge back into main window"
+  "term.drag_merge_hint": "Release to merge back into main window",
+  "diag.report.title": "Diagnostic Report Export (for Issues)",
+  "diag.report.desc": "Bundles app/OS versions, Tailscale netcheck (NAT & DERP latencies), proxy/TUN status, firewall & peer link summary, and recent diagnostic logs. Never includes passwords, private keys, or self-hosted keys.",
+  "diag.report.sanitize": "Auto-sanitize personal IPs, hostnames & usernames (Recommended)",
+  "diag.report.sanitize_warn": "Auto-sanitization is OFF. Exported text may contain real IPs, hostnames, or usernames.",
+  "diag.report.btn_copy": "Copy Issue Markdown",
+  "diag.report.btn_export": "Export Report (.md)",
+  "diag.report.btn_preview": "Preview Report",
+  "diag.report.btn_issues": "Open GitHub Issues",
+  "diag.report.btn_close": "Close",
+  "diag.report.preview_title": "Diagnostic Report Preview",
+  "diag.report.badge_sanitized": "Sanitized",
+  "diag.report.badge_unsanitized": "Unsanitized",
+  "diag.report.meta_logs": "{count} log entries",
+  "diag.report.generating": "Collecting diagnostic data...",
+  "diag.report.copied": "Diagnostic report copied to clipboard. Ready to paste into a GitHub Issue.",
+  "diag.report.saved": "Diagnostic report saved: {path}",
+  "diag.report.failed": "Failed to generate diagnostic report: {err}"
 }

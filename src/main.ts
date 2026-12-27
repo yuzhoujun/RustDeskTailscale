@@ -34,6 +34,8 @@ import type {
   DetachedTermHandoff,
   DetectedEditor,
   DetectedProxyClient,
+  DiagPeerLinkInput,
+  DiagnosticReportResult,
   DownloadProgressEvent,
   EnvOverview,
   LocaleSummary,
@@ -96,6 +98,9 @@ interface UiState {
   diagnostics: ClashBypassSnippets | null;
   diagLoading: boolean;
   diagIncludeCustomHosts: boolean;
+  diagSanitize: boolean;
+  diagReportBusy: boolean;
+  diagPreviewReport: DiagnosticReportResult | null;
   netcheck: NetcheckReport | null;
   netcheckLoading: boolean;
   detectedEditors: DetectedEditor[];
@@ -180,6 +185,9 @@ const state: UiState = {
   diagnostics: null,
   diagLoading: false,
   diagIncludeCustomHosts: false,
+  diagSanitize: true,
+  diagReportBusy: false,
+  diagPreviewReport: null,
   netcheck: null,
   netcheckLoading: false,
   detectedEditors: [],
@@ -473,6 +481,11 @@ function installNativeDesktopGuards() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.diagPreviewReport) {
+      state.diagPreviewReport = null;
+      render();
+      return;
+    }
     if (e.key === "Escape" && state.dashboardPicker) {
       state.dashboardPicker = null;
       render();
@@ -1785,7 +1798,7 @@ function renderDashboard(env: EnvOverview): string {
     ${powerBanner}
     ${selfHostedBar}
     <div class="table-wrap">
-      <table>
+      <table class="peer-table">
         <thead>
           <tr>
             <th>${escapeHtml(t("dashboard.table.device"))}</th>
@@ -2572,6 +2585,97 @@ function renderSelfHostedDiagCard(env: EnvOverview): string {
         <span>${escapeHtml(t("diag.include_custom_hosts"))}</span>
       </label>
       ${proxyBody}
+    </div>
+
+    ${renderDiagExportCard()}
+  `;
+}
+
+function collectDiagPeerLinks(): DiagPeerLinkInput[] {
+  const peers = state.overview?.tailscale.peers ?? [];
+  return peers.map((p) => {
+    const ping = state.pingMap[p.tailscaleIp];
+    const probe = state.probeMap[p.tailscaleIp];
+    return {
+      hostname: p.hostname,
+      tailscaleIp: p.tailscaleIp,
+      pingMode: ping?.mode ?? null,
+      pingEndpoint: ping?.endpoint ?? null,
+      pingLatencyMs: ping?.latencyMs ?? null,
+      rustdeskOpen: probe ? probe.rustdeskOpen : null,
+      rdpOpen: probe ? probe.rdpOpen : null,
+      sshOpen: probe ? probe.sshOpen : null,
+    };
+  });
+}
+
+async function generateDiagReport(): Promise<DiagnosticReportResult> {
+  return invoke<DiagnosticReportResult>("generate_diagnostic_report", {
+    sanitize: state.diagSanitize,
+    peerPings: collectDiagPeerLinks(),
+  });
+}
+
+function renderDiagExportCard(): string {
+  const busy = state.diagReportBusy;
+  const warnHtml = !state.diagSanitize
+    ? `<div class="muted-note" style="color:var(--warn);font-size:12px">${escapeHtml(t("diag.report.sanitize_warn"))}</div>`
+    : "";
+  return `
+    <div class="panel-card">
+      <div class="panel-head">
+        <h2 class="panel-title">${escapeHtml(t("diag.report.title"))}</h2>
+        <span class="badge ${state.diagSanitize ? "badge-ok" : "badge-warn"}">${escapeHtml(
+          state.diagSanitize ? t("diag.report.badge_sanitized") : t("diag.report.badge_unsanitized")
+        )}</span>
+      </div>
+      <p class="panel-desc">${escapeHtml(t("diag.report.desc"))}</p>
+      <label class="check-row" style="font-size:12.5px">
+        <input type="checkbox" data-diag-sanitize ${state.diagSanitize ? "checked" : ""} />
+        <span>${escapeHtml(t("diag.report.sanitize"))}</span>
+      </label>
+      ${warnHtml}
+      <div class="toolbar">
+        <button class="btn btn-primary btn-sm" data-action="diag-copy-report" ${busy ? "disabled" : ""}>${btnContent(
+          busy,
+          busy ? t("diag.report.generating") : t("diag.report.btn_copy")
+        )}</button>
+        <button class="btn btn-sm" data-action="diag-export-file" ${busy ? "disabled" : ""}>${escapeHtml(t("diag.report.btn_export"))}</button>
+        <button class="btn btn-sm" data-action="diag-preview-report" ${busy ? "disabled" : ""}>${escapeHtml(t("diag.report.btn_preview"))}</button>
+        <button class="btn btn-sm" data-open-url="https://github.com/yuzhoujun/RustDeskTailscale/issues/new/choose">${escapeHtml(t("diag.report.btn_issues"))}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDiagPreviewModal(): string {
+  const rep = state.diagPreviewReport;
+  if (!rep) return "";
+  return `
+    <div class="modal-backdrop" id="diag-preview-backdrop">
+      <div class="modal-dialog" style="width:min(760px,calc(100vw - 32px))">
+        <div class="modal-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h3 class="modal-title">${escapeHtml(t("diag.report.preview_title"))}</h3>
+            <span class="badge ${rep.sanitized ? "badge-ok" : "badge-warn"}">${escapeHtml(
+              rep.sanitized ? t("diag.report.badge_sanitized") : t("diag.report.badge_unsanitized")
+            )}</span>
+            <span class="badge badge-muted">${escapeHtml(
+              t("diag.report.meta_logs", { count: String(rep.logCount) })
+            )}</span>
+          </div>
+          <button class="icon-btn" data-action="diag-close-preview">×</button>
+        </div>
+        <div class="modal-body">
+          <pre class="diag-preview-pre">${escapeHtml(rep.markdown)}</pre>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-sm" data-open-url="https://github.com/yuzhoujun/RustDeskTailscale/issues/new/choose">${escapeHtml(t("diag.report.btn_issues"))}</button>
+          <button class="btn btn-sm" data-action="diag-export-file" ${state.diagReportBusy ? "disabled" : ""}>${escapeHtml(t("diag.report.btn_export"))}</button>
+          <button class="btn btn-primary btn-sm" data-action="diag-copy-report" ${state.diagReportBusy ? "disabled" : ""}>${escapeHtml(t("diag.report.btn_copy"))}</button>
+          <button class="btn btn-sm" data-action="diag-close-preview">${escapeHtml(t("diag.report.btn_close"))}</button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -3547,7 +3651,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.3")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.4-beta.1")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -3556,6 +3660,7 @@ function renderSettings(): string {
           <button class="btn btn-sm" data-open-url="https://yuzhoujun.github.io/RustDeskTailscale/">Docs</button>
         </div>
       </div>
+      ${renderDiagExportCard()}
       ${renderUpdatesCard()}
     `;
   }
@@ -4365,7 +4470,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.3")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.4-beta.1")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -4476,7 +4581,8 @@ function render(resetScroll = false) {
     renderVaultModal() +
     renderHeadlessConfirmModal() +
     renderDashboardPickerModal() +
-    renderHostAliasModal();
+    renderHostAliasModal() +
+    renderDiagPreviewModal();
 
   updateTerminalLocale();
   updateFileTransferLocale();
@@ -4743,6 +4849,20 @@ function bindEvents() {
   diagIncludeCustom?.addEventListener("change", () => {
     state.diagIncludeCustomHosts = diagIncludeCustom.checked;
     void refreshDiagnostics(false);
+  });
+
+  document.querySelectorAll<HTMLInputElement>("[data-diag-sanitize]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      state.diagSanitize = cb.checked;
+      render();
+    });
+  });
+
+  document.getElementById("diag-preview-backdrop")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "diag-preview-backdrop") {
+      state.diagPreviewReport = null;
+      render();
+    }
   });
 
   const setRdpQuality = document.getElementById("set-rdp-quality") as HTMLSelectElement | null;
@@ -5818,6 +5938,82 @@ function bindEvents() {
       }
       if (action === "run-netcheck") {
         void refreshNetcheck();
+        return;
+      }
+      if (action === "diag-close-preview") {
+        state.diagPreviewReport = null;
+        render();
+        return;
+      }
+      if (action === "diag-copy-report") {
+        if (state.diagReportBusy) return;
+        const cached =
+          state.diagPreviewReport && state.diagPreviewReport.sanitized === state.diagSanitize
+            ? state.diagPreviewReport
+            : null;
+        if (cached) {
+          await navigator.clipboard.writeText(cached.markdown);
+          showToast(t("diag.report.copied"));
+          return;
+        }
+        state.diagReportBusy = true;
+        render();
+        try {
+          const rep = await generateDiagReport();
+          await navigator.clipboard.writeText(rep.markdown);
+          showToast(t("diag.report.copied"));
+        } catch (err) {
+          showToast(t("diag.report.failed", { err: String(err) }), true);
+        } finally {
+          state.diagReportBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === "diag-export-file") {
+        if (state.diagReportBusy) return;
+        state.diagReportBusy = true;
+        render();
+        try {
+          const savePath = await invoke<string | null>("pick_diagnostic_save_path", {
+            defaultName: null,
+          });
+          if (!savePath) {
+            return;
+          }
+          const rep =
+            state.diagPreviewReport && state.diagPreviewReport.sanitized === state.diagSanitize
+              ? state.diagPreviewReport
+              : await generateDiagReport();
+          const res = await invoke<ActionResult>("save_diagnostic_report", {
+            path: savePath,
+            content: rep.markdown,
+          });
+          if (res.success) {
+            showToast(t("diag.report.saved", { path: res.details || savePath }));
+          } else {
+            showToast(t("diag.report.failed", { err: res.message }), true);
+          }
+        } catch (err) {
+          showToast(t("diag.report.failed", { err: String(err) }), true);
+        } finally {
+          state.diagReportBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === "diag-preview-report") {
+        if (state.diagReportBusy) return;
+        state.diagReportBusy = true;
+        render();
+        try {
+          state.diagPreviewReport = await generateDiagReport();
+        } catch (err) {
+          showToast(t("diag.report.failed", { err: String(err) }), true);
+        } finally {
+          state.diagReportBusy = false;
+          render();
+        }
         return;
       }
       if (action === "refresh-diag") {

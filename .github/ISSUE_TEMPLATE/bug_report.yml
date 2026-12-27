@@ -1,0 +1,59 @@
+name: Bug Report / 问题反馈
+description: Report a bug, connection/DERP issue, or UI problem (with sanitized diagnostic report)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue!
+        To help us diagnose connection, DERP relay, firewall, or crash issues quickly, please open **Network Diagnostics (`网络优化`)** or **Settings → About (`系统设置 → 关于`)**, keep **Auto-sanitize (`自动脱敏`)** enabled, and click **Copy Issue Markdown (`复制 Issue 诊断报告`)** or **Export Report (`.md`)**.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Ubuntu / Debian)
+        - Linux (Other)
+        - macOS
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App Version / 软件版本
+      placeholder: e.g. v0.6.4-beta.1
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description & Steps to Reproduce / 问题描述与复现步骤
+      description: What happened, and what did you expect to happen?
+      placeholder: |
+        1. Opened ...
+        2. Clicked ...
+        3. Expected ..., but saw ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized Diagnostic Report / 脱敏诊断报告
+      description: Paste the Markdown copied from **Network Diagnostics → Copy Issue Markdown** (or attach the exported `.md` file below).
+      placeholder: "# RustDeskTailscale Diagnostic Report ..."
+      render: markdown
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy Check / 隐私确认
+      options:
+        - label: I confirmed the pasted report and screenshots do NOT contain passwords, private keys, self-hosted keys, real personal IPs, or sensitive usernames.
+          required: true

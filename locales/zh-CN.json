@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.3",
+    "version": "0.6.4-beta.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -807,5 +807,22 @@
   "term.btn_merge_main": "合并回主窗口",
   "term.drag_detach_hint": "松开鼠标脱离为独立窗口",
   "term.drag_detach_or_merge_hint": "松开鼠标脱离为独立窗口，或拖入其他 RT 窗口合并",
-  "term.drag_merge_hint": "松开鼠标合并回主窗口"
+  "term.drag_merge_hint": "松开鼠标合并回主窗口",
+  "diag.report.title": "诊断报告导出（用于反馈 Issue）",
+  "diag.report.desc": "汇总环境版本、Tailscale netcheck（NAT / DERP 延迟）、代理/TUN 状态、防火墙与设备链路摘要，以及最近诊断日志。绝不包含密码、私钥或自建密钥。",
+  "diag.report.sanitize": "自动脱敏个人 IP、主机名与用户名（推荐）",
+  "diag.report.sanitize_warn": "已关闭自动脱敏，导出内容可能包含真实 IP、主机名或用户名。",
+  "diag.report.btn_copy": "复制 Issue 诊断报告",
+  "diag.report.btn_export": "导出诊断文件（.md）",
+  "diag.report.btn_preview": "预览报告",
+  "diag.report.btn_issues": "打开 GitHub Issues",
+  "diag.report.btn_close": "关闭",
+  "diag.report.preview_title": "诊断报告预览",
+  "diag.report.badge_sanitized": "已脱敏",
+  "diag.report.badge_unsanitized": "未脱敏",
+  "diag.report.meta_logs": "含 {count} 条日志",
+  "diag.report.generating": "正在采集诊断信息...",
+  "diag.report.copied": "诊断报告已复制到剪贴板，可直接粘贴到 GitHub Issue。",
+  "diag.report.saved": "诊断报告已保存：{path}",
+  "diag.report.failed": "诊断报告生成失败：{err}"
 }

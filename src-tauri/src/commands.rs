@@ -1,9 +1,10 @@
 use crate::config;
+use crate::diag_log;
 use crate::i18n;
 use crate::models::{
     ActionResult, AppConfig, ClashBypassSnippets, CompanionUpdateCheckResult, DetachedTermHandoff,
-    DetachedWindowInfo, DetectedEditor, EnvOverview, FirewallStatus,
-    LocalePack, LocaleSummary, LocalFsListResult, LocalFsRoot, LocalShellProfile,
+    DetachedWindowInfo, DetectedEditor, DiagPeerLinkInput, DiagnosticReportResult, EnvOverview,
+    FirewallStatus, LocalePack, LocaleSummary, LocalFsListResult, LocalFsRoot, LocalShellProfile,
     LocalShellStartRequest, LocalShellStartResponse, NetcheckReport, OpenSshStatus, PeerInfo,
     PeerProbeResult, PingResult, PowerHealthStatus, RdpServerStatus, RuntimeInfo,
     RustDeskDeployOptions, SaveCredentialInput, SaveDeviceKeyInput, SavedSession,
@@ -212,7 +213,141 @@ pub async fn get_tailscale_netcheck() -> Result<NetcheckReport, String> {
         let proxy_running = network::detect_proxy_clients()
             .iter()
             .any(|c| c.status == "running");
-        tailscale::run_netcheck(proxy_running)
+        let rep = tailscale::run_netcheck(proxy_running);
+        if !rep.available {
+            diag_log::warn(
+                "netcheck",
+                format!(
+                    "netcheck unavailable: {}",
+                    rep.error.as_deref().unwrap_or("unknown")
+                ),
+            );
+        } else {
+            diag_log::info(
+                "netcheck",
+                format!(
+                    "udp={} ipv4={} ipv6={} nat_varies={:?} upnp={} pmp={} pcp={} derp={}({:?}ms)",
+                    rep.udp,
+                    rep.ipv4,
+                    rep.ipv6,
+                    rep.mapping_varies_by_dest_ip,
+                    rep.upnp,
+                    rep.pmp,
+                    rep.pcp,
+                    rep.preferred_derp_code.as_deref().unwrap_or("-"),
+                    rep.preferred_derp_ms
+                ),
+            );
+        }
+        rep
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn generate_diagnostic_report(
+    sanitize: bool,
+    peer_pings: Option<Vec<DiagPeerLinkInput>>,
+) -> Result<DiagnosticReportResult, String> {
+    let cfg = config::load_config();
+    let runtime = config::get_runtime_info();
+    let pings = peer_pings.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (ts, rd, pwr, proxies, openssh, rdp) = std::thread::scope(|s| {
+            let t_h = s.spawn(|| tailscale::get_status(&cfg));
+            let r_h = s.spawn(|| platform::get_rustdesk_status(cfg.default_port));
+            let p_h = s.spawn(platform::get_power_health);
+            let px_h = s.spawn(network::detect_proxy_clients);
+            let ssh_h = s.spawn(platform::get_openssh_status);
+            let rdp_h = s.spawn(platform::get_rdp_server_status);
+            (
+                t_h.join().unwrap(),
+                r_h.join().unwrap(),
+                p_h.join().unwrap(),
+                px_h.join().unwrap(),
+                ssh_h.join().unwrap(),
+                rdp_h.join().unwrap(),
+            )
+        });
+        let port = rd.direct_access_port.unwrap_or(cfg.default_port);
+        let fw = platform::get_firewall_status(port);
+        let proxy_running = proxies.iter().any(|c| c.status == "running");
+        let netcheck = tailscale::run_netcheck(proxy_running);
+        let logs = diag_log::recent_entries(80);
+        let log_count = logs.len();
+        let generated_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        let markdown = diag_log::build_diagnostic_report(
+            &runtime,
+            &cfg,
+            &ts,
+            &rd,
+            &fw,
+            &pwr,
+            &netcheck,
+            &proxies,
+            &openssh,
+            &rdp,
+            &pings,
+            &logs,
+            sanitize,
+        );
+        diag_log::info(
+            "diag",
+            format!("Generated diagnostic report (sanitize={}, logs={})", sanitize, log_count),
+        );
+        DiagnosticReportResult {
+            markdown,
+            sanitized: sanitize,
+            log_count,
+            generated_at,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn pick_diagnostic_save_path(
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let init = local_fs::get_default_download_dir();
+        let fallback_name = format!(
+            "rustdesktailscale-diag-{}.md",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        );
+        let name = default_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&fallback_name);
+        local_fs::pick_save_markdown_file(Some(name), Some(&init))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_diagnostic_report(
+    path: String,
+    content: String,
+) -> Result<ActionResult, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(ActionResult::err("Destination path is required.", None));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        match std::fs::write(&trimmed, content.as_bytes()) {
+            Ok(_) => {
+                diag_log::info("diag", format!("Saved diagnostic report ({} bytes)", content.len()));
+                ActionResult::ok("Diagnostic report saved.", Some(trimmed))
+            }
+            Err(e) => {
+                diag_log::error("diag", format!("Failed to save diagnostic report: {}", e));
+                ActionResult::err(format!("Failed to save diagnostic report: {}", e), None)
+            }
+        }
     })
     .await
     .map_err(|e| e.to_string())
@@ -226,9 +361,23 @@ pub fn detect_external_editors() -> Vec<DetectedEditor> {
 #[tauri::command]
 pub async fn check_app_update() -> Result<UpdateCheckResult, String> {
     let cfg = config::load_config();
-    tauri::async_runtime::spawn_blocking(move || updater::check_app_update(&cfg))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = updater::check_app_update(&cfg);
+        if let Some(err) = res.error.as_deref() {
+            diag_log::warn("updater", format!("check_app_update error (source={}): {}", res.source, err));
+        } else {
+            diag_log::info(
+                "updater",
+                format!(
+                    "check_app_update ok: current={} latest={} has_update={} source={}",
+                    res.current_version, res.latest_version, res.has_update, res.source
+                ),
+            );
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -267,13 +416,19 @@ pub async fn download_and_apply_update(
     let cfg = config::load_config();
     let app_clone = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        updater::download_and_apply_update(
+        let r = updater::download_and_apply_update(
             Some(&app_clone),
             &asset_url,
             &asset_name,
             sha256sums_url.as_deref(),
             &cfg,
-        )
+        );
+        if r.success {
+            diag_log::info("updater", format!("download_and_apply_update ok: {}", r.message));
+        } else {
+            diag_log::error("updater", format!("download_and_apply_update failed: {}", r.message));
+        }
+        r
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -345,9 +500,19 @@ pub fn open_locales_dir() -> ActionResult {
 
 #[tauri::command]
 pub async fn install_tailscale(app: AppHandle) -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::install_tailscale(Some(&app)))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::install_tailscale(Some(&app));
+        if res.success {
+            diag_log::info("tailscale", format!("install_tailscale ok: {}", res.message));
+        } else if res.needs_elevation_cancelled {
+            diag_log::warn("tailscale", "install_tailscale elevation cancelled");
+        } else {
+            diag_log::error("tailscale", format!("install_tailscale failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -382,8 +547,10 @@ pub async fn start_tailscale_login(app: AppHandle) -> Result<ActionResult, Strin
 
         let start_res = platform::start_tailscale_login();
         if !start_res.success {
+            diag_log::error("tailscale", format!("start_tailscale_login failed: {}", start_res.message));
             return start_res;
         }
+        diag_log::info("tailscale", "start_tailscale_login initiated");
 
         for _ in 0..25 {
             std::thread::sleep(std::time::Duration::from_millis(400));
@@ -411,45 +578,107 @@ pub async fn start_tailscale_login(app: AppHandle) -> Result<ActionResult, Strin
 
 #[tauri::command]
 pub async fn set_tailscale_unattended(enabled: bool) -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::set_tailscale_unattended(enabled))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::set_tailscale_unattended(enabled);
+        if res.success {
+            diag_log::info("tailscale", format!("set_tailscale_unattended({}) ok", enabled));
+        } else {
+            diag_log::error("tailscale", format!("set_tailscale_unattended({}) failed: {}", enabled, res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn install_rustdesk(app: AppHandle) -> Result<ActionResult, String> {
     let cfg = config::load_config();
-    tauri::async_runtime::spawn_blocking(move || platform::install_rustdesk(Some(&app), &cfg))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::install_rustdesk(Some(&app), &cfg);
+        if res.success {
+            diag_log::info("rustdesk", format!("install_rustdesk ok: {}", res.message));
+        } else if res.needs_elevation_cancelled {
+            diag_log::warn("rustdesk", "install_rustdesk elevation cancelled");
+        } else {
+            diag_log::error("rustdesk", format!("install_rustdesk failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn install_rustdesk_virtual_display_driver() -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(platform::install_virtual_display_driver)
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(|| {
+        let res = platform::install_virtual_display_driver();
+        if res.success {
+            diag_log::info("rustdesk", format!("install_vdd ok: {}", res.message));
+        } else {
+            diag_log::error("rustdesk", format!("install_vdd failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn deploy_rustdesk_config(opts: RustDeskDeployOptions) -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::deploy_rustdesk_config(&opts))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::deploy_rustdesk_config(&opts);
+        // Never log permanent_password or server_config.key
+        let summary = format!(
+            "direct_ip={} port={} apply_fw={} disable_broad={} privacy={:?} impl={:?}",
+            opts.enable_direct_ip,
+            opts.direct_port,
+            opts.apply_tailscale_firewall,
+            opts.disable_broad_firewall_rules,
+            opts.enable_privacy_mode,
+            opts.privacy_mode_impl
+        );
+        if res.success {
+            diag_log::info("deploy", format!("deploy_rustdesk_config ok ({})", summary));
+        } else if res.needs_elevation_cancelled {
+            diag_log::warn("deploy", format!("deploy_rustdesk_config elevation cancelled ({})", summary));
+        } else {
+            diag_log::error("deploy", format!("deploy_rustdesk_config failed ({}): {}", summary, res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn restart_rustdesk_service() -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(platform::restart_rustdesk_service)
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(|| {
+        let res = platform::restart_rustdesk_service();
+        if res.success {
+            diag_log::info("rustdesk", "restart_rustdesk_service ok");
+        } else {
+            diag_log::error("rustdesk", format!("restart_rustdesk_service failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn reset_rustdesk_privacy_screen() -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(platform::reset_stuck_privacy_screen)
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(|| {
+        let res = platform::reset_stuck_privacy_screen();
+        if res.success {
+            diag_log::info("privacy", "reset_rustdesk_privacy_screen ok");
+        } else {
+            diag_log::error("privacy", format!("reset_rustdesk_privacy_screen failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -458,7 +687,13 @@ pub async fn set_viewer_auto_privacy(enabled: bool) -> Result<ActionResult, Stri
     cfg.auto_request_privacy_on_connect = enabled;
     config::save_config(&cfg)?;
     tauri::async_runtime::spawn_blocking(move || {
-        platform::apply_viewer_auto_privacy_preference(enabled)
+        let res = platform::apply_viewer_auto_privacy_preference(enabled);
+        if res.success {
+            diag_log::info("privacy", format!("set_viewer_auto_privacy({}) ok", enabled));
+        } else {
+            diag_log::error("privacy", format!("set_viewer_auto_privacy({}) failed: {}", enabled, res.message));
+        }
+        res
     })
     .await
     .map_err(|e| e.to_string())
@@ -470,7 +705,11 @@ pub fn connect_peer(ip: String, port: u16) -> ActionResult {
         return ActionResult::err("Invalid port.", None);
     }
     let target = format!("{}:{}", ip.trim(), port);
-    platform::connect_rustdesk_target(&target)
+    let res = platform::connect_rustdesk_target(&target);
+    if !res.success {
+        diag_log::error("rustdesk", format!("connect_peer({}) failed: {}", target, res.message));
+    }
+    res
 }
 
 #[tauri::command]
@@ -589,7 +828,11 @@ pub fn connect_rdp_peer(
         .unwrap_or_else(|| config::load_config().rdp_quality);
     tailscale::warm_peer_tunnel_async(ip.clone());
     let cred_ref = resolved.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
-    platform::connect_rdp_target(&ip, port, cred_ref, &eff_quality)
+    let res = platform::connect_rdp_target(&ip, port, cred_ref, &eff_quality);
+    if !res.success {
+        diag_log::error("rdp", format!("connect_rdp_peer({}:{}) failed: {}", ip.trim(), port, res.message));
+    }
+    res
 }
 
 #[tauri::command]
@@ -622,7 +865,13 @@ pub async fn ssh_connect(
             req.key_passphrase = pp;
         }
     }
-    state.ssh.connect(app, req).await
+    let host_label = req.host.clone();
+    let port_val = req.port;
+    let res = state.ssh.connect(app, req).await;
+    if let Err(ref e) = res {
+        diag_log::error("ssh", format!("ssh_connect({}:{}) failed: {}", host_label, port_val, e));
+    }
+    res
 }
 
 #[tauri::command]
@@ -1168,9 +1417,17 @@ pub async fn get_user_access_status() -> Result<UserAccessStatus, String> {
 
 #[tauri::command]
 pub async fn apply_user_access_policy(policy: UserAccessPolicy) -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::apply_user_access_policy(policy))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::apply_user_access_policy(policy);
+        if res.success {
+            diag_log::info("access", "apply_user_access_policy ok");
+        } else {
+            diag_log::error("access", format!("apply_user_access_policy failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1216,9 +1473,17 @@ pub async fn get_openssh_status() -> Result<OpenSshStatus, String> {
 
 #[tauri::command]
 pub async fn install_openssh_server(tailscale_only_fw: bool) -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::install_openssh_server(tailscale_only_fw))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::install_openssh_server(tailscale_only_fw);
+        if res.success {
+            diag_log::info("openssh", format!("install_openssh_server(ts_only={}) ok", tailscale_only_fw));
+        } else {
+            diag_log::error("openssh", format!("install_openssh_server failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1230,9 +1495,17 @@ pub async fn get_rdp_server_status() -> Result<RdpServerStatus, String> {
 
 #[tauri::command]
 pub async fn install_rdp_server(tailscale_only_fw: bool) -> Result<ActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::install_rdp_server(tailscale_only_fw))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = platform::install_rdp_server(tailscale_only_fw);
+        if res.success {
+            diag_log::info("rdp", format!("install_rdp_server(ts_only={}) ok", tailscale_only_fw));
+        } else {
+            diag_log::error("rdp", format!("install_rdp_server failed: {}", res.message));
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 fn remove_session_from_window(state: &AppState, window_label: &str, session_id: &str) -> usize {

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4-beta.1-win-linux] - 2026-12-27
+
+### Added
+- **Lightweight Diagnostic Ring-Buffer Logger (`diag_log`)**: Added an in-memory ring buffer (200 entries) backed by a bounded rolling file (`diag.log`, 512 KB cap) capturing startup, `netcheck`, updater, Tailscale/RustDesk installation & deployment, elevation cancellations, OpenSSH/RDP setup, user-access policy, and connection errors. Strictly scrubs inline secret assignments (`password=`, `passphrase=`, `secret=`, `token=`, `key=`) and never records passwords, private keys, or self-hosted keys.
+- **One-Click Sanitized Diagnostic Report Export (for Issues)**:
+  - Added a **Diagnostic Report Export** card in both **Network Diagnostics** and **Settings → About** with an **Auto-sanitize** toggle (ON by default), **Copy Issue Markdown**, **Export Report (`.md`)** (cross-platform native Save dialog), **Preview Report** modal, and **Open GitHub Issues** shortcut.
+  - Reports bundle OS/app/runtime metadata, Tailscale/RustDesk/Firewall/Power/OpenSSH/RDP status, full `tailscale netcheck` (including NAT type, UPnP/PMP/PCP, preferred DERP, and **top 6 DERP latencies**), detected proxy/TUN clients, peer link summary (merging live pings & port probes), and recent diagnostic log entries.
+  - Deterministic `Sanitizer` anonymizes self/peer hostnames, OS usernames, profile path segments, `*.ts.net` domains, Tailscale `100.64.0.0/10` / `fd7a:115c:a1e0::/48` addresses, and public IPv4/IPv6 addresses without double-replacing placeholders.
+- **GitHub Issue Templates**: Added `.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,config.yml}` guiding reporters to attach the sanitized diagnostic report exported from the app.
+
+### Fixed
+- **Dashboard Peer Table Responsive Action Column**: Added responsive `.peer-table` sizing and button wrapping below `980px` so all 5 peer action buttons (`Connect` / `RDP` / `Terminal` / `Files` / `Ping`) stay visible without horizontal clipping at standard laptop window widths.
+
 ## [0.6.3] - 2026-12-27
 
 Cross-platform stable release rolling up all improvements and fixes verified across `v0.6.3-beta.1-win-linux` through `v0.6.3-beta.7-win-linux` (all prerelease entries remain preserved below).

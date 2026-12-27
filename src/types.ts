@@ -510,6 +510,12 @@ export interface DetectedEditor {
   path: string;
 }
 
+export interface DerpLatencyEntry {
+  id: number;
+  code: string;
+  latencyMs: number;
+}
+
 export interface NetcheckReport {
   available: boolean;
   udp: boolean;
@@ -522,9 +528,28 @@ export interface NetcheckReport {
   preferredDerpId: number | null;
   preferredDerpCode: string | null;
   preferredDerpMs: number | null;
+  topDerpLatencies?: DerpLatencyEntry[];
   captivePortal: boolean;
   tipCodes: string[];
   error: string | null;
+}
+
+export interface DiagPeerLinkInput {
+  hostname: string;
+  tailscaleIp: string;
+  pingMode?: string | null;
+  pingEndpoint?: string | null;
+  pingLatencyMs?: number | null;
+  rustdeskOpen?: boolean | null;
+  rdpOpen?: boolean | null;
+  sshOpen?: boolean | null;
+}
+
+export interface DiagnosticReportResult {
+  markdown: string;
+  sanitized: boolean;
+  logCount: number;
+  generatedAt: string;
 }
 
 export interface LocalShellProfile {

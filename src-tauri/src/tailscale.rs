@@ -397,7 +397,7 @@ pub fn ping_peer(ip: &str) -> PingResult {
     }
 }
 
-fn derp_region_code(id: u32) -> &'static str {
+pub(crate) fn derp_region_code(id: u32) -> &'static str {
     match id {
         1 => "nyc",
         2 => "sfo",
@@ -503,6 +503,40 @@ pub fn parse_netcheck_json(
             .map(|ns| (ns / 100_000.0).round() / 10.0)
     });
 
+    let mut top_derp_latencies: Vec<crate::models::DerpLatencyEntry> = val
+        .get("RegionLatency")
+        .and_then(|m| m.as_object())
+        .map(|map| {
+            let mut entries: Vec<crate::models::DerpLatencyEntry> = map
+                .iter()
+                .filter_map(|(k, v)| {
+                    let id = k.parse::<u32>().ok()?;
+                    let ns = v.as_f64()?;
+                    let ms = (ns / 100_000.0).round() / 10.0;
+                    if ms > 0.0 {
+                        Some(crate::models::DerpLatencyEntry {
+                            id,
+                            code: derp_region_code(id).to_string(),
+                            latency_ms: ms,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            entries.sort_by(|a, b| {
+                a.latency_ms
+                    .partial_cmp(&b.latency_ms)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            entries.truncate(6);
+            entries
+        })
+        .unwrap_or_default();
+    if top_derp_latencies.is_empty() {
+        top_derp_latencies = Vec::new();
+    }
+
     let mut tip_codes = Vec::new();
     if !udp {
         tip_codes.push("udp_blocked".to_string());
@@ -542,6 +576,7 @@ pub fn parse_netcheck_json(
         preferred_derp_id,
         preferred_derp_code,
         preferred_derp_ms,
+        top_derp_latencies,
         captive_portal,
         tip_codes,
         error: None,
@@ -561,6 +596,7 @@ pub fn run_netcheck(proxy_running: bool) -> crate::models::NetcheckReport {
         preferred_derp_id: None,
         preferred_derp_code: None,
         preferred_derp_ms: None,
+        top_derp_latencies: Vec::new(),
         captive_portal: false,
         tip_codes: Vec::new(),
         error: Some(err),
@@ -705,6 +741,9 @@ Warning: sample stderr notice
         assert_eq!(rep.preferred_derp_id, Some(20));
         assert_eq!(rep.preferred_derp_code.as_deref(), Some("hkg"));
         assert_eq!(rep.preferred_derp_ms, Some(118.9));
+        assert_eq!(rep.top_derp_latencies.len(), 1);
+        assert_eq!(rep.top_derp_latencies[0].code, "hkg");
+        assert!((rep.top_derp_latencies[0].latency_ms - 118.9).abs() < 0.01);
         assert!(rep.tip_codes.contains(&"p2p_optimal".to_string()));
         assert!(rep.tip_codes.contains(&"upnp_masked_by_proxy".to_string()));
 

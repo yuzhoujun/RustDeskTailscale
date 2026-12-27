@@ -857,6 +857,14 @@ pub struct DetectedEditor {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DerpLatencyEntry {
+    pub id: u32,
+    pub code: String,
+    pub latency_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NetcheckReport {
     pub available: bool,
     pub udp: bool,
@@ -869,6 +877,8 @@ pub struct NetcheckReport {
     pub preferred_derp_id: Option<u32>,
     pub preferred_derp_code: Option<String>,
     pub preferred_derp_ms: Option<f64>,
+    #[serde(default)]
+    pub top_derp_latencies: Vec<DerpLatencyEntry>,
     pub captive_portal: bool,
     pub tip_codes: Vec<String>,
     pub error: Option<String>,
@@ -1080,4 +1090,32 @@ pub struct TransferProgressEvent {
     pub speed_bps: f64,
     pub status: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagPeerLinkInput {
+    pub hostname: String,
+    pub tailscale_ip: String,
+    #[serde(default)]
+    pub ping_mode: Option<String>,
+    #[serde(default)]
+    pub ping_endpoint: Option<String>,
+    #[serde(default)]
+    pub ping_latency_ms: Option<f64>,
+    #[serde(default)]
+    pub rustdesk_open: Option<bool>,
+    #[serde(default)]
+    pub rdp_open: Option<bool>,
+    #[serde(default)]
+    pub ssh_open: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticReportResult {
+    pub markdown: String,
+    pub sanitized: bool,
+    pub log_count: usize,
+    pub generated_at: String,
 }
