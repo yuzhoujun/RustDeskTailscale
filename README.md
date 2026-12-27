@@ -2,11 +2,30 @@
 
 # RustDeskTailscale
 
-An open-source, lightweight **Tauri v2 + Rust** orchestrator and tray launcher for **Tailscale + RustDesk Direct IP Access**.
+**Zero-VPS, Relay-Free Private P2P Remote Desktop — One-Click Tailscale WireGuard Mesh + RustDesk Direct IP Workbench.**
 
-It provides a beginner-friendly Setup Wizard to deploy official Tailscale & RustDesk, guide personal Tailscale account creation, harden direct-access ports with **Tailscale-only firewall rules**, diagnose and bypass proxy/TUN interference, and preserve compatibility with **self-hosted RustDesk public servers** (`hbbs` / `hbbr`).
+An open-source, lightweight **Tauri v2 + Rust** orchestrator and tray launcher built around one simple goal: **connect your own devices directly over an encrypted Tailscale WireGuard P2P mesh using RustDesk Direct IP (`100.x.y.z:21118`)**—no rented VPS relay, no public port exposure, and low-latency remote desktop out of the box.
 
 > **License & Compliance**: This repository contains only the orchestrator GUI and automation code. **Versions 0.5.5 and earlier are licensed under the MIT License; version 0.6.0 and later versions are licensed under the AGPL-3.0 License.** It **does not bundle or redistribute** RustDesk or Tailscale binaries—both are installed via official vendor channels, preserving their original signatures and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Why RustDeskTailscale? — Core P2P Direct Architecture
+
+When controlling your own home, office, or lab computers with RustDesk, three frustrations come up immediately:
+1. **Public RustDesk relay servers are often congested**, causing high latency and stuttering;
+2. **Self-hosting `hbbs` / `hbbr`** requires renting and maintaining a public VPS, domain, and ports;
+3. **Enabling Direct IP (`21118`) without firewall restriction** exposes your remote desktop listener to the public internet.
+
+**RustDeskTailscale** solves all three at once with a **Tailscale + RustDesk Direct IP** foundation:
+
+```text
+Controller ──(Tailscale WireGuard P2P Encrypted Mesh / 100.64.0.0/10)──▶ Host 100.x.y.z:21118 (RustDesk Direct IP)
+                                                                           └─ Strict Tailscale-only firewall, zero public ports
+```
+
+- **Zero VPS & Relay-Free P2P**: Uses Tailscale's free personal plan (up to 100 devices) to establish direct WireGuard P2P tunnels so RustDesk video streams bypass public relays completely.
+- **Zero Public Port Exposure**: Restricts inbound Direct IP traffic strictly to `100.64.0.0/10` and `fd7a:115c:a1e0::/48` on your chosen port (default `21118`), with one-click cleanup for broad `Any`-IP rules.
+- **One-Click Orchestration & Hole-Punch Optimization**: Installs official clients, losslessly patches `RustDesk2.toml`, configures unattended passwords, wakes idle tunnels via `TSMP` (preventing stuck `DERP` relays), and detects Clash / Mihomo / sing-box / v2rayN to generate direct bypass rules.
+- **Self-Hosted Compatible + Full Workbench**: Still preserves and configures existing `hbbs`/`hbbr` nodes safely if you have one, and layers SSH/SFTP, Virtual Screen (RDP), dual-pane file transfer, and an encrypted credential vault on top.
 
 ## Screenshots
 
@@ -54,21 +73,23 @@ It provides a beginner-friendly Setup Wizard to deploy official Tailscale & Rust
 
 ## Key Features
 
+### Core: Private P2P Direct Remote Desktop
 - **4-Step Guided Setup Wizard & Offline Onboarding**
-  - **Tailscale Onboarding**: One-click official installation (`winget` / `pkexec curl | sh`), offline 4-step registration modal that auto-opens on **Sign In** and auto-closes once connected, live login polling, and unattended mode toggle.
-  - **RustDesk Deployment**: Official installation with download progress bar (Windows `.exe` / Ubuntu `.deb`) and service status verification.
+  - **Tailscale Private Mesh Onboarding**: One-click official installation (`winget` / `pkexec curl | sh`), offline 4-step registration modal that auto-opens on **Sign In** and auto-closes once connected, live login polling, and unattended mode toggle.
+  - **RustDesk Deployment**: Official installation with download progress bar (Windows MSI-first / Ubuntu `.deb`) and service status verification.
   - **Custom Direct IP Port, Security & Lossless TOML Patching**: Configures `direct-server = 'Y'`, `direct-access-port`, `allow-remote-config-modification`, `verification-method`, and optional permanent password (via official `rustdesk --password`, never storing plaintext) with timestamped `.bak` backups.
-  - **Zero-Window App-Branded Elevation**: Uses direct Win32 `ShellExecuteExW` (`SW_HIDE`, UAC shows `RustDeskTailscale.exe`), Linux `pkexec` self-helper (with `.AppImage` fallback), and macOS `osascript` branded prompt.
   - **Strict Tailscale-Only Firewall Hardening**: Restricts inbound access on the chosen port **only to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`** (Windows Defender Firewall / Linux `ufw`), with one-click cleanup for broad `Any`-IP RustDesk rules.
-  - **Self-Hosted Public Node Compatibility**: End-to-end `hbbs` / `hbbr` mode inside Setup Wizard Step 1 & Step 3 (safe defaults, no `0.0.0.0/0` inbound rule), live TCP connectivity & latency probes (`21115`/`21116`/`21117`), and lossless preservation of existing server keys.
+  - **Zero-Window App-Branded Elevation**: Uses direct Win32 `ShellExecuteExW` (`SW_HIDE`, UAC shows `RustDeskTailscale.exe`), Linux `pkexec` self-helper (with `.AppImage` fallback), and macOS `osascript` branded prompt.
   - **Anti-Sleep Health Check**: Detects Windows AC sleep/hibernate timeouts so unattended machines stay reachable.
-- **Dashboard & Native Desktop Experience**
-  - Collapsible sidebar (`212px` / `64px`) with `TS`/`RD` health ring badges, compact language switcher (`简`/`En`), WebKitGTK/WebView2-safe dropdowns, native interaction guards, and hover-pausing startup tips.
-  - Stacked IPv4/IPv6 click-to-copy, editable per-device ports, window-open & focus auto-refresh, boot recovery polling, and **Refresh** button that probes all online peers in parallel.
-  - Localized system tray menu with real-time `--tray` autostart sync and close-to-tray mode.
-- **Network Optimization (P2P / DERP & Proxy TUN Bypass)**
+- **Network Optimization (P2P Hole-Punch / DERP Warmup & Proxy TUN Bypass)**
   - Sends a lightweight `tailscale ping --tsmp` wakeup probe before Disco ping so idle peers upgrade cleanly from `DERP(hkg)` to direct P2P endpoints.
   - Scans running processes and Windows installed apps (parallel `tasklist` + `reg.exe`) for Clash Verge / Mihomo / sing-box / v2rayN, rendering instant clickable bubbles with tailored bypass rules & 3-step guides.
+- **Dashboard & One-Click Direct Launch**
+  - Displays live `P2P` / `DERP` link status and millisecond latency for every Tailscale peer with one-click **Direct / Virtual Screen / Terminal / Transfer** buttons, stacked IPv4/IPv6 click-to-copy, editable per-device ports, auto-refresh on focus, boot recovery polling, and localized system tray menu (`--tray` autostart).
+- **Self-Hosted Public Node Compatibility**
+  - End-to-end `hbbs` / `hbbr` mode inside Setup Wizard Step 1 & Step 3 (safe defaults, no `0.0.0.0/0` inbound rule), live TCP connectivity & latency probes (`21115`/`21116`/`21117`), and lossless preservation of existing server keys.
+
+### Extended Workbench Capabilities
 - **Auto-Best Mirror & Dual-Mode Self-Updater**
   - Supports **Installed** (NSIS `/UPDATE`) and **Portable** (`.portable` / `data/` + zip self-replace) runtime modes.
   - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, dynamic weekly-probed mirrors, and custom prefix, with `SHA256SUMS.txt` and signature verification.

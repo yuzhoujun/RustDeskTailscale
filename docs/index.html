@@ -35,9 +35,9 @@
     <main id="top" class="container">
       <section class="hero">
         <div class="pill" id="version-pill">v0.6.3 · AGPL-3.0</div>
-        <h1 data-i18n="hero.title">用 Tailscale 私有内网直连你的 RustDesk 设备</h1>
+        <h1 data-i18n="hero.title">免公网中继 · 私有加密 P2P 直连远控</h1>
         <p data-i18n="hero.desc">
-          跨平台轻量化 GUI 工作台：集成直连端口与专属防火墙、多窗口 SSH / 本机终端与 SFTP、虚拟屏（RDP）、双栏文件传输、加密凭证库及镜像加速更新。
+          一键打通 Tailscale WireGuard 私有内网与 RustDesk IP 直连（100.x.y.z:21118）：无需租用 VPS 自建中继、零公网端口暴露，即可获得低延迟点对点远程桌面体验；同时内置终端、SFTP、虚拟屏与双栏文件传输。
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary btn-lg" id="hero-os-dl" href="#downloads">
@@ -49,6 +49,10 @@
         </div>
         <div class="trust-row">
           <span class="trust-chip">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            <span data-i18n="trust.p2p">免中继 P2P 直连</span>
+          </span>
+          <span class="trust-chip">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             <span data-i18n="trust.stack">Tauri v2 + Rust</span>
           </span>
@@ -59,10 +63,6 @@
           <span class="trust-chip">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span data-i18n="trust.vault">Argon2id + AES-256-GCM</span>
-          </span>
-          <span class="trust-chip">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            <span data-i18n="trust.os">Win · Linux · macOS</span>
           </span>
         </div>
       </section>
@@ -95,7 +95,7 @@
           </div>
         </div>
         <p class="showcase-caption" id="showcase-caption" data-i18n="scene.dashboard.cap">
-          沙箱示例数据 · 自动探测 P2P 延迟与直连 / 虚拟屏 / 终端 / 传输四通道状态。
+          沙箱示例数据 · 一键发起 Tailscale 加密 P2P 远程直连，并实时探测直连 / 虚拟屏 / 终端 / 传输四通道状态。
         </p>
       </section>
 
@@ -111,8 +111,8 @@
             <div class="feat-icon teal">
               <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
             </div>
-            <h3 data-i18n="feat.fw_t">仅限 Tailscale 的严格防火墙 &amp; 自建节点</h3>
-            <p data-i18n="feat.fw_d">仅放行 100.64.0.0/10 与 fd7a:115c:a1e0::/48 访问直连端口，一键禁用过宽的 Any 入站规则；并完整支持自部署 hbbs/hbbr 节点与实时端口探测。</p>
+            <h3 data-i18n="feat.fw_t">核心：免中继加密 P2P 直连远控</h3>
+            <p data-i18n="feat.fw_d">通过 Tailscale WireGuard 建立点对点私有隧道直连 RustDesk（默认 21118），免 VPS 免公共中继；防火墙严格仅放行 100.64.0.0/10 与 fd7a:115c:a1e0::/48，并兼容自建 hbbs/hbbr。</p>
           </div>
           <div class="card bento-wide">
             <div class="feat-icon sky">

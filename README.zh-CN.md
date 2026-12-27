@@ -2,11 +2,30 @@
 
 # RustDeskTailscale
 
-基于 **Tauri v2 + Rust** 的轻量级开源编排平台与系统托盘启动器，用于一键打通 **Tailscale + RustDesk IP 直连**。
+**免自建公网服务器、免公共中继：一键打通 Tailscale 私有内网 + RustDesk 加密 P2P 直连远程桌面。**
 
-面向个人用户提供友好的引导式部署向导：从官方渠道部署 Tailscale 与 RustDesk、引导个人注册免费 Tailscale 账户、配置自定义安全监听端口与 **仅限 Tailscale 网段的严格防火墙规则**、解决代理 / TUN 干扰与冷启动 DERP 中继问题，同时无损兼容 **自部署公网节点**（`hbbs` / `hbbr`）。
+基于 **Tauri v2 + Rust** 的轻量级开源编排平台与系统托盘启动器。它的核心初衷非常简单：**把 Tailscale 的 WireGuard 点对点（P2P）私有加密组网，和 RustDesk 的 IP 直连模式（`100.x.y.z:21118`）用最省心、最安全的方式一键打通**——无需租用公网 VPS 搭建中继服务器，也不把远控端口暴露到公网，就能在自己的多台电脑与手机间获得低延迟的远程桌面直连体验。
 
 > **开源协议与合规声明**：本仓库仅包含编排界面与自动化脚本。**v0.5.5 及更早版本采用 MIT 协议；自 v0.6.0 及后续新版本起采用 AGPL-3.0 协议。** **绝不打包、不二次分发** RustDesk 或 Tailscale 本体；两者均通过官方渠道安装，完整保留各自原始数字签名与原始许可协议。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 为什么做这个工具？核心 P2P 直连方案
+
+用官方 RustDesk 远程自己家/办公室/实验室的设备时，常见痛点有三个：
+1. **官方公共中继服务器拥堵、延迟高**，高峰期甚至卡成幻灯片；
+2. **自建 `hbbs` / `hbbr` 服务器**需要购买公网 VPS、维护域名与端口，对个人用户成本偏高；
+3. **直接开启 IP 直连（端口 `21118`）** 如果不做网段限制，相当于把远控入口暴露给整个公网，存在安全风险。
+
+**RustDeskTailscale** 的原始设计与核心方案就是用 **Tailscale + RustDesk IP 直连** 一次性解决这三点：
+
+```text
+主控设备 ──(Tailscale WireGuard P2P 加密直连 / 100.64.0.0/10)──▶ 被控设备 100.x.y.z:21118 (RustDesk IP 直连)
+                                                                      └─ 防火墙严格仅放行 Tailscale 网段，零公网端口暴露
+```
+
+- **免 VPS、免公共中继**：通过 Tailscale 免费个人套餐（支持最多 100 台设备）建立 WireGuard P2P 加密隧道，RustDesk 画面直接走内网点对点直连，不绕公共中继。
+- **零公网端口暴露**：防火墙仅放行 `100.64.0.0/10` 与 `fd7a:115c:a1e0::/48` 访问直连端口（默认 `21118`），自动清理或禁用过宽的 `Any` 入站规则。
+- **一键自动化编排与打洞优化**：自动完成官方安装、无损修改 `RustDesk2.toml`、设置固定访问密码、TSMP 隧道唤醒（解决冷启动卡在 `DERP` 中继），以及识别 Clash / Mihomo / sing-box / v2rayN 生成直连绕过规则。
+- **同时兼容自建与进阶工作台**：如果你已有自部署 `hbbs` / `hbbr` 节点也可无损兼容；在此直连底座之上，还集成了终端 / SFTP、虚拟屏（RDP）、双栏文件传输、加密凭证库等个人运维工具。
 
 ## 界面预览
 
@@ -54,21 +73,24 @@
 
 ## 核心特性
 
+### 一、核心能力：私有 P2P 直连远程控制
 - **四步引导式部署向导与离线新手教程**
-  - **Tailscale 账户与安装引导**：一键安装官方客户端（`winget` / `pkexec curl | sh`）；点击「登录账号」时同步弹出软件内 4 步离线指引卡片（授权成功后自动关闭），并附在线教程与官方文档入口。
-  - **RustDesk 安装与服务校验**：内置带进度条的官方包下载（Windows `.exe` / Ubuntu `.deb`）与后台服务状态校验。
-  - **自定义直连端口、安全密码与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml`（直连端口、`allow-remote-config-modification`、`verification-method`），支持检测与通过官方 `rustdesk --password` 设置固定访问密码（零明文留存），修改前自动 `.bak` 备份。
-  - **零黑框本软件名义提权**：Windows 直接通过 Win32 `ShellExecuteExW` 隐藏提权拉起自身（UAC 显示 `RustDeskTailscale.exe`，告别 PowerShell 闪框），Linux 通过 `pkexec` 自调用（兼容 `.AppImage` 回退），macOS 通过 `osascript` 提示软件名提权。
+  - **Tailscale 私有组网引导**：一键安装官方客户端（`winget` / `pkexec curl | sh`）；点击「登录账号」时同步弹出软件内 4 步离线指引卡片（授权成功后自动关闭），并附在线教程与官方文档入口。
+  - **RustDesk 安装与服务校验**：内置带进度条的官方包下载（Windows 优先 `.msi` / Ubuntu `.deb`）与后台服务状态校验。
+  - **自定义直连端口、安全密码与无损 TOML 配置**：使用 `toml_edit` 无损更新 `RustDesk2.toml`（直连开关 `direct-server = 'Y'`、端口 `direct-access-port`、`allow-remote-config-modification`、`verification-method`），支持检测与通过官方 `rustdesk --password` 设置固定访问密码（零明文留存），修改前自动 `.bak` 备份。
   - **仅限 Tailscale 的严格防火墙加固**：自动创建 Windows Defender / Linux `ufw` 入站规则，仅放行 Tailscale CGNAT 网段（`100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`）访问直连端口，并可一键禁用过宽的 `Any` 入站规则。
-  - **自部署公网节点端到端模式**：在部署向导第一步与第三步完整集成 `hbbs` / `hbbr` 配置（默认安全，绝不放行 `0.0.0.0/0` 入站），并在网络优化页支持 `21115`/`21116`/`21117` 实时探测，同时无损保留现有节点配置。
+  - **零黑框本软件名义提权**：Windows 直接通过 Win32 `ShellExecuteExW` 隐藏提权拉起自身（UAC 显示 `RustDeskTailscale.exe`，告别 PowerShell 闪框），Linux 通过 `pkexec` 自调用（兼容 `.AppImage` 回退），macOS 通过 `osascript` 提示软件名提权。
   - **防休眠自检**：检测 Windows 插电状态睡眠/休眠超时，提前提醒避免主机休眠掉线。
-- **设备面板与原生桌面体验**
-  - 支持侧栏收缩（`212px` / `64px`）、`TS` / `RD` 绿红环徽章、`简`/`En` 紧凑语言简写、跨平台统一风格下拉框（修复 Ubuntu WebKitGTK 截断）、禁用网页选中/右键，以及支持悬停暂停的右下角软提示。
-  - IPv4/IPv6 上下堆叠并支持点击直接复制、单设备独立端口设置、打开主界面与聚焦自动刷新、开机启动恢复轮询，以及右上角「刷新」同步测速。
-  - 全本地化系统托盘菜单，支持 `--tray` 静默开机自启状态双向实时同步。
-- **网络优化（P2P / DERP 实时诊断与代理 TUN 绕过）**
+- **网络优化（P2P 打洞 / DERP 唤醒与代理 TUN 绕过）**
   - 探测延迟前先发送轻量 `tailscale ping --tsmp` 唤醒空闲隧道，解决冷启动一直卡在 `DERP(hkg)` 的问题。
   - 并行扫描运行中进程与 Windows 卸载注册表（`tasklist` + `reg.exe`，无 PowerShell 卡顿），以气泡形式按「运行中 > 已安装」展示 Clash Verge / Mihomo / sing-box / v2rayN 并提供一键复制绕过规则与 3 步指引。
+- **设备面板与一键直连**
+  - 主面板直观展示所有 Tailscale 节点的 `P2P` / `DERP` 链路状态与毫秒延迟，支持一键发起 **直连 / 虚拟屏 / 终端 / 文件传输**；IPv4/IPv6 上下堆叠点击即复制、单设备独立端口设置、开机启动恢复轮询及右上角「刷新」同步测速。
+  - 支持侧栏收缩（`212px` / `64px`）、`TS` / `RD` 状态徽章、`简`/`En` 紧凑语言简写、全本地化系统托盘菜单与 `--tray` 静默开机自启。
+- **自部署公网节点端到端兼容**
+  - 在部署向导第一步与第三步完整集成 `hbbs` / `hbbr` 配置（默认安全，绝不放行 `0.0.0.0/0` 入站），并在网络优化页支持 `21115`/`21116`/`21117` 实时探测，同时无损保留现有节点配置。
+
+### 二、进阶工作台能力
 - **自动优选镜像与双形态自更新**
   - 默认 `自动优选` 并行测速（在 GitHub 直连、`ghfast.top`、`gh-proxy.org`、每周动态探测镜像与自定义前缀间择优），同步加速自更新与 RustDesk 官方安装包下载。
   - 自动识别**安装版**（NSIS `/UPDATE`）与**便携版**（存在 `.portable` 或 `data/` 时数据随目录，支持 `.zip` 自替换升级），全程校验 `SHA256SUMS.txt` 与数字签名。
