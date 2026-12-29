@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5-beta.1-win-linux] - 2026-12-29
+
+### Added
+- **SSH Uplink Keepalive & Real Disconnect Reasons** (fixes #4): Enabled OS-level TCP `SO_KEEPALIVE` via `socket2` alongside an independent `russh` `send_ping()` heartbeat task (so continuous TUI output like `htop` never starves uplink keepalive), implemented `Handler::disconnected` to capture and report real disconnect reasons (transport error, server disconnect, keepalive timeout, EOF) into the terminal and `diag_log`, and added an optional **Auto-Reconnect SSH** setting (3 backoff retries: 2s / 4s / 8s).
+- **Terminal Context Menu Reset & Viewport Clear** (fixes #4): Added **Reset Terminal (Exit Stuck TUI)** to the right-click menu, upgraded **Clear** to clear both viewport and scrollback (`\x1b[2J\x1b[3J\x1b[H` + `term.clear()`), and allowed normal right-click context menus whenever a session is closed.
+- **Windows Unattended Boot-Readiness Detection & Hardening** (fixes #1, #2):
+  - Added live probing for Tailscale `ForceDaemon` (`tailscale debug prefs`), `Tailscale` Windows service start mode (`DelayedAuto` / `Auto` / `Manual` / `Disabled`), optional `RustDeskTailscale-BootWatchdog` scheduled task, and `Self.KeyExpiry`.
+  - Upgraded **Enable Unattended Hardening** to perform mandatory `ForceDaemon == true` read-back verification, optionally switch `Tailscale` service to `delayed-auto` to avoid early-boot `Event ID 7001` dependency races, and optionally register a `SYSTEM` startup watchdog task (60s delay after boot) — automatically removed when disabling unattended mode or uninstalling (`uninstall-companions.ps1`).
+  - Added status badges and warning banner on Dashboard, Setup Wizard Step 1 hardening controls, post-login guidance toast, and Step 4 checklist rows for Windows unattended readiness & Tailscale node key expiry.
+  - Extended sanitized diagnostic reports (`diag_log`) with `unattended`, `svc_start`, `boot_watchdog`, `key_expiry`, and `Event ID 7001` dependency-failure summaries since last boot.
+
+### Changed
+- **Autostart Copy Clarification** (fixes #1, #2): Clarified `tray.autostart` and `settings.autostart` wording (`Start Tray at Login` / `登录后自启托盘`) to distinguish post-login tray launch from pre-login Windows Tailscale Unattended Mode.
+- **SSH Keepalive Scope Hint**: Noted in `Settings → Environment` that keepalive changes apply to new SSH connections.
+
+### Fixed
+- **Frozen `htop`/TUI State After SSH Disconnect & Reconnect** (fixes #4): Always writes a TUI safety reset sequence (exit alternate screen, disable mouse/focus/bracketed-paste tracking, restore cursor & SGR) on `ssh-closed` and resets the terminal buffer cleanly before draining output on `reconnectSession()`.
+
 ## [0.6.4] - 2026-12-27
 
 Cross-platform stable release rolling up `v0.6.4-beta.1-win-linux` along with enriched diagnostic details, localized Windows power-check fixes, and cleaner Issue templates / documentation.

@@ -592,13 +592,33 @@ pub async fn start_tailscale_login(app: AppHandle) -> Result<ActionResult, Strin
 }
 
 #[tauri::command]
-pub async fn set_tailscale_unattended(enabled: bool) -> Result<ActionResult, String> {
+pub async fn set_tailscale_unattended(
+    enabled: bool,
+    delayed_auto: Option<bool>,
+    install_watchdog: Option<bool>,
+) -> Result<ActionResult, String> {
+    let eff_delayed = delayed_auto.unwrap_or(enabled);
+    let eff_watchdog = install_watchdog.unwrap_or(enabled);
     tauri::async_runtime::spawn_blocking(move || {
-        let res = platform::set_tailscale_unattended(enabled);
+        let res = platform::set_tailscale_unattended(enabled, eff_delayed, eff_watchdog);
         if res.success {
-            diag_log::info("tailscale", format!("set_tailscale_unattended({}) ok", enabled));
+            diag_log::info(
+                "tailscale",
+                format!(
+                    "set_tailscale_unattended(enabled={}, delayed={}, watchdog={}) ok",
+                    enabled, eff_delayed, eff_watchdog
+                ),
+            );
+        } else if res.needs_elevation_cancelled {
+            diag_log::warn("tailscale", "set_tailscale_unattended elevation cancelled");
         } else {
-            diag_log::error("tailscale", format!("set_tailscale_unattended({}) failed: {}", enabled, res.message));
+            diag_log::error(
+                "tailscale",
+                format!(
+                    "set_tailscale_unattended(enabled={}, delayed={}, watchdog={}) failed: {}",
+                    enabled, eff_delayed, eff_watchdog, res.message
+                ),
+            );
         }
         res
     })

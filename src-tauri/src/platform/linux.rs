@@ -451,8 +451,20 @@ pub fn start_tailscale_login() -> ActionResult {
     }
 }
 
-pub fn set_tailscale_unattended(_enabled: bool) -> ActionResult {
+pub fn set_tailscale_unattended(
+    _enabled: bool,
+    _delayed_auto: bool,
+    _install_watchdog: bool,
+) -> ActionResult {
     ActionResult::ok("Linux tailscaled runs as a systemd daemon by default.", None)
+}
+
+pub fn get_tailscale_boot_status() -> (Option<String>, Option<bool>) {
+    (None, None)
+}
+
+pub fn get_tailscale_boot_event_7001_summary() -> Option<String> {
+    None
 }
 
 pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResult {

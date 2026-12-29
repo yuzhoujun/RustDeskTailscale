@@ -91,6 +91,8 @@ interface WorkbenchCallbacks {
 }
 
 const HOME_TAB_ID = "__home__";
+const TUI_RESET_SEQ =
+  "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
 
 interface TermSession {
   id: string;
@@ -103,6 +105,8 @@ interface TermSession {
   closed: boolean;
   reconnecting: boolean;
   reconnectReq?: SshConnectRequest;
+  autoReconnectTimer?: number | null;
+  autoReconnectAttempts?: number;
   sftpReady: boolean;
   homeDir: string;
   cwd: string;
@@ -156,6 +160,11 @@ const MAX_OUTPUT_HISTORY_BYTES = 256 * 1024;
 const detachedSessions = new Map<string, ActiveSshSessionSummary>();
 const detachingIds = new Set<string>();
 let detachedWindowLabel: string | null = null;
+let sshAutoReconnectEnabled = false;
+
+export function setTerminalSshAutoReconnect(enabled: boolean) {
+  sshAutoReconnectEnabled = enabled;
+}
 let pendingPrefill: {
   protocol: "direct" | "rdp" | "ssh";
   hostname: string;
@@ -924,6 +933,7 @@ function openTerminalContextMenu(s: TermSession, x: number, y: number) {
     <div class="sftp-ctx-sep"></div>
     <button class="sftp-ctx-item" data-tctx="select-all">${SFTP_ICONS.info}<span>${esc(t("term.ctx_select_all"))}</span></button>
     <button class="sftp-ctx-item" data-tctx="clear">${SFTP_ICONS.clear}<span>${esc(t("term.ctx_clear"))}</span></button>
+    <button class="sftp-ctx-item" data-tctx="reset">${SFTP_ICONS.refresh}<span>${esc(t("term.ctx_reset"))}</span></button>
   `;
   placeContextMenu(menu, x, y);
 
@@ -954,7 +964,11 @@ function openTerminalContextMenu(s: TermSession, x: number, y: number) {
       } else if (act === "select-all") {
         s.term.selectAll();
       } else if (act === "clear") {
+        s.term.write("\x1b[2J\x1b[3J\x1b[H");
         s.term.clear();
+      } else if (act === "reset") {
+        s.term.write(TUI_RESET_SEQ);
+        s.term.reset();
       }
       s.term.focus();
     });
@@ -4802,7 +4816,7 @@ function attachTermCommonBehavior(session: TermSession) {
   session.paneEl.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (session.term.modes.mouseTrackingMode !== "none" && !ev.shiftKey) {
+    if (!session.closed && session.term.modes.mouseTrackingMode !== "none" && !ev.shiftKey) {
       return;
     }
     openTerminalContextMenu(session, ev.clientX, ev.clientY);
@@ -5063,11 +5077,18 @@ export function adoptDetachedSession(handoff: DetachedTermHandoff) {
   window.requestAnimationFrame(() => fitActiveSession());
 }
 
-async function reconnectSession(session: TermSession) {
+async function reconnectSession(session: TermSession, isAuto = false) {
   if (session.kind !== "ssh" || !session.closed || session.reconnecting || !session.reconnectReq) {
     return;
   }
+  if (session.autoReconnectTimer != null) {
+    window.clearTimeout(session.autoReconnectTimer);
+    session.autoReconnectTimer = null;
+  }
   session.reconnecting = true;
+  if (!isAuto) {
+    session.autoReconnectAttempts = 0;
+  }
   renderToolbar();
   renderTabs();
   session.term.writeln(`\r\n\x1b[90m[${t("term.reconnecting")}]\x1b[0m`);
@@ -5105,11 +5126,14 @@ async function reconnectSession(session: TermSession) {
     }
     session.closed = false;
     session.reconnecting = false;
+    session.autoReconnectAttempts = 0;
     session.sftpReady = res.sftpReady;
     session.homeDir = res.initialCwd || "/";
     session.cwd = res.initialCwd || "/";
     session.metrics = null;
     session.cwdTailBuf = "";
+    session.term.write(TUI_RESET_SEQ);
+    session.term.reset();
     const buffered = earlyOutputQueue.get(session.id);
     if (buffered && buffered.length > 0) {
       for (const chunkB64 of buffered) {
@@ -5244,6 +5268,10 @@ async function closeSession(id: string) {
   if (s.cwdDebounceTimer !== null) {
     window.clearTimeout(s.cwdDebounceTimer);
     s.cwdDebounceTimer = null;
+  }
+  if (s.autoReconnectTimer != null) {
+    window.clearTimeout(s.autoReconnectTimer);
+    s.autoReconnectTimer = null;
   }
   s.reconnectReq = undefined;
   sessions.delete(id);
@@ -5625,9 +5653,39 @@ export function initTerminalWorkbench(container: HTMLElement, cb: WorkbenchCallb
     if (!s) return;
     s.closed = true;
     s.reconnecting = false;
+    if (s.autoReconnectTimer != null) {
+      window.clearTimeout(s.autoReconnectTimer);
+      s.autoReconnectTimer = null;
+    }
+    // Always exit alternate screen & disable lingering TUI mouse/focus/paste modes before printing status
+    s.term.write(TUI_RESET_SEQ);
     s.term.writeln(`\r\n\x1b[33m[${ev.payload.reason}]\x1b[0m`);
     if (s.kind === "ssh" && s.reconnectReq) {
       s.term.writeln(`\x1b[36m${t("term.closed_reconnect_hint")}\x1b[0m`);
+      const isUnexpected =
+        !ev.payload.reason.startsWith("Disconnected by user") &&
+        !ev.payload.reason.startsWith("Remote shell exited");
+      if (sshAutoReconnectEnabled && isUnexpected) {
+        const attempt = (s.autoReconnectAttempts ?? 0) + 1;
+        if (attempt <= 3) {
+          const delayMs = attempt === 1 ? 2000 : attempt === 2 ? 4000 : 8000;
+          s.autoReconnectAttempts = attempt;
+          s.term.writeln(
+            `\x1b[90m[${t("term.auto_reconnecting", {
+              sec: String(Math.round(delayMs / 1000)),
+              attempt: String(attempt),
+              max: "3",
+            })}]\x1b[0m`
+          );
+          const targetSession = s;
+          s.autoReconnectTimer = window.setTimeout(() => {
+            targetSession.autoReconnectTimer = null;
+            if (targetSession.closed && !targetSession.reconnecting && sessions.has(targetSession.id)) {
+              void reconnectSession(targetSession, true);
+            }
+          }, delayMs);
+        }
+      }
     }
     notifyCount();
     callbacks?.onSshSessionsChanged?.();

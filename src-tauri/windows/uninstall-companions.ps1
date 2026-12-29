@@ -7,6 +7,9 @@ if ($CmdLine -match '/UPDATE|/S\b') {
 
 $ErrorActionPreference = "SilentlyContinue"
 
+# Clean up optional Tailscale boot watchdog scheduled task created by RustDeskTailscale
+Unregister-ScheduledTask -TaskName 'RustDeskTailscale-BootWatchdog' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+
 function Find-UninstallEntry([string]$Pattern) {
     $roots = @(
         "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",

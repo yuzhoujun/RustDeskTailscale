@@ -93,6 +93,13 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         .map(|v| !v.is_null())
         .unwrap_or(false);
 
+    let self_key_expiry = self_obj
+        .and_then(|s| s.get("KeyExpiry"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("0001-01-01"))
+        .map(|s| s.to_string());
+
     let mut peers = Vec::new();
     if let Some(peer_map) = root.get("Peer").and_then(|v| v.as_object()) {
         for (_k, v) in peer_map {
@@ -196,6 +203,10 @@ pub fn parse_status_json(json_str: &str, cfg: &AppConfig) -> Result<TailscaleSta
         auth_url,
         health,
         exit_node_active,
+        self_key_expiry,
+        unattended: None,
+        service_start_mode: None,
+        boot_watchdog_installed: None,
         peers,
         error: None,
     })
@@ -290,6 +301,30 @@ fn query_status_once(bin: &str, cfg: &AppConfig) -> TailscaleStatus {
     }
 }
 
+pub(crate) fn parse_debug_prefs_force_daemon(raw: &str) -> Option<bool> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let val: Value = serde_json::from_str(&raw[start..=end]).ok()?;
+    val.get("ForceDaemon").and_then(|v| v.as_bool())
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_tailscale_unattended(bin: &str) -> Option<bool> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["debug", "prefs"]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parse_debug_prefs_force_daemon(&combined)
+}
+
 pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
     let Some(bin) = platform::find_tailscale_binary() else {
         return TailscaleStatus {
@@ -311,6 +346,13 @@ pub fn get_status(cfg: &AppConfig) -> TailscaleStatus {
     };
     if res.version.is_none() {
         res.version = detect_tailscale_version(&bin);
+    }
+    #[cfg(target_os = "windows")]
+    if res.installed {
+        res.unattended = detect_tailscale_unattended(&bin);
+        let (start_mode, watchdog) = platform::get_tailscale_boot_status();
+        res.service_start_mode = start_mode;
+        res.boot_watchdog_installed = watchdog;
     }
     res
 }
@@ -689,6 +731,7 @@ mod tests {
             "ExitNodeStatus": { "ID": "node-exit" },
             "Self": {
                 "HostName": "my-desktop",
+                "KeyExpiry": "2027-06-01T00:00:00Z",
                 "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::1"]
             },
             "Peer": {
@@ -722,6 +765,7 @@ mod tests {
         assert_eq!(st.self_ipv6.as_deref(), Some("fd7a:115c:a1e0::1"));
         assert_eq!(st.health.len(), 1);
         assert!(st.exit_node_active);
+        assert_eq!(st.self_key_expiry.as_deref(), Some("2027-06-01T00:00:00Z"));
         assert_eq!(
             st.auth_url.as_deref(),
             Some("https://login.tailscale.com/a/abc123")
@@ -822,5 +866,16 @@ Warning: sample stderr notice
         let rep2 = parse_netcheck_json(raw_v4_only, false).unwrap();
         assert!(rep2.tip_codes.contains(&"enable_ipv6".to_string()));
         assert!(rep2.tip_codes.contains(&"enable_upnp".to_string()));
+    }
+
+    #[test]
+    fn parses_debug_prefs_force_daemon() {
+        let on = r#"{ "ControlURL": "https://controlplane.tailscale.com", "ForceDaemon": true }"#;
+        assert_eq!(parse_debug_prefs_force_daemon(on), Some(true));
+        let off = r#"{ "ForceDaemon": false }"#;
+        assert_eq!(parse_debug_prefs_force_daemon(off), Some(false));
+        let missing = r#"{ "CorpDNS": true }"#;
+        assert_eq!(parse_debug_prefs_force_daemon(missing), None);
+        assert_eq!(parse_debug_prefs_force_daemon("not json"), None);
     }
 }

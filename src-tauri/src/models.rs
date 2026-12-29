@@ -140,6 +140,8 @@ pub struct AppConfig {
     #[serde(default = "default_ssh_keepalive_interval_sec")]
     pub ssh_keepalive_interval_sec: u32,
     #[serde(default)]
+    pub ssh_auto_reconnect: bool,
+    #[serde(default)]
     pub vault_lock_policy: VaultLockPolicy,
     #[serde(default = "default_external_editor_preset")]
     pub external_editor_preset: String,
@@ -183,6 +185,7 @@ impl Default for AppConfig {
             auto_ssh_display_probe: true,
             ssh_keepalive_enabled: true,
             ssh_keepalive_interval_sec: default_ssh_keepalive_interval_sec(),
+            ssh_auto_reconnect: false,
             vault_lock_policy: VaultLockPolicy::default(),
             external_editor_preset: default_external_editor_preset(),
             external_editor_path: String::new(),
@@ -305,6 +308,14 @@ pub struct TailscaleStatus {
     pub health: Vec<String>,
     #[serde(default)]
     pub exit_node_active: bool,
+    #[serde(default)]
+    pub unattended: Option<bool>,
+    #[serde(default)]
+    pub service_start_mode: Option<String>,
+    #[serde(default)]
+    pub boot_watchdog_installed: Option<bool>,
+    #[serde(default)]
+    pub self_key_expiry: Option<String>,
     pub peers: Vec<PeerInfo>,
     pub error: Option<String>,
 }

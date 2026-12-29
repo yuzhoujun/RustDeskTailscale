@@ -800,6 +800,7 @@ pub struct DiagEnvDetails {
     pub tun_adapters: Vec<String>,
     pub tailscale_iface_up: Option<bool>,
     pub system_proxy_enabled: Option<bool>,
+    pub tailscale_event_7001: Option<String>,
 }
 
 const SAFE_VPN_KEYWORDS: [&str; 12] = [
@@ -924,6 +925,8 @@ pub fn collect_env_details() -> DiagEnvDetails {
             details.system_proxy_enabled = Some(text.contains("0x1"));
         }
     }
+
+    details.tailscale_event_7001 = crate::platform::get_tailscale_boot_event_7001_summary();
 
     details
 }
@@ -1195,8 +1198,12 @@ pub fn build_diagnostic_report(
 
     out.push_str("## 1. Local Environment\n\n");
     out.push_str("| Component | Status |\n| --- | --- |\n");
+    let unattended_str = ts.unattended.map(yn).unwrap_or("-");
+    let svc_start_str = ts.service_start_mode.as_deref().unwrap_or("-");
+    let watchdog_str = ts.boot_watchdog_installed.map(yn).unwrap_or("-");
+    let key_exp_str = ts.self_key_expiry.as_deref().unwrap_or("disabled");
     out.push_str(&format!(
-        "| Tailscale | installed={}, ver={}, state=`{}`, running={}, logged_in={}, local_ip=`{}`, local_v6={}, exit_node={}, auth_url={} |\n",
+        "| Tailscale | installed={}, ver={}, state=`{}`, running={}, logged_in={}, local_ip=`{}`, local_v6={}, exit_node={}, unattended={}, svc_start={}, boot_watchdog={}, key_expiry=`{}`, auth_url={} |\n",
         yn(ts.installed),
         ts.version.as_deref().unwrap_or("-"),
         ts.backend_state,
@@ -1205,8 +1212,18 @@ pub fn build_diagnostic_report(
         local_ip,
         yn(ts.self_ipv6.is_some()),
         yn(ts.exit_node_active),
+        unattended_str,
+        svc_start_str,
+        watchdog_str,
+        key_exp_str,
         auth_url_state
     ));
+    if let Some(ev7001) = env_details.tailscale_event_7001.as_deref() {
+        out.push_str(&format!(
+            "| Tailscale Boot (7001) | {} |\n",
+            apply_text(&mut san, ev7001).replace('|', "/")
+        ));
+    }
     if !ts.health.is_empty() {
         let health_text = ts
             .health
@@ -1554,6 +1571,10 @@ mod tests {
             auth_url: Some("https://login.tailscale.com/a/secret-token-123".to_string()),
             health: vec!["DERP warning for 198.51.100.10".to_string()],
             exit_node_active: false,
+            unattended: Some(true),
+            service_start_mode: Some("DelayedAuto".to_string()),
+            boot_watchdog_installed: Some(true),
+            self_key_expiry: Some("2027-06-01T00:00:00Z".to_string()),
             peers: vec![
                 PeerInfo {
                     hostname: "demo-host".to_string(),
@@ -1664,6 +1685,7 @@ mod tests {
             tun_adapters: vec!["Tailscale".to_string()],
             tailscale_iface_up: Some(true),
             system_proxy_enabled: Some(false),
+            tailscale_event_7001: Some("none since last boot".to_string()),
             ..Default::default()
         };
 
@@ -1686,6 +1708,10 @@ mod tests {
 
         assert!(md.contains("## 1. Local Environment"));
         assert!(md.contains("| Tailscale Health |"));
+        assert!(md.contains("unattended="));
+        assert!(md.contains("svc_start="));
+        assert!(md.contains("boot_watchdog="));
+        assert!(md.contains("| Tailscale Boot (7001) | none since last boot |"));
         assert!(md.contains("## 2. Tailscale NAT & Channel (`netcheck`)"));
         assert!(md.contains("- **GlobalV4**: present"));
         assert!(md.contains("- **GlobalV6**: present"));

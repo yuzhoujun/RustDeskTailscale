@@ -42,6 +42,7 @@ export interface AppConfig {
   autoSshDisplayProbe: boolean;
   sshKeepaliveEnabled?: boolean;
   sshKeepaliveIntervalSec?: number;
+  sshAutoReconnect?: boolean;
   vaultLockPolicy?: VaultLockPolicy;
   externalEditorPreset?: string;
   externalEditorPath?: string;
@@ -141,6 +142,10 @@ export interface TailscaleStatus {
   authUrl: string | null;
   health?: string[];
   exitNodeActive?: boolean;
+  unattended?: boolean | null;
+  serviceStartMode?: string | null;
+  bootWatchdogInstalled?: boolean | null;
+  selfKeyExpiry?: string | null;
   peers: PeerInfo[];
   error: string | null;
 }

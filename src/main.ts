@@ -15,6 +15,7 @@ import {
   openRdpConnectModal,
   openTerminalConnectModal,
   refreshTerminalHome,
+  setTerminalSshAutoReconnect,
   setTerminalVisible,
   updateTerminalLocale,
 } from "./terminal";
@@ -138,6 +139,9 @@ interface UiState {
   wizardServerMode: "preserve" | "update" | "clear";
   wizardNetMode: "tailscale" | "selfHosted" | "preserve";
   wizardClearSelfHosted: boolean;
+  wizardDelayedAuto: boolean;
+  wizardBootWatchdog: boolean;
+  dismissedUnattendedWarn: boolean;
   wizardShowRdPathEdit: boolean;
   wizardRdPathDraft: string;
   wizardIdServer: string;
@@ -256,6 +260,9 @@ const state: UiState = {
   wizardServerMode: "preserve",
   wizardNetMode: "tailscale",
   wizardClearSelfHosted: false,
+  wizardDelayedAuto: true,
+  wizardBootWatchdog: true,
+  dismissedUnattendedWarn: false,
   wizardShowRdPathEdit: false,
   wizardRdPathDraft: "",
   wizardIdServer: "",
@@ -1137,6 +1144,9 @@ function maybeScheduleBootRecovery(env: EnvOverview) {
         if (loginPollExpectsTransition) {
           loginPollExpectsTransition = false;
           state.showOnboardingGuide = false;
+          if (state.overview?.os === "windows" && nextTs.unattended === false) {
+            showToast(t("msg.login_unattended_hint"));
+          }
         }
       }
 
@@ -1349,6 +1359,9 @@ async function refreshAll(
         if (loginPollExpectsTransition) {
           loginPollExpectsTransition = false;
           state.showOnboardingGuide = false;
+          if (overview.os === "windows" && overview.tailscale.unattended === false) {
+            showToast(t("msg.login_unattended_hint"));
+          }
         }
       }
     } catch (err) {
@@ -1639,7 +1652,13 @@ function renderStatusCards(env: EnvOverview): string {
     : `<div class="card">
         <div class="card-label">${escapeHtml(t("status.tailscale"))} ${tsBadge}</div>
         <div class="card-value mono">${escapeHtml(env.tailscale.localIp ?? t("status.no_local_ip"))}</div>
-        <div class="card-sub">${escapeHtml(env.tailscale.selfHostname ?? env.tailscale.backendState)}</div>
+        <div class="card-sub">${escapeHtml(env.tailscale.selfHostname ?? env.tailscale.backendState)}${
+          env.os === "windows" && env.tailscale.installed && env.tailscale.loggedIn && env.tailscale.unattended !== null && env.tailscale.unattended !== undefined
+            ? ` <span class="badge ${env.tailscale.unattended ? "badge-ok" : "badge-warn"}" style="margin-left:4px">${escapeHtml(
+                env.tailscale.unattended ? t("status.unattended_on") : t("status.unattended_off")
+              )}</span>`
+            : ""
+        }</div>
       </div>`;
 
   return `
@@ -1674,6 +1693,24 @@ function renderDashboard(env: EnvOverview): string {
       ? `<div class="banner banner-warn">
            <span>${escapeHtml(t("dashboard.power_warning", { details: env.power.warning }))}</span>
            <button class="btn btn-sm" data-action="open-power">${escapeHtml(t("wizard.step4.btn_power_settings"))}</button>
+         </div>`
+      : "";
+
+  const unattendedBanner =
+    env.os === "windows" &&
+    env.tailscale.loggedIn &&
+    !isSelfHostedPrimary(env) &&
+    env.tailscale.unattended === false &&
+    !state.dismissedUnattendedWarn
+      ? `<div class="banner banner-warn">
+           <span>${escapeHtml(t("dashboard.unattended_warn"))}</span>
+           <div class="toolbar" style="flex-shrink:0">
+             <button class="btn btn-primary btn-sm" data-action="unattended-ts" ${state.busy ? "disabled" : ""}>${btnContent(
+               state.activeAction === "unattended-ts",
+               t("dashboard.btn_enable_unattended")
+             )}</button>
+             <button class="icon-btn" data-action="dismiss-unattended-warn" title="Dismiss">×</button>
+           </div>
          </div>`
       : "";
 
@@ -1795,6 +1832,7 @@ function renderDashboard(env: EnvOverview): string {
       </div>
     </div>
     ${renderStatusCards(env)}
+    ${unattendedBanner}
     ${powerBanner}
     ${selfHostedBar}
     <div class="table-wrap">
@@ -1863,9 +1901,67 @@ function renderWizard(env: EnvOverview): string {
       )}</button>
       <button class="btn ${env.tailscale.installed && !env.tailscale.loggedIn ? "btn-primary" : ""}" data-action="login-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${escapeHtml(t("wizard.step1.btn_login"))}</button>
       <button class="btn" data-action="open-guide">${escapeHtml(t("wizard.step1.btn_guide"))}</button>
-      <button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button>
       <button class="btn" data-open-url="https://login.tailscale.com/admin/machines">${escapeHtml(t("wizard.step1.btn_admin"))}</button>
     </div>
+    ${
+      env.os === "windows" && env.tailscale.installed
+        ? (() => {
+            const unatOn = env.tailscale.unattended === true;
+            const svcMode = env.tailscale.serviceStartMode || "Unknown";
+            const svcLabel =
+              svcMode === "DelayedAuto"
+                ? t("status.svc_delayed_auto")
+                : svcMode === "Auto"
+                ? t("status.svc_auto")
+                : svcMode === "Manual"
+                ? t("status.svc_manual")
+                : svcMode === "Disabled"
+                ? t("status.svc_disabled")
+                : svcMode;
+            const svcOk = svcMode === "DelayedAuto" || svcMode === "Auto";
+            const wdOn = env.tailscale.bootWatchdogInstalled === true;
+            return `
+              <div class="guide-box" style="display:flex;flex-direction:column;gap:8px">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <strong>${escapeHtml(t("wizard.step1.unattended_title"))}</strong>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <span class="badge ${unatOn ? "badge-ok" : "badge-warn"}">${escapeHtml(
+                      unatOn ? t("status.unattended_on") : t("status.unattended_off")
+                    )}</span>
+                    <span class="badge ${svcOk ? "badge-ok" : "badge-warn"}">${escapeHtml(svcLabel)}</span>
+                    <span class="badge ${wdOn ? "badge-ok" : "badge-muted"}">${escapeHtml(
+                      wdOn ? t("status.watchdog_on") : t("status.watchdog_off")
+                    )}</span>
+                  </div>
+                </div>
+                <p style="margin:0">${escapeHtml(t("wizard.step1.unattended_desc"))}</p>
+                <label class="check-row" style="margin:0;font-size:12.5px">
+                  <input type="checkbox" id="wiz-ts-delayed-auto" ${state.wizardDelayedAuto ? "checked" : ""} />
+                  <span>${escapeHtml(t("wizard.step1.unattended_opt_delayed"))}</span>
+                </label>
+                <label class="check-row" style="margin:0;font-size:12.5px">
+                  <input type="checkbox" id="wiz-ts-watchdog" ${state.wizardBootWatchdog ? "checked" : ""} />
+                  <span>${escapeHtml(t("wizard.step1.unattended_opt_watchdog"))}</span>
+                </label>
+                <div class="toolbar">
+                  <button class="btn ${!unatOn || !svcOk || !wdOn ? "btn-primary" : ""} btn-sm" data-action="unattended-ts" ${state.busy ? "disabled" : ""}>${btnContent(
+                    state.activeAction === "unattended-ts",
+                    t("wizard.step1.btn_unattended_apply")
+                  )}</button>
+                  ${
+                    unatOn
+                      ? `<button class="btn btn-sm" data-action="disable-unattended-ts" ${state.busy ? "disabled" : ""}>${btnContent(
+                          state.activeAction === "disable-unattended-ts",
+                          t("wizard.step1.btn_unattended_disable")
+                        )}</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+            `;
+          })()
+        : `<div class="toolbar"><button class="btn" data-action="unattended-ts" ${state.busy || !env.tailscale.installed ? "disabled" : ""}>${btnContent(state.activeAction === "unattended-ts", t("wizard.step1.btn_unattended"))}</button></div>`
+    }
     ${tsHasUp ? `<p class="card-sub" style="margin:2px 0 0;color:var(--text-muted)">${escapeHtml(t("wizard.upgrade_restart_hint"))}</p>` : ""}
     <div class="runtime-pill" style="gap:10px">
       <span style="color:var(--text-muted);white-space:nowrap">${escapeHtml(t("wizard.step1.detected_path_label"))}</span>
@@ -2165,6 +2261,47 @@ function renderWizard(env: EnvOverview): string {
           <span>${escapeHtml(t("wizard.step4.check_power"))}</span>
           <span class="badge ${env.power.warning ? "badge-warn" : "badge-ok"}">${escapeHtml(env.power.warning ?? t("wizard.step4.power_ok"))}</span>
         </div>
+        ${
+          env.os === "windows" && !isSelfHostedStep && env.tailscale.installed
+            ? (() => {
+                const unatOk =
+                  env.tailscale.unattended === true &&
+                  (env.tailscale.serviceStartMode === "DelayedAuto" ||
+                    env.tailscale.serviceStartMode === "Auto");
+                const unatLabel =
+                  env.tailscale.unattended === true
+                    ? `${t("status.unattended_on")} · ${env.tailscale.serviceStartMode || "Auto"}`
+                    : t("status.unattended_off");
+                return `<div class="check-item">
+                  <span>${escapeHtml(t("wizard.step4.check_unattended"))}</span>
+                  <span class="badge ${unatOk ? "badge-ok" : "badge-warn"}">${escapeHtml(unatLabel)}</span>
+                </div>`;
+              })()
+            : ""
+        }
+        ${
+          !isSelfHostedStep && env.tailscale.loggedIn
+            ? (() => {
+                const expRaw = env.tailscale.selfKeyExpiry;
+                let expBadge = "badge-ok";
+                let expText = t("status.key_never_expires");
+                if (expRaw) {
+                  const expMs = Date.parse(expRaw);
+                  const dateShort = expRaw.slice(0, 10);
+                  if (!Number.isNaN(expMs) && expMs - Date.now() < 14 * 24 * 3600 * 1000) {
+                    expBadge = "badge-warn";
+                    expText = t("status.key_expiring_soon", { date: dateShort });
+                  } else {
+                    expText = t("status.key_valid", { date: dateShort });
+                  }
+                }
+                return `<div class="check-item">
+                  <span>${escapeHtml(t("wizard.step4.check_key_expiry"))}</span>
+                  <span class="badge ${expBadge}">${escapeHtml(expText)}</span>
+                </div>`;
+              })()
+            : ""
+        }
       </div>
       <div class="toolbar">
         <button class="btn" data-action="open-power">${escapeHtml(t("wizard.step4.btn_power_settings"))}</button>
@@ -3611,6 +3748,11 @@ function renderSettings(): string {
             )
             .join("")}
         </div>
+        <div class="muted-note" style="font-size:11.5px;padding-left:24px">${escapeHtml(t("settings.ssh_keepalive_hint"))}</div>
+        <label class="check-row">
+          <input type="checkbox" id="set-ssh-auto-reconnect" ${state.config.sshAutoReconnect ? "checked" : ""} />
+          <span>${escapeHtml(t("settings.ssh_auto_reconnect"))}</span>
+        </label>
       </div>
       ${privacyCardHtml}
       <div class="service-cards-grid">
@@ -3651,7 +3793,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.4")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.5-beta.1")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -4470,7 +4612,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.4")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.5-beta.1")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -4895,6 +5037,22 @@ function bindEvents() {
   setSshKeepalive?.addEventListener("change", async () => {
     await saveConfig({ ...state.config, sshKeepaliveEnabled: setSshKeepalive.checked }, true);
     render();
+  });
+
+  const setSshAutoReconnect = document.getElementById("set-ssh-auto-reconnect") as HTMLInputElement | null;
+  setSshAutoReconnect?.addEventListener("change", async () => {
+    setTerminalSshAutoReconnect(setSshAutoReconnect.checked);
+    await saveConfig({ ...state.config, sshAutoReconnect: setSshAutoReconnect.checked }, true);
+  });
+
+  const wizDelayedAuto = document.getElementById("wiz-ts-delayed-auto") as HTMLInputElement | null;
+  wizDelayedAuto?.addEventListener("change", () => {
+    state.wizardDelayedAuto = wizDelayedAuto.checked;
+  });
+
+  const wizWatchdog = document.getElementById("wiz-ts-watchdog") as HTMLInputElement | null;
+  wizWatchdog?.addEventListener("change", () => {
+    state.wizardBootWatchdog = wizWatchdog.checked;
   });
 
   document.querySelectorAll<HTMLElement>("[data-ssh-keepalive-sec]").forEach((chip) => {
@@ -6240,13 +6398,43 @@ function bindEvents() {
         state.activeAction = "unattended-ts";
         render();
         try {
-          const res = await invoke<ActionResult>("set_tailscale_unattended", { enabled: true });
+          const res = await invoke<ActionResult>("set_tailscale_unattended", {
+            enabled: true,
+            delayedAuto: state.wizardDelayedAuto,
+            installWatchdog: state.wizardBootWatchdog,
+          });
+          await handleActionResult(res);
+          if (res.success) {
+            state.dismissedUnattendedWarn = false;
+          }
+        } finally {
+          state.busy = false;
+          state.activeAction = null;
+          render();
+        }
+        return;
+      }
+      if (action === "disable-unattended-ts") {
+        state.busy = true;
+        state.activeAction = "disable-unattended-ts";
+        render();
+        try {
+          const res = await invoke<ActionResult>("set_tailscale_unattended", {
+            enabled: false,
+            delayedAuto: false,
+            installWatchdog: false,
+          });
           await handleActionResult(res);
         } finally {
           state.busy = false;
           state.activeAction = null;
           render();
         }
+        return;
+      }
+      if (action === "dismiss-unattended-warn") {
+        state.dismissedUnattendedWarn = true;
+        render();
         return;
       }
       if (action === "install-rd") {
@@ -6780,9 +6968,11 @@ async function bootstrap() {
     terminalFontSize: cfg.terminalFontSize || 13,
     sshKeepaliveEnabled: cfg.sshKeepaliveEnabled !== false,
     sshKeepaliveIntervalSec: cfg.sshKeepaliveIntervalSec || 30,
+    sshAutoReconnect: !!cfg.sshAutoReconnect,
     rdpQuality: cfg.rdpQuality || "smooth",
     autoRequestPrivacyOnConnect: !!cfg.autoRequestPrivacyOnConnect,
   };
+  setTerminalSshAutoReconnect(!!cfg.sshAutoReconnect);
   state.sidebarCollapsed = !!cfg.sidebarCollapsed;
   state.locales = locales;
   state.runtime = runtime;

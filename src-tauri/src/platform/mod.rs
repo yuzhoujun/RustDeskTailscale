@@ -64,8 +64,20 @@ pub fn start_tailscale_login() -> ActionResult {
     imp::start_tailscale_login()
 }
 
-pub fn set_tailscale_unattended(enabled: bool) -> ActionResult {
-    imp::set_tailscale_unattended(enabled)
+pub fn set_tailscale_unattended(
+    enabled: bool,
+    delayed_auto: bool,
+    install_watchdog: bool,
+) -> ActionResult {
+    imp::set_tailscale_unattended(enabled, delayed_auto, install_watchdog)
+}
+
+pub fn get_tailscale_boot_status() -> (Option<String>, Option<bool>) {
+    imp::get_tailscale_boot_status()
+}
+
+pub fn get_tailscale_boot_event_7001_summary() -> Option<String> {
+    imp::get_tailscale_boot_event_7001_summary()
 }
 
 pub fn install_rustdesk(app: Option<&AppHandle>, cfg: &AppConfig) -> ActionResult {

@@ -100,7 +100,21 @@ async fn probe_remote_display_over_handle(
     None
 }
 
-struct WorkbenchHandler;
+struct WorkbenchHandler {
+    disconnect_reason: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl WorkbenchHandler {
+    fn new() -> (Self, Arc<std::sync::Mutex<Option<String>>>) {
+        let reason = Arc::new(std::sync::Mutex::new(None));
+        (
+            Self {
+                disconnect_reason: reason.clone(),
+            },
+            reason,
+        )
+    }
+}
 
 impl client::Handler for WorkbenchHandler {
     type Error = russh::Error;
@@ -112,6 +126,53 @@ impl client::Handler for WorkbenchHandler {
         // Sessions run over the user's Tailscale WireGuard tailnet.
         Ok(true)
     }
+
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        let formatted = match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                let msg = info.message.trim();
+                if msg.is_empty() {
+                    format!("Server disconnected ({:?})", info.reason_code)
+                } else {
+                    format!("Server disconnected ({:?}): {}", info.reason_code, msg)
+                }
+            }
+            client::DisconnectReason::Error(e) => format!("SSH transport error: {}", e),
+        };
+        if let Ok(mut guard) = self.disconnect_reason.lock() {
+            if guard.is_none() {
+                *guard = Some(formatted);
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn connect_tcp_with_keepalive(
+    host: &str,
+    port: u16,
+    keepalive_secs: Option<u64>,
+) -> Result<tokio::net::TcpStream, String> {
+    let stream = tokio::time::timeout(
+        Duration::from_secs(12),
+        tokio::net::TcpStream::connect((host, port)),
+    )
+    .await
+    .map_err(|_| format!("Connection to {}:{} timed out.", host, port))?
+    .map_err(|e| format!("TCP connect failed ({}:{}): {}", host, port, e))?;
+
+    let _ = stream.set_nodelay(true);
+    if let Some(secs) = keepalive_secs {
+        let ka = socket2::TcpKeepalive::new()
+            .with_time(Duration::from_secs(secs))
+            .with_interval(Duration::from_secs(10));
+        let sock_ref = socket2::SockRef::from(&stream);
+        let _ = sock_ref.set_tcp_keepalive(&ka);
+    }
+    Ok(stream)
 }
 
 enum PtyCmd {
@@ -908,21 +969,24 @@ impl SshManager {
         let app_cfg = crate::config::load_config();
         let mut cfg = client::Config::default();
         cfg.nodelay = true;
-        if app_cfg.ssh_keepalive_enabled {
+        let keepalive_secs_opt = if app_cfg.ssh_keepalive_enabled {
             let secs = u64::from(app_cfg.ssh_keepalive_interval_sec.clamp(5, 300));
             cfg.keepalive_interval = Some(Duration::from_secs(secs));
             cfg.keepalive_max = 5;
+            Some(secs)
         } else {
             cfg.keepalive_interval = None;
-        }
+            None
+        };
 
-        let addr = (host.as_str(), req.port);
+        let (handler, disconnect_reason) = WorkbenchHandler::new();
+        let stream = connect_tcp_with_keepalive(&host, req.port, keepalive_secs_opt).await?;
         let mut handle = tokio::time::timeout(
             Duration::from_secs(12),
-            client::connect(Arc::new(cfg), addr, WorkbenchHandler),
+            client::connect_stream(Arc::new(cfg), stream, handler),
         )
         .await
-        .map_err(|_| format!("Connection to {}:{} timed out.", host, req.port))?
+        .map_err(|_| format!("SSH handshake to {}:{} timed out.", host, req.port))?
         .map_err(|e| format!("SSH connect failed: {}", e))?;
 
         let mut authenticated = false;
@@ -1121,12 +1185,66 @@ impl SshManager {
             guard.insert(session_id.clone(), entry);
         }
 
+        // Independent uplink keepalive task: sends SSH keepalive pings even when a TUI (e.g. htop)
+        // streams continuous downlink output, preventing unilateral idle-timeout drops.
+        if let Some(secs) = keepalive_secs_opt {
+            let handle_ka = handle.clone();
+            let closed_ka = closed.clone();
+            let reason_ka = disconnect_reason.clone();
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(secs));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                ticker.tick().await; // skip immediate first tick
+                let mut consecutive_failures = 0u32;
+                let ping_timeout = Duration::from_secs(secs.clamp(10, 30));
+                loop {
+                    ticker.tick().await;
+                    if closed_ka.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match tokio::time::timeout(ping_timeout, handle_ka.send_ping()).await {
+                        Ok(Ok(())) => {
+                            consecutive_failures = 0;
+                        }
+                        Ok(Err(_)) => {
+                            break;
+                        }
+                        Err(_) => {
+                            consecutive_failures += 1;
+                            if consecutive_failures >= 3 {
+                                if let Ok(mut guard) = reason_ka.lock() {
+                                    if guard.is_none() {
+                                        *guard = Some(
+                                            "Keepalive ping timeout (no server reply).".to_string(),
+                                        );
+                                    }
+                                }
+                                let _ = handle_ka
+                                    .disconnect(
+                                        russh::Disconnect::ByApplication,
+                                        "keepalive timeout",
+                                        "en",
+                                    )
+                                    .await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
         // Spawn PTY I/O bridge task.
         let app_pty = app.clone();
         let sid_pty = session_id.clone();
+        let host_pty = host.clone();
+        let port_pty = req.port;
         let closed_pty = closed.clone();
+        let reason_pty = disconnect_reason.clone();
         tokio::spawn(async move {
-            let mut reason = "Session closed.".to_string();
+            let mut write_err: Option<String> = None;
+            let mut user_closed = false;
+            let mut eof_seen = false;
             loop {
                 tokio::select! {
                     msg = pty_channel.wait() => {
@@ -1143,7 +1261,11 @@ impl SshManager {
                                     data_b64: BASE64.encode(&data),
                                 });
                             }
-                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => {
+                                eof_seen = true;
+                                break;
+                            }
+                            None => {
                                 break;
                             }
                             _ => {}
@@ -1153,7 +1275,7 @@ impl SshManager {
                         match cmd {
                             Some(PtyCmd::Write(bytes)) => {
                                 if let Err(e) = pty_channel.data_bytes(bytes).await {
-                                    reason = format!("Write error: {}", e);
+                                    write_err = Some(format!("Write error: {}", e));
                                     break;
                                 }
                             }
@@ -1162,14 +1284,38 @@ impl SshManager {
                             }
                             Some(PtyCmd::Close) | None => {
                                 let _ = pty_channel.close().await;
-                                reason = "Disconnected by user.".to_string();
+                                user_closed = true;
                                 break;
                             }
                         }
                     }
                 }
             }
+            let reason = if user_closed {
+                "Disconnected by user.".to_string()
+            } else if let Some(we) = write_err {
+                we
+            } else {
+                let mut captured = reason_pty.lock().ok().and_then(|g| g.clone());
+                if captured.is_none() && !eof_seen {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    captured = reason_pty.lock().ok().and_then(|g| g.clone());
+                }
+                if let Some(r) = captured {
+                    r
+                } else if eof_seen {
+                    "Remote shell exited (EOF).".to_string()
+                } else {
+                    "Connection lost unexpectedly.".to_string()
+                }
+            };
             closed_pty.store(true, Ordering::SeqCst);
+            if !user_closed {
+                crate::diag_log::warn(
+                    "ssh",
+                    format!("Session closed ({}:{}): {}", host_pty, port_pty, reason),
+                );
+            }
             let _ = app_pty.emit(
                 "ssh-closed",
                 SshClosedEvent {
@@ -1268,9 +1414,10 @@ impl SshManager {
 
         let cfg = client::Config::default();
         let addr = (host.as_str(), req.port);
+        let (probe_handler, _) = WorkbenchHandler::new();
         let Ok(Ok(mut handle)) = tokio::time::timeout(
             Duration::from_secs(5),
-            client::connect(Arc::new(cfg), addr, WorkbenchHandler),
+            client::connect(Arc::new(cfg), addr, probe_handler),
         )
         .await
         else {

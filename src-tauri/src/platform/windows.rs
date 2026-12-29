@@ -983,27 +983,203 @@ pub fn start_tailscale_login() -> ActionResult {
     }
 }
 
-pub fn set_tailscale_unattended(enabled: bool) -> ActionResult {
+pub const TAILSCALE_BOOT_WATCHDOG_TASK: &str = "RustDeskTailscale-BootWatchdog";
+
+pub(crate) fn parse_sc_start_mode(sc_qc: &str, delayed_reg: Option<&str>) -> String {
+    let upper = sc_qc.to_ascii_uppercase();
+    let is_delayed = delayed_reg
+        .map(|s| s.to_ascii_lowercase().contains("0x1"))
+        .unwrap_or(false);
+    if upper.contains("AUTO_START") {
+        if is_delayed || upper.contains("(DELAYED)") {
+            "DelayedAuto".to_string()
+        } else {
+            "Auto".to_string()
+        }
+    } else if upper.contains("DEMAND_START") {
+        "Manual".to_string()
+    } else if upper.contains("DISABLED") {
+        "Disabled".to_string()
+    } else {
+        "Unknown".to_string()
+    }
+}
+
+pub fn get_tailscale_boot_status() -> (Option<String>, Option<bool>) {
+    let mut qc_cmd = Command::new("sc.exe");
+    qc_cmd.args(["qc", "Tailscale"]);
+    configure_hidden_command(&mut qc_cmd);
+    let start_mode = qc_cmd.output().ok().and_then(|out| {
+        if !out.status.success() {
+            return None;
+        }
+        let qc_text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut reg_cmd = Command::new("reg.exe");
+        reg_cmd.args([
+            "query",
+            r"HKLM\SYSTEM\CurrentControlSet\Services\Tailscale",
+            "/v",
+            "DelayedAutostart",
+        ]);
+        configure_hidden_command(&mut reg_cmd);
+        let delayed_text = reg_cmd
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+        Some(parse_sc_start_mode(&qc_text, delayed_text.as_deref()))
+    });
+
+    let mut sch_cmd = Command::new("schtasks.exe");
+    sch_cmd.args(["/Query", "/TN", TAILSCALE_BOOT_WATCHDOG_TASK]);
+    configure_hidden_command(&mut sch_cmd);
+    let watchdog = sch_cmd.output().ok().map(|o| o.status.success());
+
+    (start_mode, watchdog)
+}
+
+pub fn get_tailscale_boot_event_7001_summary() -> Option<String> {
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+if (-not $boot) { exit 0 }
+$evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7001; StartTime = $boot } -MaxEvents 20 | Where-Object { $_.Message -match 'Tailscale' })
+if ($evts.Count -eq 0) {
+    Write-Output 'none since last boot'
+    exit 0
+}
+$deps = New-Object System.Collections.Generic.HashSet[string]
+foreach ($e in $evts) {
+    if ($e.Properties -and $e.Properties.Count -ge 2) {
+        $d = [string]$e.Properties[1].Value
+        if ($d) { [void]$deps.Add($d) }
+    }
+}
+$depList = ($deps -join ', ')
+if ($depList) {
+    Write-Output "$($evts.Count) event(s): $depList"
+} else {
+    Write-Output "$($evts.Count) event(s)"
+}
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+pub fn set_tailscale_unattended(
+    enabled: bool,
+    delayed_auto: bool,
+    install_watchdog: bool,
+) -> ActionResult {
     let Some(bin) = find_tailscale_binary() else {
         return ActionResult::err("Tailscale is not installed.", None);
     };
-    let flag = if enabled {
-        "--unattended"
-    } else {
-        "--unattended=false"
-    };
-    let script = format!(
-        r#"
-$out = & '{bin}' set {flag} 2>&1 | Out-String
+    let bin_escaped = bin.replace('\'', "''");
+    let script = if enabled {
+        let delayed_block = if delayed_auto {
+            r#"
+sc.exe config Tailscale start= delayed-auto 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    $notes += "Warning: failed to set Tailscale service to delayed-auto (exit $LASTEXITCODE)."
+} else {
+    $notes += "Tailscale service set to DelayedAuto."
+}
+"#
+        } else {
+            ""
+        };
+        let watchdog_block = if install_watchdog {
+            format!(
+                r#"
+try {{
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "if ((Get-Service Tailscale -ErrorAction SilentlyContinue).Status -ne ''Running'') {{ Start-Service Tailscale -ErrorAction SilentlyContinue }}"'
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $trigger.Delay = 'PT60S'
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskName '{task}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    $notes += "Boot watchdog task installed ({task})."
+}} catch {{
+    $notes += "Warning: failed to register boot watchdog task: $($_.Exception.Message)"
+}}
+"#,
+                task = TAILSCALE_BOOT_WATCHDOG_TASK
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"
+$notes = @()
+$out = & '{bin}' set --unattended 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) {{
-    Write-Result $false 'Failed to update Tailscale unattended mode.' $out
+    Write-Result $false 'Failed to enable Tailscale unattended mode.' $out
     exit 1
 }}
-Write-Result $true 'Tailscale unattended mode updated.' $out
+{delayed_block}
+{watchdog_block}
+$prefsRaw = & '{bin}' debug prefs 2>&1 | Out-String
+$verified = $false
+try {{
+    $sIdx = $prefsRaw.IndexOf('{{')
+    $eIdx = $prefsRaw.LastIndexOf('}}')
+    if ($sIdx -ge 0 -and $eIdx -gt $sIdx) {{
+        $prefs = $prefsRaw.Substring($sIdx, $eIdx - $sIdx + 1) | ConvertFrom-Json
+        if ($prefs.ForceDaemon -eq $true) {{ $verified = $true }}
+    }}
+}} catch {{ }}
+if (-not $verified) {{
+    Write-Result $false 'Tailscale unattended mode failed read-back verification (ForceDaemon is still false). Check active Windows account/profile.' $prefsRaw
+    exit 1
+}}
+$detail = ($notes -join "`n").Trim()
+Write-Result $true 'Tailscale unattended mode enabled and verified (ForceDaemon=true).' $detail
 "#,
-        bin = bin.replace('\'', "''"),
-        flag = flag
-    );
+            bin = bin_escaped,
+            delayed_block = delayed_block,
+            watchdog_block = watchdog_block
+        )
+    } else {
+        format!(
+            r#"
+$out = & '{bin}' set --unattended=false 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) {{
+    Write-Result $false 'Failed to disable Tailscale unattended mode.' $out
+    exit 1
+}}
+Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+sc.exe config Tailscale start= auto 2>&1 | Out-Null
+$prefsRaw = & '{bin}' debug prefs 2>&1 | Out-String
+$stillOn = $false
+try {{
+    $sIdx = $prefsRaw.IndexOf('{{')
+    $eIdx = $prefsRaw.LastIndexOf('}}')
+    if ($sIdx -ge 0 -and $eIdx -gt $sIdx) {{
+        $prefs = $prefsRaw.Substring($sIdx, $eIdx - $sIdx + 1) | ConvertFrom-Json
+        if ($prefs.ForceDaemon -eq $true) {{ $stillOn = $true }}
+    }}
+}} catch {{ }}
+if ($stillOn) {{
+    Write-Result $false 'Tailscale unattended mode could not be cleared (ForceDaemon is still true).' $prefsRaw
+    exit 1
+}}
+Write-Result $true 'Tailscale unattended mode disabled and watchdog task removed.' $out
+"#,
+            bin = bin_escaped,
+            task = TAILSCALE_BOOT_WATCHDOG_TASK
+        )
+    };
     run_elevated_powershell(&script)
 }
 
@@ -1794,5 +1970,20 @@ Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)
     ?????????: 0x00000384
 ";
         assert_eq!(parse_powercfg_ac_minutes_from_output(zh_zero), Some(0));
+    }
+
+    #[test]
+    fn parses_sc_start_modes_accurately() {
+        let auto = "        START_TYPE         : 2   AUTO_START\n";
+        assert_eq!(parse_sc_start_mode(auto, None), "Auto");
+        assert_eq!(parse_sc_start_mode(auto, Some("    DelayedAutostart    REG_DWORD    0x1")), "DelayedAuto");
+        assert_eq!(parse_sc_start_mode(auto, Some("    DelayedAutostart    REG_DWORD    0x0")), "Auto");
+        let delayed = "        START_TYPE         : 2   AUTO_START  (DELAYED)\n";
+        assert_eq!(parse_sc_start_mode(delayed, None), "DelayedAuto");
+        let manual = "        START_TYPE         : 3   DEMAND_START\n";
+        assert_eq!(parse_sc_start_mode(manual, None), "Manual");
+        let disabled = "        START_TYPE         : 4   DISABLED\n";
+        assert_eq!(parse_sc_start_mode(disabled, None), "Disabled");
+        assert_eq!(parse_sc_start_mode("unexpected", None), "Unknown");
     }
 }
