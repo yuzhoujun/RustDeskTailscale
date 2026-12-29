@@ -102,16 +102,24 @@ async fn probe_remote_display_over_handle(
 
 struct WorkbenchHandler {
     disconnect_reason: Arc<std::sync::Mutex<Option<String>>>,
+    server_banner: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl WorkbenchHandler {
-    fn new() -> (Self, Arc<std::sync::Mutex<Option<String>>>) {
+    fn new() -> (
+        Self,
+        Arc<std::sync::Mutex<Option<String>>>,
+        Arc<std::sync::Mutex<Option<String>>>,
+    ) {
         let reason = Arc::new(std::sync::Mutex::new(None));
+        let banner = Arc::new(std::sync::Mutex::new(None));
         (
             Self {
                 disconnect_reason: reason.clone(),
+                server_banner: banner.clone(),
             },
             reason,
+            banner,
         )
     }
 }
@@ -125,6 +133,23 @@ impl client::Handler for WorkbenchHandler {
     ) -> Result<bool, Self::Error> {
         // Sessions run over the user's Tailscale WireGuard tailnet.
         Ok(true)
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        _names: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let raw = String::from_utf8_lossy(session.remote_sshid())
+            .trim()
+            .to_string();
+        if !raw.is_empty() {
+            if let Ok(mut guard) = self.server_banner.lock() {
+                *guard = Some(raw);
+            }
+        }
+        Ok(())
     }
 
     async fn disconnected(
@@ -197,6 +222,7 @@ struct ExternalWatchEntry {
 struct SshSessionEntry {
     host: String,
     handle: Arc<Handle<WorkbenchHandler>>,
+    jump_handles: Vec<Arc<Handle<WorkbenchHandler>>>,
     pty_tx: mpsc::UnboundedSender<PtyCmd>,
     sftp: Arc<Mutex<Option<SftpSession>>>,
     closed: Arc<AtomicBool>,
@@ -536,6 +562,8 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
         user: Option<String>,
         port: Option<u16>,
         identity_files: Vec<String>,
+        proxy_jump: Option<String>,
+        identities_only: bool,
     }
 
     let mut blocks: Vec<Block> = Vec::new();
@@ -577,6 +605,16 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
                 "user" => b.user = Some(val.to_string()),
                 "port" => b.port = val.parse::<u16>().ok(),
                 "identityfile" => b.identity_files.push(val.to_string()),
+                "proxyjump" => {
+                    let pj = val.trim_matches('"').trim_matches('\'').trim();
+                    if !pj.is_empty() && !pj.eq_ignore_ascii_case("none") {
+                        b.proxy_jump = Some(pj.to_string());
+                    }
+                }
+                "identitiesonly" => {
+                    let lv = val.trim().to_ascii_lowercase();
+                    b.identities_only = lv == "yes" || lv == "true";
+                }
                 _ => {}
             }
         }
@@ -616,6 +654,12 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
             if hint.matched_port.is_none() {
                 hint.matched_port = b.port;
             }
+            if hint.matched_proxy_jump.is_none() && b.proxy_jump.is_some() {
+                hint.matched_proxy_jump = b.proxy_jump.clone();
+            }
+            if b.identities_only {
+                hint.matched_identities_only = true;
+            }
             let first_expanded = b
                 .identity_files
                 .first()
@@ -627,6 +671,8 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
                 user: b.user.clone(),
                 port: b.port,
                 identity_file: first_expanded,
+                proxy_jump: b.proxy_jump.clone(),
+                identities_only: b.identities_only,
             });
             if let Some(ref u) = b.user {
                 let trimmed = u.trim();
@@ -653,6 +699,184 @@ pub(crate) fn parse_ssh_config_text(content: &str, host_ip: &str, hostname: &str
 
     hint.known_users.extend(other_users);
     hint
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedJumpSpec {
+    pub session_id: Option<String>,
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+pub(crate) fn parse_proxy_jump_spec(spec: &str) -> Vec<ParsedJumpSpec> {
+    let mut out = Vec::new();
+    for raw_hop in spec.split(',') {
+        let trimmed = raw_hop.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("session:")
+            .or_else(|| trimmed.strip_prefix("SESSION:"))
+        {
+            let sid = rest.trim();
+            if !sid.is_empty() {
+                out.push(ParsedJumpSpec {
+                    session_id: Some(sid.to_string()),
+                    user: None,
+                    host: String::new(),
+                    port: None,
+                });
+            }
+            continue;
+        }
+
+        let (user, host_port) = if let Some((u, hp)) = trimmed.rsplit_once('@') {
+            let ut = u.trim();
+            (
+                if ut.is_empty() {
+                    None
+                } else {
+                    Some(ut.to_string())
+                },
+                hp.trim(),
+            )
+        } else {
+            (None, trimmed)
+        };
+
+        if host_port.is_empty() {
+            continue;
+        }
+
+        let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+            if let Some((ip6, after)) = rest.split_once(']') {
+                let p = after
+                    .strip_prefix(':')
+                    .and_then(|ps| ps.trim().parse::<u16>().ok());
+                (ip6.trim().to_string(), p)
+            } else {
+                (host_port.to_string(), None)
+            }
+        } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
+            if !h.contains(':') {
+                if let Ok(p) = p_str.trim().parse::<u16>() {
+                    (h.trim().to_string(), Some(p))
+                } else {
+                    (host_port.to_string(), None)
+                }
+            } else {
+                (host_port.to_string(), None)
+            }
+        } else {
+            (host_port.to_string(), None)
+        };
+
+        if !host.is_empty() {
+            out.push(ParsedJumpSpec {
+                session_id: None,
+                user,
+                host,
+                port,
+            });
+        }
+    }
+    out
+}
+
+pub fn resolve_ssh_config_alias(raw_config: &str, alias: &str) -> Option<SshConfigCandidate> {
+    let target = alias.trim().to_ascii_lowercase();
+    if target.is_empty() || target == "*" {
+        return None;
+    }
+
+    #[derive(Default)]
+    struct Block {
+        patterns: Vec<String>,
+        host_name: Option<String>,
+        user: Option<String>,
+        port: Option<u16>,
+        identity_file: Option<String>,
+        proxy_jump: Option<String>,
+        identities_only: bool,
+    }
+
+    let mut current: Option<Block> = None;
+    let mut blocks: Vec<Block> = Vec::new();
+    for line in raw_config.lines() {
+        let stripped = line.split('#').next().unwrap_or("").trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let mut parts = stripped.splitn(2, |c: char| c.is_whitespace() || c == '=');
+        let (Some(k_raw), Some(v_raw)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let key = k_raw.trim().to_ascii_lowercase();
+        let val = v_raw.trim();
+        if key == "host" {
+            if let Some(b) = current.take() {
+                blocks.push(b);
+            }
+            current = Some(Block {
+                patterns: val.split_whitespace().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            });
+            continue;
+        }
+        if let Some(ref mut b) = current {
+            match key.as_str() {
+                "hostname" => b.host_name = Some(val.to_string()),
+                "user" => b.user = Some(val.to_string()),
+                "port" => b.port = val.parse::<u16>().ok(),
+                "identityfile" if b.identity_file.is_none() => {
+                    b.identity_file = Some(expand_tilde(val).to_string_lossy().to_string());
+                }
+                "proxyjump" => {
+                    let pj = val.trim_matches('"').trim_matches('\'').trim();
+                    if !pj.is_empty() && !pj.eq_ignore_ascii_case("none") {
+                        b.proxy_jump = Some(pj.to_string());
+                    }
+                }
+                "identitiesonly" => {
+                    let lv = val.trim().to_ascii_lowercase();
+                    b.identities_only = lv == "yes" || lv == "true";
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(b) = current {
+        blocks.push(b);
+    }
+
+    for b in blocks {
+        if b.patterns.iter().any(|p| p == "*") {
+            continue;
+        }
+        if b.patterns
+            .iter()
+            .any(|p| p.trim().eq_ignore_ascii_case(&target))
+        {
+            return Some(SshConfigCandidate {
+                alias: b.patterns.first().cloned().unwrap_or_default(),
+                host_name: b.host_name,
+                user: b.user,
+                port: b.port,
+                identity_file: b.identity_file,
+                proxy_jump: b.proxy_jump,
+                identities_only: b.identities_only,
+            });
+        }
+    }
+    None
+}
+
+pub fn read_ssh_config_alias(alias: &str) -> Option<SshConfigCandidate> {
+    let home = dirs::home_dir()?;
+    let raw = fs::read_to_string(home.join(".ssh").join("config")).ok()?;
+    resolve_ssh_config_alias(&raw, alias)
 }
 
 pub fn get_ssh_config_hint(host_ip: &str, hostname: &str) -> SshConfigHint {
@@ -954,6 +1178,165 @@ fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
     candidate
 }
 
+fn format_auth_failure_diagnostic(
+    hop_prefix: Option<&str>,
+    base_err: &str,
+    server_banner: &Arc<std::sync::Mutex<Option<String>>>,
+    allowed_methods: Option<&str>,
+) -> String {
+    let mut parts = vec![base_err.to_string()];
+    if let Some(banner) = server_banner.lock().ok().and_then(|g| g.clone()) {
+        if !banner.trim().is_empty() {
+            parts.push(format!("[Server Banner: {}]", banner.trim()));
+        }
+    }
+    if let Some(methods) = allowed_methods.filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("[Allowed auth methods: {}]", methods.trim()));
+    }
+    let body = parts.join(" ");
+    match hop_prefix {
+        Some(prefix) => format!("{}: {}", prefix, body),
+        None => body,
+    }
+}
+
+fn format_remaining_methods(res: &russh::client::AuthResult) -> Option<String> {
+    match res {
+        russh::client::AuthResult::Failure {
+            remaining_methods, ..
+        } => {
+            let list: Vec<&str> = remaining_methods.iter().map(|m| m.into()).collect();
+            if list.is_empty() {
+                None
+            } else {
+                Some(list.join(", "))
+            }
+        }
+        russh::client::AuthResult::Success => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn authenticate_ssh_handle(
+    handle: &mut Handle<WorkbenchHandler>,
+    host: &str,
+    port: u16,
+    label_hint: &str,
+    username: &str,
+    auth_mode: &str,
+    key_path: Option<&str>,
+    key_passphrase: Option<&str>,
+    password: Option<&str>,
+    identities_only: bool,
+    server_banner: &Arc<std::sync::Mutex<Option<String>>>,
+    hop_prefix: Option<&str>,
+) -> Result<(), String> {
+    let mut authenticated = false;
+    let mut last_auth_err = String::new();
+    let mut allowed_methods: Option<String> = None;
+    let mode = auth_mode.trim().to_ascii_lowercase();
+    let eff_mode = if mode.is_empty() { "auto" } else { mode.as_str() };
+
+    if eff_mode == "key" || eff_mode == "auto" {
+        let mut key_paths = Vec::new();
+        let mut explicit_key_given = false;
+        if let Some(kp) = key_path.map(str::trim).filter(|s| !s.is_empty()) {
+            explicit_key_given = true;
+            let p = expand_tilde(kp);
+            if p.is_file() {
+                key_paths.push(p);
+            } else if eff_mode == "key" {
+                let err = format_auth_failure_diagnostic(
+                    hop_prefix,
+                    &format!("Private key file not found: {}", kp),
+                    server_banner,
+                    None,
+                );
+                crate::diag_log::warn("ssh", format!("Key missing ({}:{}): {}", host, port, kp));
+                return Err(err);
+            }
+        }
+        if key_paths.is_empty() && !(identities_only && explicit_key_given) {
+            let hint = get_ssh_config_hint(host, label_hint);
+            for p in hint.identity_files {
+                key_paths.push(PathBuf::from(p));
+            }
+        }
+
+        let passphrase = key_passphrase.filter(|s| !s.is_empty());
+
+        for kp in key_paths {
+            match load_secret_key(&kp, passphrase) {
+                Ok(key) => {
+                    let alg = if key.algorithm().is_rsa() {
+                        handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+                    } else {
+                        None
+                    };
+                    let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), alg);
+                    match handle.authenticate_publickey(username, key_with_alg).await {
+                        Ok(res) if res.success() => {
+                            authenticated = true;
+                            break;
+                        }
+                        Ok(res) => {
+                            if let Some(ms) = format_remaining_methods(&res) {
+                                allowed_methods = Some(ms);
+                            }
+                            last_auth_err = format!("Key rejected by server: {}", kp.display());
+                        }
+                        Err(e) => {
+                            last_auth_err = format!("Public key auth error: {}", e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_auth_err = format!("Failed to load key {}: {}", kp.display(), e);
+                }
+            }
+        }
+    }
+
+    if !authenticated && (eff_mode == "password" || eff_mode == "auto") {
+        if let Some(pwd) = password.filter(|s| !s.is_empty()) {
+            match handle.authenticate_password(username, pwd).await {
+                Ok(res) if res.success() => {
+                    authenticated = true;
+                }
+                Ok(res) => {
+                    if let Some(ms) = format_remaining_methods(&res) {
+                        allowed_methods = Some(ms);
+                    }
+                    last_auth_err = "Password authentication rejected.".to_string();
+                }
+                Err(e) => {
+                    last_auth_err = format!("Password auth error: {}", e);
+                }
+            }
+        }
+    }
+
+    if !authenticated {
+        let base = if last_auth_err.is_empty() {
+            "Authentication failed: provide a valid password or SSH private key.".to_string()
+        } else {
+            format!("Authentication failed: {}", last_auth_err)
+        };
+        let full = format_auth_failure_diagnostic(
+            hop_prefix,
+            &base,
+            server_banner,
+            allowed_methods.as_deref(),
+        );
+        crate::diag_log::warn(
+            "ssh",
+            format!("Auth failed ({}:{}): {}", host, port, full),
+        );
+        return Err(full);
+    }
+    Ok(())
+}
+
 impl SshManager {
     pub async fn connect(
         &self,
@@ -964,6 +1347,9 @@ impl SshManager {
         let username = req.username.trim().to_string();
         if host.is_empty() || username.is_empty() || req.port == 0 {
             return Err("Host, port, and username are required.".to_string());
+        }
+        if req.jump_hops.len() > 5 {
+            return Err("ProxyJump chain exceeds maximum supported depth (5 hops).".to_string());
         }
 
         let app_cfg = crate::config::load_config();
@@ -978,104 +1364,110 @@ impl SshManager {
             cfg.keepalive_interval = None;
             None
         };
+        let cfg_arc = Arc::new(cfg);
 
-        let (handler, disconnect_reason) = WorkbenchHandler::new();
-        let stream = connect_tcp_with_keepalive(&host, req.port, keepalive_secs_opt).await?;
-        let mut handle = tokio::time::timeout(
-            Duration::from_secs(12),
-            client::connect_stream(Arc::new(cfg), stream, handler),
-        )
-        .await
-        .map_err(|_| format!("SSH handshake to {}:{} timed out.", host, req.port))?
-        .map_err(|e| format!("SSH connect failed: {}", e))?;
-
-        let mut authenticated = false;
-        let mut last_auth_err = String::new();
-        let auth_mode = req.auth_type.trim().to_ascii_lowercase();
-
-        if auth_mode == "key" || auth_mode == "auto" {
-            let mut key_paths = Vec::new();
-            if let Some(ref kp) = req.key_path {
-                let p = expand_tilde(kp);
-                if p.is_file() {
-                    key_paths.push(p);
-                } else if auth_mode == "key" {
-                    return Err(format!("Private key file not found: {}", kp));
-                }
-            }
-            if key_paths.is_empty() {
-                let hint = get_ssh_config_hint(&host, req.label.as_deref().unwrap_or(""));
-                for p in hint.identity_files {
-                    key_paths.push(PathBuf::from(p));
-                }
-            }
-
-            let passphrase = req
-                .key_passphrase
-                .as_deref()
-                .filter(|s| !s.is_empty());
-
-            for key_path in key_paths {
-                match load_secret_key(&key_path, passphrase) {
-                    Ok(key) => {
-                        let alg = if key.algorithm().is_rsa() {
-                            handle.best_supported_rsa_hash().await.ok().flatten().flatten()
-                        } else {
-                            None
-                        };
-                        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), alg);
-                        match handle.authenticate_publickey(&username, key_with_alg).await {
-                            Ok(res) if res.success() => {
-                                authenticated = true;
-                                break;
-                            }
-                            Ok(_) => {
-                                last_auth_err = format!(
-                                    "Key rejected by server: {}",
-                                    key_path.display()
-                                );
-                            }
-                            Err(e) => {
-                                last_auth_err = format!("Public key auth error: {}", e);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        last_auth_err = format!(
-                            "Failed to load key {}: {}",
-                            key_path.display(),
-                            e
-                        );
-                    }
-                }
-            }
-        }
-
-        if !authenticated && (auth_mode == "password" || auth_mode == "auto") {
-            if let Some(ref pwd) = req.password {
-                if !pwd.is_empty() {
-                    match handle.authenticate_password(&username, pwd).await {
-                        Ok(res) if res.success() => {
-                            authenticated = true;
-                        }
-                        Ok(_) => {
-                            last_auth_err = "Password authentication rejected.".to_string();
-                        }
-                        Err(e) => {
-                            last_auth_err = format!("Password auth error: {}", e);
-                        }
-                    }
-                }
-            }
-        }
-
-        if !authenticated {
-            return Err(if last_auth_err.is_empty() {
-                "Authentication failed: provide a valid password or SSH private key.".to_string()
+        // Establish optional native ProxyJump chain via `channel_open_direct_tcpip` -> `connect_stream`.
+        let mut jump_handles: Vec<Arc<Handle<WorkbenchHandler>>> = Vec::new();
+        for (idx, hop) in req.jump_hops.iter().enumerate() {
+            let hop_host = hop.host.trim();
+            let hop_port = if hop.port == 0 { 22 } else { hop.port };
+            let hop_user = if hop.username.trim().is_empty() {
+                username.as_str()
             } else {
-                format!("Authentication failed: {}", last_auth_err)
-            });
+                hop.username.trim()
+            };
+            if hop_host.is_empty() {
+                return Err(format!("Jump hop #{} has an empty host.", idx + 1));
+            }
+            let hop_prefix = format!("Jump hop #{} ({}:{})", idx + 1, hop_host, hop_port);
+            let (hop_handler, _, hop_banner) = WorkbenchHandler::new();
+            let mut hop_handle = if let Some(prev) = jump_handles.last() {
+                let ch = tokio::time::timeout(
+                    Duration::from_secs(12),
+                    prev.channel_open_direct_tcpip(hop_host, u32::from(hop_port), "127.0.0.1", 0),
+                )
+                .await
+                .map_err(|_| format!("{}: direct-tcpip channel timed out.", hop_prefix))?
+                .map_err(|e| format!("{}: direct-tcpip failed: {}", hop_prefix, e))?;
+                tokio::time::timeout(
+                    Duration::from_secs(12),
+                    client::connect_stream(cfg_arc.clone(), ch.into_stream(), hop_handler),
+                )
+                .await
+                .map_err(|_| format!("{}: SSH handshake timed out.", hop_prefix))?
+                .map_err(|e| format!("{}: SSH connect failed: {}", hop_prefix, e))?
+            } else {
+                let stream =
+                    connect_tcp_with_keepalive(hop_host, hop_port, keepalive_secs_opt).await?;
+                tokio::time::timeout(
+                    Duration::from_secs(12),
+                    client::connect_stream(cfg_arc.clone(), stream, hop_handler),
+                )
+                .await
+                .map_err(|_| format!("{}: SSH handshake timed out.", hop_prefix))?
+                .map_err(|e| format!("{}: SSH connect failed: {}", hop_prefix, e))?
+            };
+
+            authenticate_ssh_handle(
+                &mut hop_handle,
+                hop_host,
+                hop_port,
+                hop_host,
+                hop_user,
+                &hop.auth_type,
+                hop.key_path.as_deref(),
+                hop.key_passphrase.as_deref(),
+                hop.password.as_deref(),
+                hop.identities_only,
+                &hop_banner,
+                Some(&hop_prefix),
+            )
+            .await?;
+            jump_handles.push(Arc::new(hop_handle));
         }
+
+        let (handler, disconnect_reason, server_banner) = WorkbenchHandler::new();
+        let mut handle = if let Some(last_jump) = jump_handles.last() {
+            let ch = tokio::time::timeout(
+                Duration::from_secs(12),
+                last_jump.channel_open_direct_tcpip(&host, u32::from(req.port), "127.0.0.1", 0),
+            )
+            .await
+            .map_err(|_| format!("ProxyJump to {}:{} timed out.", host, req.port))?
+            .map_err(|e| format!("ProxyJump direct-tcpip to {}:{} failed: {}", host, req.port, e))?;
+            tokio::time::timeout(
+                Duration::from_secs(12),
+                client::connect_stream(cfg_arc.clone(), ch.into_stream(), handler),
+            )
+            .await
+            .map_err(|_| format!("SSH handshake to {}:{} via ProxyJump timed out.", host, req.port))?
+            .map_err(|e| format!("SSH connect via ProxyJump failed: {}", e))?
+        } else {
+            let stream = connect_tcp_with_keepalive(&host, req.port, keepalive_secs_opt).await?;
+            tokio::time::timeout(
+                Duration::from_secs(12),
+                client::connect_stream(cfg_arc.clone(), stream, handler),
+            )
+            .await
+            .map_err(|_| format!("SSH handshake to {}:{} timed out.", host, req.port))?
+            .map_err(|e| format!("SSH connect failed: {}", e))?
+        };
+
+        authenticate_ssh_handle(
+            &mut handle,
+            &host,
+            req.port,
+            req.label.as_deref().unwrap_or(""),
+            &username,
+            &req.auth_type,
+            req.key_path.as_deref(),
+            req.key_passphrase.as_deref(),
+            req.password.as_deref(),
+            req.identities_only,
+            &server_banner,
+            None,
+        )
+        .await?;
 
         let cols = req.cols.clamp(20, 400);
         let rows = req.rows.clamp(5, 200);
@@ -1173,6 +1565,7 @@ impl SshManager {
         let entry = Arc::new(SshSessionEntry {
             host: host.clone(),
             handle: handle.clone(),
+            jump_handles: jump_handles.clone(),
             pty_tx,
             sftp: sftp_arc,
             closed: closed.clone(),
@@ -1189,6 +1582,7 @@ impl SshManager {
         // streams continuous downlink output, preventing unilateral idle-timeout drops.
         if let Some(secs) = keepalive_secs_opt {
             let handle_ka = handle.clone();
+            let jump_ka = jump_handles.clone();
             let closed_ka = closed.clone();
             let reason_ka = disconnect_reason.clone();
             tokio::spawn(async move {
@@ -1201,6 +1595,9 @@ impl SshManager {
                     ticker.tick().await;
                     if closed_ka.load(Ordering::SeqCst) {
                         break;
+                    }
+                    for jh in &jump_ka {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), jh.send_ping()).await;
                     }
                     match tokio::time::timeout(ping_timeout, handle_ka.send_ping()).await {
                         Ok(Ok(())) => {
@@ -1414,7 +1811,7 @@ impl SshManager {
 
         let cfg = client::Config::default();
         let addr = (host.as_str(), req.port);
-        let (probe_handler, _) = WorkbenchHandler::new();
+        let (probe_handler, _, _) = WorkbenchHandler::new();
         let Ok(Ok(mut handle)) = tokio::time::timeout(
             Duration::from_secs(5),
             client::connect(Arc::new(cfg), addr, probe_handler),
@@ -1575,6 +1972,11 @@ impl SshManager {
                 .handle
                 .disconnect(russh::Disconnect::ByApplication, "Closed", "en")
                 .await;
+            for jh in e.jump_handles.iter().rev() {
+                let _ = jh
+                    .disconnect(russh::Disconnect::ByApplication, "Closed", "en")
+                    .await;
+            }
         }
         Ok(())
     }
@@ -1609,6 +2011,11 @@ impl SshManager {
                 .handle
                 .disconnect(russh::Disconnect::ByApplication, "App exit", "en")
                 .await;
+            for jh in e.jump_handles.iter().rev() {
+                let _ = jh
+                    .disconnect(russh::Disconnect::ByApplication, "App exit", "en")
+                    .await;
+            }
         }
     }
 
@@ -3163,6 +3570,65 @@ Host other-box
 
         assert!(decode_preview_text(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00").is_err());
         assert!(decode_preview_text(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").is_err());
+    }
+
+    #[test]
+    fn parses_proxy_jump_and_identities_only_from_ssh_config() {
+        let cfg = r#"
+Host bastion
+    HostName 198.51.100.10
+    User alice
+    Port 2222
+    IdentityFile ~/.ssh/id_bastion
+
+Host hpc-target
+    HostName 127.0.0.1
+    User bob
+    Port 22022
+    ProxyJump bastion
+    IdentityFile ~/.ssh/id_hpc
+    IdentitiesOnly yes
+
+Host multi-hop
+    HostName 10.0.0.5
+    User carol
+    ProxyJump alice@jump1:2201,jump2
+"#;
+        let hint = parse_ssh_config_text(cfg, "", "hpc-target");
+        assert_eq!(hint.matched_proxy_jump.as_deref(), Some("bastion"));
+        assert!(hint.matched_identities_only);
+        assert_eq!(hint.candidates.len(), 1);
+        assert_eq!(hint.candidates[0].proxy_jump.as_deref(), Some("bastion"));
+        assert!(hint.candidates[0].identities_only);
+
+        let multi = parse_ssh_config_text(cfg, "", "multi-hop");
+        assert_eq!(multi.matched_proxy_jump.as_deref(), Some("alice@jump1:2201,jump2"));
+
+        let alias = resolve_ssh_config_alias(cfg, "BASTION").unwrap();
+        assert_eq!(alias.host_name.as_deref(), Some("198.51.100.10"));
+        assert_eq!(alias.user.as_deref(), Some("alice"));
+        assert_eq!(alias.port, Some(2222));
+        assert!(alias.proxy_jump.is_none());
+    }
+
+    #[test]
+    fn parses_proxy_jump_specs() {
+        assert_eq!(parse_proxy_jump_spec("none"), Vec::<ParsedJumpSpec>::new());
+        let h1 = parse_proxy_jump_spec("bastion");
+        assert_eq!(h1.len(), 1);
+        assert_eq!(h1[0].host, "bastion");
+        assert_eq!(h1[0].port, None);
+        assert_eq!(h1[0].user, None);
+
+        let h2 = parse_proxy_jump_spec("alice@198.51.100.10:2222, bob@[2001:db8::1]:2200, session:sess-42");
+        assert_eq!(h2.len(), 3);
+        assert_eq!(h2[0].user.as_deref(), Some("alice"));
+        assert_eq!(h2[0].host, "198.51.100.10");
+        assert_eq!(h2[0].port, Some(2222));
+        assert_eq!(h2[1].user.as_deref(), Some("bob"));
+        assert_eq!(h2[1].host, "2001:db8::1");
+        assert_eq!(h2[1].port, Some(2200));
+        assert_eq!(h2[2].session_id.as_deref(), Some("sess-42"));
     }
 }
 

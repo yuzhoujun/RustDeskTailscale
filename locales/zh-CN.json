@@ -4,7 +4,7 @@
     "name": "Chinese (Simplified)",
     "nativeName": "简体中文",
     "shortCode": "简",
-    "version": "0.6.5",
+    "version": "0.6.6-beta.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -850,5 +850,22 @@
   "wizard.step1.btn_unattended_disable": "关闭无人值守",
   "wizard.step4.check_unattended": "开机无人值守与服务自启（Windows）",
   "wizard.step4.check_key_expiry": "Tailscale 节点密钥",
-  "msg.login_unattended_hint": "Tailscale 已登录！建议在向导第 1 步点击「一键开启无人值守加固」，确保重启停在登录页也可远控。"
+  "msg.login_unattended_hint": "Tailscale 已登录！建议在向导第 1 步点击「一键开启无人值守加固」，确保重启停在登录页也可远控。",
+  "term.proxy_jump": "跳板机（ProxyJump，可选）",
+  "term.proxy_jump_placeholder": "例如 bastion、user@host:2222 或 jump1,jump2",
+  "term.proxy_jump_picker_none": "— 快速插入已有跳板主机 —",
+  "term.proxy_jump_hint": "支持 ~/.ssh/config 别名、多级逗号分隔跳板链及已保存 SSH 会话，完整保留 SFTP/编辑/监控。",
+  "term.proxy_jump_badge": "经 {jump}",
+  "term.identities_only": "仅使用指定私钥（IdentitiesOnly）",
+  "term.tunnels_templates_title": "持久化隧道模板",
+  "term.tunnels_templates_empty": "暂无持久化模板（需先保存该 SSH 会话）",
+  "term.tunnels_save_template": "保存为持久化模板（连接/重连自动开启）",
+  "term.tunnels_auto_start": "自动开启",
+  "term.tunnels_template_saved": "已保存为持久化隧道模板",
+  "term.tunnels_template_removed": "已删除持久化隧道模板",
+  "term.tunnels_auto_started": "已自动恢复 {count} 条端口转发隧道",
+  "term.fallback_entry": "备用 SSH 入口（可选）",
+  "term.fallback_none": "无备用入口",
+  "term.btn_try_fallback": "切换备用入口：{label}",
+  "term.fallback_switching": "正在切换到备用 SSH 入口..."
 }

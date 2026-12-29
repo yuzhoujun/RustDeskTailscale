@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.5",
+    "version": "0.6.6-beta.1",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",
@@ -850,5 +850,22 @@
   "wizard.step1.btn_unattended_disable": "Disable Unattended",
   "wizard.step4.check_unattended": "Pre-login Unattended & Service Start (Windows)",
   "wizard.step4.check_key_expiry": "Tailscale Node Key",
-  "msg.login_unattended_hint": "Tailscale signed in! Consider enabling Unattended Hardening in Step 1 so this PC stays reachable at the login screen after reboot."
+  "msg.login_unattended_hint": "Tailscale signed in! Consider enabling Unattended Hardening in Step 1 so this PC stays reachable at the login screen after reboot.",
+  "term.proxy_jump": "Jump Host (ProxyJump, optional)",
+  "term.proxy_jump_placeholder": "e.g. bastion, user@host:2222, or jump1,jump2",
+  "term.proxy_jump_picker_none": "— Quick-pick a jump host —",
+  "term.proxy_jump_hint": "Supports ~/.ssh/config aliases, comma-separated chains, and saved SSH sessions with full SFTP/editor/monitor.",
+  "term.proxy_jump_badge": "via {jump}",
+  "term.identities_only": "Use specified key only (IdentitiesOnly)",
+  "term.tunnels_templates_title": "Persistent Tunnel Templates",
+  "term.tunnels_templates_empty": "No saved templates (save this SSH session first)",
+  "term.tunnels_save_template": "Save as persistent template (auto-start on connect/reconnect)",
+  "term.tunnels_auto_start": "Auto-start",
+  "term.tunnels_template_saved": "Saved persistent tunnel template",
+  "term.tunnels_template_removed": "Removed persistent tunnel template",
+  "term.tunnels_auto_started": "Auto-started {count} tunnel(s)",
+  "term.fallback_entry": "Fallback SSH Entry (optional)",
+  "term.fallback_none": "None",
+  "term.btn_try_fallback": "Try Fallback: {label}",
+  "term.fallback_switching": "Switching to fallback SSH entry..."
 }

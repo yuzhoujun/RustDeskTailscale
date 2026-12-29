@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6-beta.1-win-linux] - 2026-12-29
+
+### Added
+- **Native Multi-Hop `ProxyJump` SSH Chaining** (#3): Added `SshJumpHop` and `jump_handles` chaining via `russh` `channel_open_direct_tcpip` -> `connect_stream` (up to 5 hops, cycle-guarded, with periodic keepalive pings across jump hops). Supports `session:<id>`, `~/.ssh/config` aliases, saved SSH sessions, Tailscale peer hostnames, and raw `user@host:port` / `[ipv6]:port` specs while keeping PTY, SFTP, remote editor, monitor, and tunnels fully transparent.
+- **`~/.ssh/config` `ProxyJump` & `IdentitiesOnly` Parsing** (#3): Extended `parse_ssh_config_text` and added `resolve_ssh_config_alias` / `parse_proxy_jump_spec`; selecting a config candidate prefills `ProxyJump` and `IdentitiesOnly`, and `IdentitiesOnly` prevents fallback scanning of unrelated local keys when an explicit key is set.
+- **Persistent Tunnel Templates & Auto-Restore** (#3): Added `TunnelTemplate` storage on `SavedSession` with UI controls in the Tunnels modal to save templates, toggle `Auto-start`, and delete templates; templates (and runtime tunnels) automatically start on connect and restore on reconnect.
+- **Fallback SSH Entry One-Click Switch** (#3): Added `fallbackSessionId` selector when editing saved SSH entries, displaying a one-click **Try Fallback** button in the connect modal error banner when a primary SSH entry fails.
+- **SSH Auth Failure Diagnostics (Banner & Allowed Methods)** (#3): Captured remote SSH server identification (`kex_done` -> `session.remote_sshid()`) and server-advertised `remaining_methods` from `AuthResult::Failure`, appending `[Server Banner: ...]` and `[Allowed auth methods: ...]` to auth errors and `diag_log`.
+
 ## [0.6.5] - 2026-12-29
 
 Cross-platform stable release rolling up `v0.6.5-beta.1-win-linux`, closing Issues #1, #2, and #4 (prerelease entry preserved below).

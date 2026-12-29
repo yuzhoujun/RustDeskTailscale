@@ -272,18 +272,44 @@ export interface PeerProbeResult {
   sshOpen: boolean;
 }
 
+export interface SshJumpHop {
+  host: string;
+  port: number;
+  username?: string;
+  authType?: string;
+  password?: string | null;
+  keyPath?: string | null;
+  keyPassphrase?: string | null;
+  credentialId?: string | null;
+  deviceKeyId?: string | null;
+  identitiesOnly?: boolean;
+}
+
+export interface TunnelTemplate {
+  id: string;
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  label: string;
+  autoStart: boolean;
+}
+
 export interface SshConfigCandidate {
   alias: string;
   hostName: string | null;
   user: string | null;
   port: number | null;
   identityFile: string | null;
+  proxyJump?: string | null;
+  identitiesOnly?: boolean;
 }
 
 export interface SshConfigHint {
   matchedUser: string | null;
   matchedPort: number | null;
   matchedKey: string | null;
+  matchedProxyJump?: string | null;
+  matchedIdentitiesOnly?: boolean;
   identityFiles: string[];
   candidates?: SshConfigCandidate[];
   knownUsers?: string[];
@@ -299,6 +325,10 @@ export interface SshConnectRequest {
   keyPassphrase?: string | null;
   credentialId?: string | null;
   deviceKeyId?: string | null;
+  identitiesOnly?: boolean;
+  proxyJump?: string | null;
+  jumpHops?: SshJumpHop[];
+  savedSessionId?: string | null;
   cols: number;
   rows: number;
   label?: string | null;
@@ -462,6 +492,10 @@ export interface SavedSession {
   linkedHost?: string | null;
   startupShell?: string | null;
   osHint?: string | null;
+  proxyJump?: string | null;
+  identitiesOnly?: boolean;
+  tunnelTemplates?: TunnelTemplate[];
+  fallbackSessionId?: string | null;
   updatedAt: number;
 }
 

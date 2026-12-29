@@ -880,6 +880,167 @@ pub fn list_local_ssh_keys() -> Vec<String> {
     ssh_workbench::list_local_ssh_keys()
 }
 
+fn resolve_proxy_jump_recursive(
+    spec: &str,
+    default_user: &str,
+    sessions: &[SavedSession],
+    peers: &[PeerInfo],
+    visited: &mut HashSet<String>,
+    out: &mut Vec<crate::models::SshJumpHop>,
+) -> Result<(), String> {
+    let parsed = ssh_workbench::parse_proxy_jump_spec(spec);
+    for item in parsed {
+        if out.len() >= 5 {
+            return Err("ProxyJump chain exceeds maximum supported depth (5 hops).".to_string());
+        }
+        let visit_key = if let Some(ref sid) = item.session_id {
+            format!("session:{}", sid.to_ascii_lowercase())
+        } else {
+            format!("host:{}", item.host.to_ascii_lowercase())
+        };
+        if !visited.insert(visit_key.clone()) {
+            return Err(format!("Detected cyclic ProxyJump reference: {}", visit_key));
+        }
+
+        // 1. Explicit saved session reference (`session:<id>`)
+        if let Some(ref sid) = item.session_id {
+            let sess = sessions
+                .iter()
+                .find(|s| s.id == *sid && s.protocol.eq_ignore_ascii_case("ssh"))
+                .ok_or_else(|| format!("ProxyJump saved session not found: {}", sid))?;
+            if let Some(ref nested) = sess.proxy_jump.as_deref().filter(|s| !s.trim().is_empty()) {
+                resolve_proxy_jump_recursive(
+                    nested,
+                    if sess.username.trim().is_empty() {
+                        default_user
+                    } else {
+                        &sess.username
+                    },
+                    sessions,
+                    peers,
+                    visited,
+                    out,
+                )?;
+            }
+            out.push(crate::models::SshJumpHop {
+                host: sess.host.clone(),
+                port: if sess.port == 0 { 22 } else { sess.port },
+                username: if sess.username.trim().is_empty() {
+                    default_user.to_string()
+                } else {
+                    sess.username.clone()
+                },
+                auth_type: if sess.auth_type.trim().is_empty() {
+                    if sess.device_key_id.is_some() {
+                        "key".to_string()
+                    } else if sess.credential_id.is_some() {
+                        "password".to_string()
+                    } else {
+                        "auto".to_string()
+                    }
+                } else {
+                    sess.auth_type.clone()
+                },
+                credential_id: sess.credential_id.clone(),
+                device_key_id: sess.device_key_id.clone(),
+                identities_only: sess.identities_only,
+                ..Default::default()
+            });
+            visited.remove(&visit_key);
+            continue;
+        }
+
+        // 2. ~/.ssh/config alias match
+        if let Some(cand) = ssh_workbench::read_ssh_config_alias(&item.host) {
+            let eff_user = item
+                .user
+                .clone()
+                .or(cand.user)
+                .unwrap_or_else(|| default_user.to_string());
+            if let Some(ref nested) = cand.proxy_jump.as_deref().filter(|s| !s.trim().is_empty()) {
+                resolve_proxy_jump_recursive(nested, &eff_user, sessions, peers, visited, out)?;
+            }
+            let eff_host = cand
+                .host_name
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or_else(|| item.host.clone());
+            let eff_port = item.port.or(cand.port).unwrap_or(22);
+            out.push(crate::models::SshJumpHop {
+                host: eff_host,
+                port: eff_port,
+                username: eff_user,
+                auth_type: if cand.identity_file.is_some() {
+                    "key".to_string()
+                } else {
+                    "auto".to_string()
+                },
+                key_path: cand.identity_file,
+                identities_only: cand.identities_only,
+                ..Default::default()
+            });
+            visited.remove(&visit_key);
+            continue;
+        }
+
+        // 3. Saved vault SSH session match by hostname / label / host
+        let low = item.host.to_ascii_lowercase();
+        if let Some(sess) = sessions.iter().find(|s| {
+            s.protocol.eq_ignore_ascii_case("ssh")
+                && (s.hostname.trim().eq_ignore_ascii_case(&low)
+                    || s.label.trim().eq_ignore_ascii_case(&low)
+                    || s.host.trim().eq_ignore_ascii_case(&low))
+        }) {
+            let eff_user = item
+                .user
+                .clone()
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| {
+                    if sess.username.trim().is_empty() {
+                        default_user.to_string()
+                    } else {
+                        sess.username.clone()
+                    }
+                });
+            if let Some(ref nested) = sess.proxy_jump.as_deref().filter(|s| !s.trim().is_empty()) {
+                resolve_proxy_jump_recursive(nested, &eff_user, sessions, peers, visited, out)?;
+            }
+            out.push(crate::models::SshJumpHop {
+                host: sess.host.clone(),
+                port: item.port.unwrap_or(if sess.port == 0 { 22 } else { sess.port }),
+                username: eff_user,
+                auth_type: if sess.auth_type.trim().is_empty() {
+                    "auto".to_string()
+                } else {
+                    sess.auth_type.clone()
+                },
+                credential_id: sess.credential_id.clone(),
+                device_key_id: sess.device_key_id.clone(),
+                identities_only: sess.identities_only,
+                ..Default::default()
+            });
+            visited.remove(&visit_key);
+            continue;
+        }
+
+        // 4. Tailscale peer IP match by hostname
+        let resolved_host = peers
+            .iter()
+            .find(|p| p.hostname.eq_ignore_ascii_case(&item.host))
+            .map(|p| p.tailscale_ip.clone())
+            .unwrap_or_else(|| item.host.clone());
+
+        out.push(crate::models::SshJumpHop {
+            host: resolved_host,
+            port: item.port.unwrap_or(22),
+            username: item.user.unwrap_or_else(|| default_user.to_string()),
+            auth_type: "auto".to_string(),
+            ..Default::default()
+        });
+        visited.remove(&visit_key);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn ssh_connect(
     app: AppHandle,
@@ -900,11 +1061,67 @@ pub async fn ssh_connect(
             req.key_passphrase = pp;
         }
     }
+
+    if req.jump_hops.is_empty() {
+        if let Some(pj) = req.proxy_jump.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let sessions = state
+                .vault
+                .snapshot()
+                .map(|snap| snap.sessions)
+                .unwrap_or_default();
+            let peers = state
+                .cached_peers
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let mut visited = HashSet::new();
+            let mut resolved_hops = Vec::new();
+            resolve_proxy_jump_recursive(
+                pj,
+                &req.username,
+                &sessions,
+                &peers,
+                &mut visited,
+                &mut resolved_hops,
+            )?;
+            req.jump_hops = resolved_hops;
+        }
+    }
+
+    for hop in &mut req.jump_hops {
+        if let Some(cid) = hop.credential_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let (u, p) = state.vault.resolve_credential(cid)?;
+            if hop.username.trim().is_empty() {
+                hop.username = u;
+            }
+            hop.password = Some(p);
+        }
+        if let Some(kid) = hop.device_key_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let (kp, pp) = state.vault.resolve_device_key(kid)?;
+            hop.key_path = Some(kp);
+            if pp.is_some() {
+                hop.key_passphrase = pp;
+            }
+        }
+    }
+
     let host_label = req.host.clone();
     let port_val = req.port;
+    let hop_count = req.jump_hops.len();
     let res = state.ssh.connect(app, req).await;
     if let Err(ref e) = res {
-        diag_log::error("ssh", format!("ssh_connect({}:{}) failed: {}", host_label, port_val, e));
+        diag_log::error(
+            "ssh",
+            format!(
+                "ssh_connect({}:{}, hops={}) failed: {}",
+                host_label, port_val, hop_count, e
+            ),
+        );
+    } else if hop_count > 0 {
+        diag_log::info(
+            "ssh",
+            format!("ssh_connect({}:{}) connected via {} ProxyJump hop(s)", host_label, port_val, hop_count),
+        );
     }
     res
 }

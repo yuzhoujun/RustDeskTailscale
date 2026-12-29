@@ -498,6 +498,47 @@ pub struct PeerProbeResult {
     pub ssh_open: bool,
 }
 
+fn default_ssh_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshJumpHop {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub auth_type: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    #[serde(default)]
+    pub key_passphrase: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub device_key_id: Option<String>,
+    #[serde(default)]
+    pub identities_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelTemplate {
+    pub id: String,
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SshConfigCandidate {
@@ -506,6 +547,10 @@ pub struct SshConfigCandidate {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub identity_file: Option<String>,
+    #[serde(default)]
+    pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub identities_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -514,6 +559,10 @@ pub struct SshConfigHint {
     pub matched_user: Option<String>,
     pub matched_port: Option<u16>,
     pub matched_key: Option<String>,
+    #[serde(default)]
+    pub matched_proxy_jump: Option<String>,
+    #[serde(default)]
+    pub matched_identities_only: bool,
     pub identity_files: Vec<String>,
     #[serde(default)]
     pub candidates: Vec<SshConfigCandidate>,
@@ -538,6 +587,14 @@ pub struct SshConnectRequest {
     pub credential_id: Option<String>,
     #[serde(default)]
     pub device_key_id: Option<String>,
+    #[serde(default)]
+    pub identities_only: bool,
+    #[serde(default)]
+    pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub jump_hops: Vec<SshJumpHop>,
+    #[serde(default)]
+    pub saved_session_id: Option<String>,
     pub cols: u32,
     pub rows: u32,
     #[serde(default)]
@@ -796,6 +853,14 @@ pub struct SavedSession {
     pub startup_shell: Option<String>,
     #[serde(default)]
     pub os_hint: Option<String>,
+    #[serde(default)]
+    pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub identities_only: bool,
+    #[serde(default)]
+    pub tunnel_templates: Vec<TunnelTemplate>,
+    #[serde(default)]
+    pub fallback_session_id: Option<String>,
     #[serde(default)]
     pub updated_at: i64,
 }

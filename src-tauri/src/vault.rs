@@ -1409,6 +1409,10 @@ mod tests {
             linked_host: None,
             startup_shell: None,
             os_hint: None,
+            proxy_jump: None,
+            identities_only: false,
+            tunnel_templates: Vec::new(),
+            fallback_session_id: None,
             updated_at: 0,
         })
         .unwrap();
@@ -1462,6 +1466,10 @@ mod tests {
                 linked_host: None,
                 startup_shell: None,
                 os_hint: None,
+                proxy_jump: None,
+                identities_only: false,
+                tunnel_templates: Vec::new(),
+                fallback_session_id: None,
                 updated_at: 0,
             })
             .unwrap();
@@ -1587,6 +1595,10 @@ mod tests {
             linked_host: None,
             startup_shell: None,
             os_hint: Some("linux".to_string()),
+            proxy_jump: None,
+            identities_only: false,
+            tunnel_templates: Vec::new(),
+            fallback_session_id: None,
             updated_at: 0,
         })
         .unwrap();
