@@ -4,7 +4,7 @@
     "name": "English",
     "nativeName": "English",
     "shortCode": "En",
-    "version": "0.6.5-beta.1",
+    "version": "0.6.5",
     "author": "RustDeskTailscale"
   },
   "app.title": "RustDeskTailscale",

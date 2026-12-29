@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-29
+
+Cross-platform stable release rolling up `v0.6.5-beta.1-win-linux`, closing Issues #1, #2, and #4 (prerelease entry preserved below).
+
+### Added
+- **SSH Uplink Keepalive, Real Disconnect Reasons & Auto-Reconnect** (closes #4): OS-level TCP `SO_KEEPALIVE` via `socket2` plus an independent `russh` `send_ping()` heartbeat task (prevents unilateral drops under continuous TUI output like `htop`), real disconnect reason capture via `Handler::disconnected` (printed to terminal & logged to `diag_log`), and an optional **Auto-Reconnect SSH** toggle (3 backoff retries: 2s / 4s / 8s).
+- **Terminal Context Menu Reset & Full Viewport Clear** (closes #4): Added **Reset Terminal (Exit Stuck TUI)** to the right-click menu, upgraded **Clear** to wipe both viewport and scrollback (`\x1b[2J\x1b[3J\x1b[H` + `term.clear()`), and allowed normal right-click menus whenever a session is closed.
+- **Windows Unattended Boot-Readiness Detection & Hardening** (closes #1, #2): Probed Tailscale `ForceDaemon` (`tailscale debug prefs`), `Tailscale` service start mode (`DelayedAuto` / `Auto` / `Manual` / `Disabled`), optional `RustDeskTailscale-BootWatchdog` scheduled task, and `Self.KeyExpiry`; added mandatory `ForceDaemon == true` read-back verification, `delayed-auto` anti-race option, `SYSTEM` 60s startup watchdog task (auto-cleaned on disable and uninstall via `uninstall-companions.ps1`), Dashboard badge/banner, Setup Wizard Step 1 hardening panel, Step 4 checklist rows, and `diag_log` `Event ID 7001` summaries.
+
+### Changed
+- **Autostart Copy Clarification** (closes #1, #2): Clarified `tray.autostart` and `settings.autostart` as `Start Tray at Login` / `登录后自启托盘` to distinguish post-login tray launch from pre-login Windows Tailscale Unattended Mode.
+- **SSH Keepalive Scope Hint**: Noted in `Settings → Environment` that keepalive changes apply to new SSH connections.
+
+### Fixed
+- **Frozen `htop`/TUI State After SSH Disconnect & Reconnect** (closes #4): Writes a TUI safety reset sequence (exit alternate screen, disable mouse/focus/bracketed-paste tracking, restore cursor & SGR) on `ssh-closed` and resets the terminal buffer before draining output on `reconnectSession()`.
+
 ## [0.6.5-beta.1-win-linux] - 2026-12-29
 
 ### Added
