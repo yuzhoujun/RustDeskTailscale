@@ -18,7 +18,7 @@ This file is automatically loaded by coding agents across sessions and context c
   - `src-tauri/src/platform/{windows,linux,macos}.rs` — OS integration, RustDesk detection/deploy, firewall rules, elevation, multi-user whitelist.
   - `src-tauri/src/rustdesk_toml.rs` — `RustDesk2.toml` / `RustDesk.toml` patching, password validation, privacy mode.
   - `src-tauri/src/tailscale.rs` — Tailscale CLI status/ping/netcheck helpers.
-  - `src-tauri/src/network.rs` — Proxy detection, bypass snippets, TCP probes, SSH banner OS sniff.
+  - `src-tauri/src/network.rs` — Local virtual-TUN / routing-client conflict detection, direct-routing snippets, TCP probes, SSH banner OS sniff.
   - `src-tauri/src/ssh_workbench.rs` — `russh` SSH PTY, SFTP, monitor, tunnels, external editor watch.
   - `src-tauri/src/local_shell.rs` — `portable-pty` local shells (PowerShell/CMD/WSL/bash/zsh).
   - `src-tauri/src/local_fs.rs` — Local file ops & native folder/file dialogs.
@@ -54,9 +54,10 @@ This file is automatically loaded by coding agents across sessions and context c
 ## 5. Security & Technical Invariants
 - **Self-Hosted (`hbbs`/`hbbr`) Safety**: Outbound ID + Key negotiation does NOT require exposing inbound port `21118` to the public internet. Never offer a one-click `0.0.0.0/0` inbound rule; Tailscale Direct IP rules restrict to `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, or `tailscale0`.
 - **Credential Vault**: Argon2id + AES-256-GCM. Launch-Only Soft Lock permits backend session launching only; modifying secrets and exporting/importing `.rtvault` backups require full UI unlock (`!ui_locked`).
-- **Terminal TUI Invariants**: Keep `"browserAcceleratorKeys": false` in `src-tauri/tauri.conf.json`, wire `term.onBinary` to raw-byte `*_write_bytes` commands, bypass global app `keydown` guards inside `.xterm`, keep `.term-pane { inset: 4px 6px; padding: 0; }` (avoid double padding that breaks `FitAddon`), use `Ctrl+Shift+V` on Win/Linux and `Cmd+V` on macOS, and respect `mouseTrackingMode !== "none"` on right-click.
+- **Terminal TUI Invariants**: Keep `"browserAcceleratorKeys": false` in `src-tauri/tauri.conf.json`, wire `term.onBinary` to raw-byte `*_write_bytes` commands, skip global app `keydown` guards inside `.xterm`, keep `.term-pane { inset: 4px 6px; padding: 0; }` (avoid double padding that breaks `FitAddon`), use `Ctrl+Shift+V` on Win/Linux and `Cmd+V` on macOS, and respect `mouseTrackingMode !== "none"` on right-click.
 - **Windows Execution**: Run helper PowerShell hidden (`CREATE_NO_WINDOW`), elevate via `ShellExecuteExW` (`runas`), and write JSON/policy files as BOM-less UTF-8 (`[System.IO.File]::WriteAllText`).
 - **Locale Parity**: Rust tests `builtin_packs_have_consistent_keys` and `builtin_packs_match_package_version` strictly enforce exact key parity and `_meta.version == CARGO_PKG_VERSION`.
+- **Public Docs Compliance (GitCode / Domestic Search)**: Keep `README*.md`, `docs/index.html`, `docs/app.js`, and `AGENTS.md` free of third-party network-routing client brand names, evasion/tunnel-traversal buzzwords, and hardcoded third-party mirror domains so unauthenticated GitCode views and search crawlers are never blocked.
 
 ## 6. Pre-Commit Verification Checklist
 1. `npm run build` — 0 TypeScript errors, 0 Vite chunk warnings (>500 kB).

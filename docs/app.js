@@ -34,7 +34,7 @@
       "scene.transfer.cap": "沙箱示例数据 · 本地与远程 SFTP 双栏传输，SSH 侧栏操作实时同步至底部传输队列。",
       "scene.diagnostics.tab": "网络优化",
       "scene.diagnostics.title": "RustDeskTailscale — 网络优化",
-      "scene.diagnostics.cap": "沙箱示例数据 · 实时链路延迟、netcheck NAT 类型诊断及代理 / TUN 绕过规则一键复制。",
+      "scene.diagnostics.cap": "沙箱示例数据 · 实时链路延迟、netcheck NAT 类型诊断及虚拟网卡（TUN）直连分流配置一键复制。",
       "scene.settings.tab": "隐私屏与环境",
       "scene.settings.title": "RustDeskTailscale — 系统设置",
       "scene.settings.cap": "沙箱示例数据 · 隐私屏模式 1/2 并列状态气泡、主控端自动请求偏好与 SSH 自动保活。",
@@ -43,8 +43,7 @@
       "dl.mirror": "下载源",
       "dl.mirror_direct": "GitHub 官方直连",
       "dl.mirror_gitcode": "AtomGit / GitCode 国内镜像",
-      "dl.mirror_ghfast": "ghfast.top 镜像",
-      "dl.mirror_ghproxy": "gh-proxy.org 镜像",
+      "dl.mirror_community": "社区加速镜像",
       "dl.recommended": "当前系统",
       "dl.win_setup": "安装版（NSIS）",
       "dl.win_setup_desc": "支持原地更新；卸载时可选移除关联软件（默认保留）。",
@@ -66,8 +65,8 @@
       "feat.ft_d": "本地与远程 SFTP / RustDesk 一体化传输，支持复选框与 Ctrl/Shift 多选、SSH 侧栏队列同步与自定义下载目录。",
       "feat.vault_t": "加密凭证库与白名单",
       "feat.vault_d": "Argon2id + AES-256-GCM 加密存储（支持软锁定与 .rtvault 加密备份导出/导入），并提供系统级多用户访问白名单。",
-      "feat.proxy_t": "TSMP 唤醒与代理绕过",
-      "feat.proxy_d": "TSMP 轻量唤醒解决冷启动 DERP 中继，自动识别 Clash Verge、Mihomo、sing-box、v2rayN 并输出绕过规则。",
+      "feat.net_t": "TSMP 唤醒与虚拟网卡（TUN）检测",
+      "feat.net_d": "TSMP 轻量唤醒解决冷启动 DERP 中继，自动检测常见本地虚拟网卡（TUN）路由冲突并输出直连分流配置指引。",
       "feat.privacy_t": "隐私屏 1/2 与镜像更新",
       "feat.privacy_d": "Mode 1/2 并列状态气泡、主控端自动请求偏好与一键解除卡死遮罩；Windows 优先官方 MSI 签名校验升级。",
       "guide.title": "新手快速入门教程",
@@ -91,8 +90,8 @@
       "g4.t": "Android / iOS 手机端配合方式",
       "g4.l1": "在手机安装官方 Tailscale App 并登录同一账号，开启 VPN 开关。",
       "g4.l2": "打开官方 RustDesk App，直接输入目标电脑的 Tailscale IP 与端口（例如 100.x.x.x:21118）即可直连。",
-      "g5.t": "开启代理 / TUN 后无法 P2P 直连怎么办？",
-      "g5.p": "打开软件内的「网络优化」页，点击检测到的代理气泡（如 Clash Verge / Mihomo、v2rayN、sing-box），复制对应绕过规则并重启一次 TUN，确保 tailscaled.exe UDP 打洞与 100.64.0.0/10 直连不走代理。",
+      "g5.t": "开启本地虚拟网卡（TUN）后无法 P2P 直连怎么办？",
+      "g5.p": "打开软件内的「网络优化」页，点击检测到的本地网络分流客户端气泡，复制 Tailscale 网段直连分流配置并重启一次虚拟网卡，确保 tailscaled.exe 与 100.64.0.0/10 流量直连不发生路由冲突。",
       "footer.notice": "Tailscale 与 RustDesk 均为其各自所有者的商标与独立项目，本工具仅做本地编排与引导。",
     },
     en: {
@@ -125,7 +124,7 @@
       "scene.transfer.cap": "Sandbox demo data · Dual-pane local + SFTP transfers with live queue sync from terminal side panes.",
       "scene.diagnostics.tab": "Network",
       "scene.diagnostics.title": "RustDeskTailscale — Network Optimization",
-      "scene.diagnostics.cap": "Sandbox demo data · Real-time link probes, netcheck NAT diagnostics, and one-click proxy/TUN bypass snippets.",
+      "scene.diagnostics.cap": "Sandbox demo data · Real-time link probes, netcheck NAT diagnostics, and one-click virtual TUN direct-routing snippets.",
       "scene.settings.tab": "Privacy & Env",
       "scene.settings.title": "RustDeskTailscale — Settings",
       "scene.settings.cap": "Sandbox demo data · Parallel Privacy Mode 1/2 badges, controller auto-request preference, and SSH keepalive.",
@@ -134,8 +133,7 @@
       "dl.mirror": "Mirror",
       "dl.mirror_direct": "GitHub Direct",
       "dl.mirror_gitcode": "AtomGit / GitCode Mirror",
-      "dl.mirror_ghfast": "ghfast.top Mirror",
-      "dl.mirror_ghproxy": "gh-proxy.org Mirror",
+      "dl.mirror_community": "Community Mirror",
       "dl.recommended": "Your OS",
       "dl.win_setup": "Installer (NSIS)",
       "dl.win_setup_desc": "In-place updates; optional companion removal on uninstall (kept by default).",
@@ -157,8 +155,8 @@
       "feat.ft_d": "Integrated local + SFTP and RustDesk transfer with checkbox & Ctrl/Shift multi-select, queue sync, and custom download folders.",
       "feat.vault_t": "Encrypted Vault & Whitelist",
       "feat.vault_d": "Argon2id + AES-256-GCM storage with soft lock and encrypted .rtvault backup export/import, plus OS-level user whitelist.",
-      "feat.proxy_t": "TSMP Warmup & Proxy Bypass",
-      "feat.proxy_d": "Lightweight TSMP probing wakes cold tunnels; detects Clash Verge, Mihomo, sing-box, and v2rayN with one-click bypass rules.",
+      "feat.net_t": "TSMP Warmup & Virtual TUN Check",
+      "feat.net_d": "Lightweight TSMP probing wakes cold tunnels; detects common local virtual TUN routing conflicts with one-click direct-routing guides.",
       "feat.privacy_t": "Privacy Mode 1/2 & Mirrors",
       "feat.privacy_d": "Parallel Mode 1/2 badges, controller auto-request toggle, stuck-overlay reset, and MSI-first signed Windows companion updates.",
       "guide.title": "Quickstart Guide",
@@ -182,8 +180,8 @@
       "g4.t": "Android / iOS Companion Usage",
       "g4.l1": "Install the official Tailscale app, sign in with the same account, and turn the VPN toggle on.",
       "g4.l2": "Open the official RustDesk app and connect directly to <tailscale-ip>:21118.",
-      "g5.t": "Stuck on DERP Relay With a Proxy / TUN Active?",
-      "g5.p": "Open Network Optimization in the app, select your detected proxy bubble (Clash Verge / Mihomo, v2rayN, or sing-box), copy the bypass rules, and toggle TUN off/on so tailscaled.exe UDP hole-punching bypasses the proxy.",
+      "g5.t": "Stuck on DERP Relay With a Local Virtual TUN Active?",
+      "g5.p": "Open Network Optimization in the app, select your detected local routing-client bubble, copy the Tailscale direct-routing configuration, and restart the virtual TUN adapter so tailscaled.exe and 100.64.0.0/10 traffic stay direct.",
       "footer.notice": "Tailscale and RustDesk are trademarks of their respective owners. This project is an independent local orchestrator.",
     },
   };
@@ -217,6 +215,7 @@
   let lang = detectInitialLang();
   let theme = detectInitialTheme();
   let activeScene = "dashboard";
+  let communityMirrors = [];
   const visitorOs = detectVisitorOs();
 
   function updateShowcase() {
@@ -262,16 +261,57 @@
     });
     const toggle = document.getElementById("lang-toggle");
     if (toggle) toggle.textContent = lang === "zh" ? "EN" : "中文";
+    renderCommunityMirrorLabels();
     updateHeroOsCta();
     updateShowcase();
+  }
+
+  function renderCommunityMirrorLabels() {
+    const select = document.getElementById("mirror-select");
+    if (!select) return;
+    const prefixLabel = I18N[lang]["dl.mirror_community"] || "Community Mirror";
+    select.querySelectorAll("option[data-community-idx]").forEach((opt) => {
+      const idx = Number(opt.getAttribute("data-community-idx"));
+      const entry = communityMirrors[idx];
+      if (!entry) return;
+      const lat = typeof entry.latencyMs === "number" ? ` (${entry.latencyMs}ms)` : "";
+      opt.textContent = `${prefixLabel} ${idx + 1}${lat}`;
+    });
+  }
+
+  async function loadCommunityMirrors() {
+    const select = document.getElementById("mirror-select");
+    if (!select) return;
+    try {
+      const resp = await fetch("./mirrors.json", { cache: "no-store" });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data || !Array.isArray(data.mirrors)) return;
+      communityMirrors = data.mirrors.filter(
+        (m) => m && typeof m.prefix === "string" && /^https:\/\//.test(m.prefix)
+      );
+      select.querySelectorAll("option[data-community-idx]").forEach((opt) => opt.remove());
+      communityMirrors.forEach((m, idx) => {
+        const prefix = m.prefix.endsWith("/") ? m.prefix : `${m.prefix}/`;
+        const opt = document.createElement("option");
+        opt.value = `prefix:${prefix}`;
+        opt.setAttribute("data-community-idx", String(idx));
+        select.appendChild(opt);
+      });
+      renderCommunityMirrorLabels();
+    } catch {
+      // Keep static download sources when mirrors.json is unavailable
+    }
   }
 
   function applyMirror(url, filename, mode) {
     if (mode === "gitcode") {
       return `https://gitcode.com/${GITCODE_REPO}/releases/download/v${currentVersion}/${filename}`;
     }
-    if (mode === "ghfast") return `https://ghfast.top/${url}`;
-    if (mode === "ghproxy") return `https://gh-proxy.org/${url}`;
+    if (typeof mode === "string" && mode.startsWith("prefix:")) {
+      const prefix = mode.slice("prefix:".length);
+      return `${prefix.endsWith("/") ? prefix : `${prefix}/`}${url}`;
+    }
     return url;
   }
 
@@ -398,5 +438,6 @@
   document.documentElement.setAttribute("data-theme", theme);
   applyLang(lang);
   updateDownloadLinks();
+  loadCommunityMirrors();
   fetchLatestVersion();
 })();

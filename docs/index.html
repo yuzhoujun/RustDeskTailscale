@@ -3,7 +3,58 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RustDeskTailscale — Tailscale + RustDesk Direct IP</title>
+    <title>RustDeskTailscale — Tailscale + RustDesk 私有 P2P 直连远程桌面与终端工作台</title>
+    <meta
+      name="description"
+      content="RustDeskTailscale 是基于 Tauri v2 + Rust 的轻量级开源个人桌面工作台：一键打通 Tailscale WireGuard 私有内网与 RustDesk IP 直连（100.x.y.z:21118），免 VPS 自建中继、零公网端口暴露，并集成多窗口 SSH/SFTP 终端、虚拟屏（RDP）与双栏文件传输，支持 Windows / Linux / macOS。"
+    />
+    <meta
+      name="keywords"
+      content="RustDeskTailscale,RustDesk,Tailscale,远程桌面,P2P直连,WireGuard,Tauri,Rust,SSH,SFTP,开源远控,yuzhoujun"
+    />
+    <meta name="author" content="yuzhoujun" />
+    <link rel="canonical" href="https://yuzhoujun.github.io/RustDeskTailscale/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://yuzhoujun.github.io/RustDeskTailscale/" />
+    <meta property="og:title" content="RustDeskTailscale — Tailscale + RustDesk 私有 P2P 直连远程桌面与终端工作台" />
+    <meta
+      property="og:description"
+      content="免 VPS 自建中继、零公网端口暴露：一键打通 Tailscale WireGuard 与 RustDesk IP 直连，集成多窗口终端、SFTP、RDP 与双栏文件传输。"
+    />
+    <meta
+      property="og:image"
+      content="https://yuzhoujun.github.io/RustDeskTailscale/assets/screenshots/dashboard-zh-dark.webp"
+    />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="RustDeskTailscale — Tailscale + RustDesk 私有 P2P 直连远程桌面与终端工作台" />
+    <meta
+      name="twitter:description"
+      content="Tauri v2 + Rust open-source workbench for relay-free Tailscale + RustDesk Direct IP, SSH/SFTP, RDP, and dual-pane file transfer."
+    />
+    <meta
+      name="twitter:image"
+      content="https://yuzhoujun.github.io/RustDeskTailscale/assets/screenshots/dashboard-zh-dark.webp"
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "RustDeskTailscale",
+        "operatingSystem": "Windows, Linux, macOS",
+        "applicationCategory": "UtilitiesApplication",
+        "softwareVersion": "0.6.5",
+        "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
+        "url": "https://yuzhoujun.github.io/RustDeskTailscale/",
+        "codeRepository": "https://github.com/yuzhoujun/RustDeskTailscale",
+        "author": {
+          "@type": "Person",
+          "name": "yuzhoujun",
+          "url": "https://github.com/yuzhoujun"
+        }
+      }
+    </script>
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="stylesheet" href="./style.css" />
   </head>
@@ -139,8 +190,8 @@
             <div class="feat-icon amber">
               <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             </div>
-            <h3 data-i18n="feat.proxy_t">TSMP 唤醒与代理绕过</h3>
-            <p data-i18n="feat.proxy_d">TSMP 轻量唤醒解决冷启动 DERP 中继，自动识别 Clash Verge、Mihomo、sing-box、v2rayN 并输出绕过规则。</p>
+            <h3 data-i18n="feat.net_t">TSMP 唤醒与虚拟网卡（TUN）检测</h3>
+            <p data-i18n="feat.net_d">TSMP 轻量唤醒解决冷启动 DERP 中继，自动检测常见本地虚拟网卡（TUN）路由冲突并输出直连分流配置指引。</p>
           </div>
           <div class="card">
             <div class="feat-icon rose">
@@ -164,8 +215,6 @@
               <select id="mirror-select">
                 <option value="direct" data-i18n="dl.mirror_direct">GitHub 官方直连</option>
                 <option value="gitcode" data-i18n="dl.mirror_gitcode">AtomGit / GitCode 国内镜像</option>
-                <option value="ghfast" data-i18n="dl.mirror_ghfast">ghfast.top 镜像</option>
-                <option value="ghproxy" data-i18n="dl.mirror_ghproxy">gh-proxy.org 镜像</option>
               </select>
             </label>
             <a class="btn btn-sm" data-asset="sha256" href="#" target="_blank" rel="noreferrer">SHA256SUMS.txt</a>
@@ -282,8 +331,8 @@
           <div class="guide-item">
             <div class="step-badge">5</div>
             <div>
-              <h3 data-i18n="g5.t">开启代理 / TUN 后无法 P2P 直连怎么办？</h3>
-              <p data-i18n="g5.p">打开软件内的「网络优化」页，点击检测到的代理气泡（如 Clash Verge / Mihomo、v2rayN、sing-box），复制对应绕过规则并重启一次 TUN，确保 <code>tailscaled.exe</code> UDP 打洞与 <code>100.64.0.0/10</code> 直连不走代理。</p>
+              <h3 data-i18n="g5.t">开启本地虚拟网卡（TUN）后无法 P2P 直连怎么办？</h3>
+              <p data-i18n="g5.p">打开软件内的「网络优化」页，点击检测到的本地网络分流客户端气泡，复制 Tailscale 网段直连分流配置并重启一次虚拟网卡，确保 <code>tailscaled.exe</code> 与 <code>100.64.0.0/10</code> 流量直连不发生路由冲突。</p>
             </div>
           </div>
         </div>

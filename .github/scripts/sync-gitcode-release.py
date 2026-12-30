@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -36,6 +37,41 @@ def api_request(method: str, url: str, token: str, payload: dict | None = None):
         except json.JSONDecodeError:
             body = raw
         return e.code, body
+
+
+def extract_changelog_section(tag: str, changelog_path: Path) -> str:
+    if not changelog_path.is_file():
+        return ""
+    ver = tag[1:] if tag.startswith("v") else tag
+    text = changelog_path.read_text(encoding="utf-8", errors="replace")
+    header_re = re.compile(rf"^## \[{re.escape(ver)}\][^\n]*$", re.MULTILINE)
+    match = header_re.search(text)
+    if not match:
+        return ""
+    start = match.end()
+    next_match = re.search(r"^## \[", text[start:], re.MULTILINE)
+    end = start + next_match.start() if next_match else len(text)
+    return text[start:end].strip()
+
+
+def sanitize_for_gitcode(text: str) -> str:
+    if not text:
+        return ""
+    replacements = [
+        (r"代理\s*TUN\s*绕过", "虚拟网卡（TUN）路由冲突检测"),
+        (r"绕过规则", "直连分流配置指引"),
+        (r"绕过", "分流直连"),
+        (r"打洞", "P2P 直连协商"),
+        (r"(?i)proxy[\s/-]+bypass", "direct-routing"),
+        (r"(?i)hole[\s-]+punch(?:ing)?", "direct negotiation"),
+        (r"(?i)Clash\s+Verge", "本地网络分流客户端"),
+        (r"(?i)\b(?:Clash|Mihomo|sing-box|v2rayN|v2ray)\b", "本地网络分流客户端"),
+        (r"(?i)\b(?:ghfast\.top|gh-proxy\.org)\b", "社区加速镜像"),
+    ]
+    out = text
+    for pattern, repl in replacements:
+        out = re.sub(pattern, repl, out)
+    return out
 
 
 def ensure_release(base_api: str, token: str, tag: str, name: str, body: str, target_commitish: str) -> dict:
@@ -168,7 +204,18 @@ def main() -> int:
 
     body = ""
     if args.body_file and Path(args.body_file).exists():
-        body = Path(args.body_file).read_text(encoding="utf-8", errors="replace")
+        body = Path(args.body_file).read_text(encoding="utf-8", errors="replace").strip()
+    if not body:
+        body = extract_changelog_section(args.tag, Path("CHANGELOG.md"))
+    body = sanitize_for_gitcode(body)
+    portal_url = "https://yuzhoujun.github.io/RustDeskTailscale/?lang=zh"
+    github_url = "https://github.com/yuzhoujun/RustDeskTailscale"
+    if portal_url not in body and github_url not in body:
+        header = (
+            f"在线官网与双语教程：{portal_url}\n"
+            f"GitHub 主仓库：{github_url}\n"
+        )
+        body = f"{header}\n{body}" if body else header.strip()
 
     base_api = f"https://api.gitcode.com/api/v5/repos/{args.owner}/{args.repo}"
     release_obj = ensure_release(base_api, token, args.tag, args.tag, body, args.target)

@@ -22,9 +22,9 @@ Controller ──(Tailscale WireGuard P2P Encrypted Mesh / 100.64.0.0/10)──�
                                                                            └─ Strict Tailscale-only firewall, zero public ports
 ```
 
-- **Zero VPS & Relay-Free P2P**: Uses Tailscale's free personal plan (up to 100 devices) to establish direct WireGuard P2P tunnels so RustDesk video streams bypass public relays completely.
+- **Zero VPS & Relay-Free P2P**: Uses Tailscale's free personal plan (up to 100 devices) to establish direct WireGuard P2P tunnels so RustDesk video streams avoid public relays completely.
 - **Zero Public Port Exposure**: Restricts inbound Direct IP traffic strictly to `100.64.0.0/10` and `fd7a:115c:a1e0::/48` on your chosen port (default `21118`), with one-click cleanup for broad `Any`-IP rules.
-- **One-Click Orchestration & Hole-Punch Optimization**: Installs official clients, losslessly patches `RustDesk2.toml`, configures unattended passwords, wakes idle tunnels via `TSMP` (preventing stuck `DERP` relays), and detects Clash / Mihomo / sing-box / v2rayN to generate direct bypass rules.
+- **One-Click Orchestration & Link Optimization**: Installs official clients, losslessly patches `RustDesk2.toml`, configures unattended passwords, wakes idle tunnels via `TSMP` (preventing stuck `DERP` relays), and detects local virtual-TUN / routing-client conflicts with direct-routing configuration snippets.
 - **Self-Hosted Compatible + Full Workbench**: Still preserves and configures existing `hbbs`/`hbbr` nodes safely if you have one, and layers SSH/SFTP, Virtual Screen (RDP), dual-pane file transfer, and an encrypted credential vault on top.
 
 ## Screenshots
@@ -81,9 +81,9 @@ Controller ──(Tailscale WireGuard P2P Encrypted Mesh / 100.64.0.0/10)──�
   - **Strict Tailscale-Only Firewall Hardening**: Restricts inbound access on the chosen port **only to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`** (Windows Defender Firewall / Linux `ufw`), with one-click cleanup for broad `Any`-IP RustDesk rules.
   - **Zero-Window App-Branded Elevation**: Uses direct Win32 `ShellExecuteExW` (`SW_HIDE`, UAC shows `RustDeskTailscale.exe`), Linux `pkexec` self-helper (with `.AppImage` fallback), and macOS `osascript` branded prompt.
   - **Anti-Sleep Health Check**: Detects Windows AC sleep/hibernate timeouts so unattended machines stay reachable.
-- **Network Optimization (P2P Hole-Punch / DERP Warmup & Proxy TUN Bypass)**
+- **Network Optimization (P2P Direct Negotiation / DERP Warmup & Virtual TUN Route Conflict Detection)**
   - Sends a lightweight `tailscale ping --tsmp` wakeup probe before Disco ping so idle peers upgrade cleanly from `DERP(hkg)` to direct P2P endpoints.
-  - Scans running processes and Windows installed apps (parallel `tasklist` + `reg.exe`) for Clash Verge / Mihomo / sing-box / v2rayN, rendering instant clickable bubbles with tailored bypass rules & 3-step guides.
+  - Scans running processes and Windows installed apps (parallel `tasklist` + `reg.exe`) for common local virtual-TUN / routing clients, rendering instant clickable bubbles with tailored direct-routing configuration snippets & 3-step guides.
 - **Dashboard & One-Click Direct Launch**
   - Displays live `P2P` / `DERP` link status and millisecond latency for every Tailscale peer with one-click **Direct / Virtual Screen / Terminal / Transfer** buttons, stacked IPv4/IPv6 click-to-copy, editable per-device ports, auto-refresh on focus, boot recovery polling, and localized system tray menu (`--tray` autostart).
 - **Self-Hosted Public Node Compatibility**
@@ -92,7 +92,7 @@ Controller ──(Tailscale WireGuard P2P Encrypted Mesh / 100.64.0.0/10)──�
 ### Extended Workbench Capabilities
 - **Auto-Best Mirror & Dual-Mode Self-Updater**
   - Supports **Installed** (NSIS `/UPDATE`) and **Portable** (`.portable` / `data/` + zip self-replace) runtime modes.
-  - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, `ghfast.top`, `gh-proxy.org`, dynamic weekly-probed mirrors, and custom prefix, with `SHA256SUMS.txt` and signature verification.
+  - Defaults to parallel `"Auto (Fastest)"` mirror racing across GitHub Direct, weekly-probed community mirrors, and custom prefixes, with `SHA256SUMS.txt` and signature verification.
 - **Built-in Terminal Workbench & SFTP**
   - Multi-tab & detachable multi-window SSH and local shells (`PowerShell` / `CMD` / `WSL` / `bash` / `zsh`) with Edge-style cross-window drag merging, full `htop`/`tmux`/`vim` TUI mouse & keyboard support, SSH auto-keepalive & quick reconnect (`R`), integrated SFTP file side pane (synced to the File Transfer queue + UTF-16/BOM preview), and remote text editor (`CRLF` / `LF` / `CR` + external editor watch).
 - **Virtual Screen (RDP) & Headless Detection**
@@ -106,7 +106,7 @@ Controller ──(Tailscale WireGuard P2P Encrypted Mesh / 100.64.0.0/10)──�
 - **Open JSON Language Packs**
   - Built-in `en-US` and `zh-CN` (with `_meta.shortCode`) plus zero-recompile external `locales/*.json` hot reload. See [locales/README.md](locales/README.md).
 - **Safe Windows Uninstall**
-  - Manual uninstall offers optional removal of RustDesk / Tailscale (**both unchecked by default**); `/UPDATE` and silent upgrades bypass the prompt completely.
+  - Manual uninstall offers optional removal of RustDesk / Tailscale (**both unchecked by default**); `/UPDATE` and silent upgrades skip the prompt completely.
 
 ### Windows OpenSSH Authentication Note (Key Pairing Recommended)
 
@@ -177,7 +177,7 @@ Runtime flags: `RustDeskTailscale.exe` (normal GUI) / `RustDeskTailscale.exe --t
 
 ## Troubleshooting & Bug Reports
 
-If you run into relay fallbacks (e.g. unexpected `DERP`), firewall mismatches, or connection errors, open **Network** or **Settings → About**, keep **Auto-sanitize** enabled, and click **Copy Issue Markdown** (or **Export Report (`.md`)**). The report includes OS/app versions, `tailscale netcheck` (NAT type, `GlobalV4`/`GlobalV6`, `HairPinning`, top DERP latencies), proxy/TUN adapter status, peer link summaries, and recent diagnostic logs while automatically stripping hostnames, usernames, `100.x` / public IPs, and inline secrets. Never attach unredacted passwords, private keys, or self-hosted server keys to an issue.
+If you run into relay fallbacks (e.g. unexpected `DERP`), firewall mismatches, or connection errors, open **Network** or **Settings → About**, keep **Auto-sanitize** enabled, and click **Copy Issue Markdown** (or **Export Report (`.md`)**). The report includes OS/app versions, `tailscale netcheck` (NAT type, `GlobalV4`/`GlobalV6`, `HairPinning`, top DERP latencies), virtual TUN adapter & system network status, peer link summaries, and recent diagnostic logs while automatically stripping hostnames, usernames, `100.x` / public IPs, and inline secrets. Never attach unredacted passwords, private keys, or self-hosted server keys to an issue.
 
 ---
 

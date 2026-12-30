@@ -272,6 +272,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         env:
+          GH_TOKEN: ${{ github.token }}
           GITCODE_TOKEN: ${{ secrets.ATOMGIT }}
           GITCODE_OWNER: yuzhoujun111
           GITCODE_REPO: RustDeskTailscale
@@ -284,8 +285,10 @@ jobs:
           git remote remove gitcode 2>/dev/null || true
           git remote add gitcode "https://${GITCODE_OWNER}:${GITCODE_TOKEN}@gitcode.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
           git push --force --tags gitcode || true
+          gh release view "$RELEASE_TAG" --json body -q '.body // ""' > release-notes.md || true
           python3 -u .github/scripts/sync-gitcode-release.py \
             --owner "$GITCODE_OWNER" \
             --repo "$GITCODE_REPO" \
             --tag "$RELEASE_TAG" \
-            --assets-dir all-assets
+            --assets-dir all-assets \
+            --body-file release-notes.md
