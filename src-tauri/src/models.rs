@@ -524,6 +524,8 @@ pub struct SshJumpHop {
     pub device_key_id: Option<String>,
     #[serde(default)]
     pub identities_only: bool,
+    #[serde(default)]
+    pub source_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -749,6 +751,8 @@ pub struct SshDisplayStateEvent {
     pub host: String,
     pub label: Option<String>,
     pub headless: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

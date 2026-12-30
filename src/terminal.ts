@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getActiveLocaleCode, t } from "./i18n";
+import { bindBackdropClose } from "./modal_utils";
 import type {
   ActiveSshSessionSummary,
   DetachedTermHandoff,
@@ -132,6 +133,7 @@ interface TermSession {
 type LineEnding = "crlf" | "lf" | "cr";
 
 let localProfiles: LocalShellProfile[] = [];
+let sshConfigAliases: SshConfigCandidate[] = [];
 const extModifiedQueue: SftpExternalModifiedEvent[] = [];
 let extPromptOpen = false;
 const autosaveWatches = new Set<string>();
@@ -898,9 +900,7 @@ function showSubModal(html: string): HTMLElement | null {
   if (!host) return null;
   host.innerHTML = `<div class="modal-backdrop" id="term-sub-backdrop">${html}</div>`;
   host.classList.remove("hidden");
-  host.querySelector("#term-sub-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "term-sub-backdrop") closeSubModal();
-  });
+  bindBackdropClose(host.querySelector<HTMLElement>("#term-sub-backdrop"), () => closeSubModal());
   host.querySelectorAll("[data-sub-close]").forEach((el) => {
     el.addEventListener("click", () => closeSubModal());
   });
@@ -3310,13 +3310,281 @@ export async function launchSavedSshSession(sess: SavedSession) {
   }
 }
 
-async function openAddOrEditSessionModal(existing: SavedSession | null) {
+async function refreshSshConfigAliases() {
   try {
-    const fresh = await invoke<VaultSnapshot>("vault_get_snapshot");
-    callbacks?.setVault(fresh);
+    sshConfigAliases = await invoke<SshConfigCandidate[]>("list_ssh_config_aliases");
   } catch {
-    // Keep current snapshot
+    sshConfigAliases = [];
   }
+}
+
+function parseProxyJumpTokens(spec: string): string[] {
+  return spec
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && x.toLowerCase() !== "none");
+}
+
+function formatProxyJumpTokenLabel(tok: string, sessionsList: SavedSession[]): string {
+  if (tok.toLowerCase().startsWith("session:")) {
+    const sid = tok.slice(8).trim();
+    const found = sessionsList.find((x) => x.id === sid);
+    if (found) {
+      return (
+        found.label ||
+        `${found.username ? `${found.username}@` : ""}${found.host}:${found.port}`
+      );
+    }
+    return sid.slice(0, 8) || tok;
+  }
+  return tok;
+}
+
+function buildProxyJumpPickerOptionsHtml(opts: {
+  excludeSessionId?: string;
+  excludeHost?: string;
+  appendMode: boolean;
+}): string {
+  const vault = callbacks?.getVault();
+  const sessionsList = vault?.sessions ?? [];
+  const peers = callbacks?.getPeers() ?? [];
+  const placeholder = opts.appendMode
+    ? t("term.proxy_jump_pick_append")
+    : t("term.proxy_jump_picker_none");
+
+  const savedOpts = sessionsList
+    .filter(
+      (s) =>
+        s.protocol === "ssh" &&
+        !isChannelEndpointSession(s) &&
+        s.id !== opts.excludeSessionId
+    )
+    .map((s) => {
+      const name =
+        s.label ||
+        `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`;
+      const authHint = s.deviceKeyId ? "key" : s.credentialId ? "pwd" : "";
+      const meta = [
+        `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`,
+        authHint,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return `<option value="session:${esc(s.id)}">${esc(name)} (${esc(meta)})</option>`;
+    })
+    .join("");
+
+  const cfgOpts = sshConfigAliases
+    .map((c) => {
+      const target = [
+        c.user ? `${c.user}@` : "",
+        c.hostName || c.alias,
+        c.port ? `:${c.port}` : "",
+      ].join("");
+      const keyTag = c.identityFile ? "key" : "";
+      const meta = [target, keyTag].filter(Boolean).join(" · ");
+      return `<option value="${esc(c.alias)}">${esc(c.alias)} (${esc(meta)})</option>`;
+    })
+    .join("");
+
+  const peerOpts = peers
+    .filter((p) => p.online && p.tailscaleIp !== opts.excludeHost)
+    .map((p) => {
+      const disp = callbacks?.getHostDisplayName(p.hostname, p.hostname) ?? p.hostname;
+      const savedMatch = sessionsList.find(
+        (s) =>
+          s.protocol === "ssh" &&
+          !isChannelEndpointSession(s) &&
+          (s.host === p.tailscaleIp ||
+            s.hostname === p.hostname ||
+            s.linkedHost === p.hostname)
+      );
+      const cfgMatch = sshConfigAliases.find(
+        (c) =>
+          c.alias.toLowerCase() === p.hostname.toLowerCase() ||
+          (c.hostName && c.hostName.toLowerCase() === p.tailscaleIp.toLowerCase())
+      );
+      const userHint = savedMatch?.username || cfgMatch?.user || "";
+      const meta = [p.tailscaleIp, userHint ? `user: ${userHint}` : ""]
+        .filter(Boolean)
+        .join(" · ");
+      return `<option value="${esc(p.hostname)}">${esc(disp)} (${esc(meta)})</option>`;
+    })
+    .join("");
+
+  return [
+    `<option value="">${esc(placeholder)}</option>`,
+    savedOpts
+      ? `<optgroup label="${esc(t("term.proxy_jump_optgroup_sessions"))}">${savedOpts}</optgroup>`
+      : "",
+    cfgOpts
+      ? `<optgroup label="${esc(t("term.proxy_jump_optgroup_config"))}">${cfgOpts}</optgroup>`
+      : "",
+    peerOpts
+      ? `<optgroup label="${esc(t("term.proxy_jump_optgroup_peers"))}">${peerOpts}</optgroup>`
+      : "",
+  ].join("");
+}
+
+function renderProxyJumpChipsInner(spec: string, sessionsList: SavedSession[]): string {
+  const tokens = parseProxyJumpTokens(spec);
+  if (tokens.length === 0) return "";
+  return tokens
+    .map((tok, idx) => {
+      const friendly = formatProxyJumpTokenLabel(tok, sessionsList);
+      const order = tokens.length > 1 ? `<span class="pj-hop-idx">#${idx + 1}</span>` : "";
+      return `<span class="pj-hop-chip" title="${esc(tok)}">${order}<span>${esc(friendly)}</span><button type="button" data-pj-rm="${idx}" aria-label="Remove">×</button></span>`;
+    })
+    .join("");
+}
+
+function renderProxyJumpSectionHtml(opts: {
+  idPrefix: string;
+  value: string;
+  identitiesOnly: boolean;
+  excludeSessionId?: string;
+  excludeHost?: string;
+  forceOpen?: boolean;
+}): string {
+  const p = opts.idPrefix;
+  const sessionsList = callbacks?.getVault()?.sessions ?? [];
+  const tokens = parseProxyJumpTokens(opts.value);
+  const isOpen = Boolean(opts.forceOpen || tokens.length > 0 || opts.identitiesOnly);
+  const summaryBadge =
+    tokens.length > 0
+      ? ` <span class="badge" style="margin-left:6px;font-size:10.5px;padding:1px 6px">${esc(
+          tokens.map((tok) => formatProxyJumpTokenLabel(tok, sessionsList)).join(" → ")
+        )}</span>`
+      : "";
+  return `
+    <details class="adv-dl-details" id="${esc(p)}-details" ${isOpen ? "open" : ""}>
+      <summary style="font-size:12px">${esc(t("term.proxy_jump"))}${summaryBadge}</summary>
+      <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">
+        <div class="pj-hop-chips ${tokens.length === 0 ? "hidden" : ""}" id="${esc(p)}-chips">${renderProxyJumpChipsInner(opts.value, sessionsList)}</div>
+        <div class="pj-pick-row">
+          <select id="${esc(p)}-pick">${buildProxyJumpPickerOptionsHtml({
+            excludeSessionId: opts.excludeSessionId,
+            excludeHost: opts.excludeHost,
+            appendMode: false,
+          })}</select>
+          <button type="button" class="btn btn-sm pj-pick-add ${tokens.length === 0 ? "hidden" : ""}" id="${esc(p)}-add-hop">${esc(t("term.proxy_jump_add_hop"))}</button>
+        </div>
+        <input id="${esc(p)}-input" type="text" value="${esc(opts.value)}" placeholder="${esc(t("term.proxy_jump_placeholder"))}" />
+        <label class="check-row" style="margin:0;font-size:12px">
+          <input type="checkbox" id="${esc(p)}-id-only" ${opts.identitiesOnly ? "checked" : ""} />
+          <span>${esc(t("term.identities_only"))}</span>
+        </label>
+        <div style="font-size:11.5px;color:var(--text-muted)">${esc(t("term.proxy_jump_hint"))}</div>
+      </div>
+    </details>
+  `;
+}
+
+function wireProxyJumpSection(
+  root: HTMLElement,
+  opts: {
+    idPrefix: string;
+    excludeSessionId?: string;
+    excludeHost?: string;
+    onChange?: (val: string, idOnly: boolean) => void;
+  }
+) {
+  const p = opts.idPrefix;
+  const chipsEl = root.querySelector<HTMLElement>(`#${p}-chips`);
+  const pickSel = root.querySelector<HTMLSelectElement>(`#${p}-pick`);
+  const addBtn = root.querySelector<HTMLButtonElement>(`#${p}-add-hop`);
+  const inp = root.querySelector<HTMLInputElement>(`#${p}-input`);
+  const idOnlyCb = root.querySelector<HTMLInputElement>(`#${p}-id-only`);
+  const summaryEl = root.querySelector<HTMLElement>(`#${p}-details > summary`);
+  if (!inp) return;
+
+  let appendMode = false;
+
+  const syncUi = () => {
+    const sessionsList = callbacks?.getVault()?.sessions ?? [];
+    const tokens = parseProxyJumpTokens(inp.value);
+    if (chipsEl) {
+      chipsEl.innerHTML = renderProxyJumpChipsInner(inp.value, sessionsList);
+      chipsEl.classList.toggle("hidden", tokens.length === 0);
+      chipsEl.querySelectorAll<HTMLButtonElement>("[data-pj-rm]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.pjRm);
+          const next = parseProxyJumpTokens(inp.value).filter((_, i) => i !== idx);
+          inp.value = next.join(",");
+          if (next.length === 0) appendMode = false;
+          syncUi();
+          opts.onChange?.(inp.value.trim(), Boolean(idOnlyCb?.checked));
+        });
+      });
+    }
+    if (addBtn) {
+      addBtn.classList.toggle("hidden", tokens.length === 0);
+      addBtn.classList.toggle("active", appendMode);
+    }
+    if (pickSel) {
+      const firstOpt = pickSel.options[0];
+      if (firstOpt) {
+        firstOpt.textContent = appendMode
+          ? t("term.proxy_jump_pick_append")
+          : t("term.proxy_jump_picker_none");
+      }
+      pickSel.classList.toggle("pj-pick-append", appendMode);
+    }
+    if (summaryEl) {
+      const badge =
+        tokens.length > 0
+          ? ` <span class="badge" style="margin-left:6px;font-size:10.5px;padding:1px 6px">${esc(
+              tokens.map((tok) => formatProxyJumpTokenLabel(tok, sessionsList)).join(" → ")
+            )}</span>`
+          : "";
+      summaryEl.innerHTML = `${esc(t("term.proxy_jump"))}${badge}`;
+    }
+  };
+
+  addBtn?.addEventListener("click", () => {
+    appendMode = !appendMode;
+    syncUi();
+    if (appendMode) pickSel?.focus();
+  });
+
+  pickSel?.addEventListener("change", () => {
+    const picked = pickSel.value;
+    if (!picked) return;
+    if (appendMode) {
+      const cur = parseProxyJumpTokens(inp.value);
+      if (!cur.some((x) => x.toLowerCase() === picked.toLowerCase())) {
+        cur.push(picked);
+      }
+      inp.value = cur.join(",");
+    } else {
+      inp.value = picked;
+    }
+    appendMode = false;
+    pickSel.value = "";
+    syncUi();
+    opts.onChange?.(inp.value.trim(), Boolean(idOnlyCb?.checked));
+  });
+
+  inp.addEventListener("input", () => {
+    syncUi();
+    opts.onChange?.(inp.value.trim(), Boolean(idOnlyCb?.checked));
+  });
+
+  idOnlyCb?.addEventListener("change", () => {
+    opts.onChange?.(inp.value.trim(), idOnlyCb.checked);
+  });
+
+  syncUi();
+}
+
+async function openAddOrEditSessionModal(existing: SavedSession | null) {
+  const fetchTasks: Array<Promise<unknown>> = [
+    invoke<VaultSnapshot>("vault_get_snapshot").then((fresh) => callbacks?.setVault(fresh)),
+  ];
+  if (existing && existing.protocol === "ssh" && !isChannelEndpointSession(existing)) {
+    fetchTasks.push(refreshSshConfigAliases());
+  }
+  await Promise.allSettled(fetchTasks);
   const vault = callbacks?.getVault();
   const peers = callbacks?.getPeers() ?? [];
   const sessionsList = vault?.sessions ?? [];
@@ -3591,13 +3859,14 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
           <label>${esc(t("term.startup_shell"))}</label>
           <select id="ch-shell">${buildShellOptionsHtml(editTargetOs, existing.startupShell || "default")}</select>
         </div>
-        <div class="field ${isRdpInit || isDirectInit ? "hidden" : ""}" id="ch-pj-wrap">
-          <label for="ch-proxy-jump">${esc(t("term.proxy_jump"))}</label>
-          <input id="ch-proxy-jump" type="text" value="${esc(existing.proxyJump ?? "")}" placeholder="${esc(t("term.proxy_jump_placeholder"))}" />
-          <label class="check-row" style="margin-top:4px;font-size:12px">
-            <input type="checkbox" id="ch-identities-only" ${existing.identitiesOnly ? "checked" : ""} />
-            <span>${esc(t("term.identities_only"))}</span>
-          </label>
+        <div class="${isRdpInit || isDirectInit ? "hidden" : ""}" id="ch-pj-wrap">
+          ${renderProxyJumpSectionHtml({
+            idPrefix: "ch-pj",
+            value: existing.proxyJump ?? "",
+            identitiesOnly: !!existing.identitiesOnly,
+            excludeSessionId: existing.id,
+            excludeHost: existing.host,
+          })}
         </div>
         <div class="field ${isRdpInit || isDirectInit ? "hidden" : ""}" id="ch-fallback-wrap">
           <label for="ch-fallback">${esc(t("term.fallback_entry"))}</label>
@@ -3641,6 +3910,11 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   const pickerSel = host.querySelector<HTMLSelectElement>("#ch-host-picker");
   const linkSel = host.querySelector<HTMLSelectElement>("#ch-link");
   const shellSel = host.querySelector<HTMLSelectElement>("#ch-shell");
+  wireProxyJumpSection(host, {
+    idPrefix: "ch-pj",
+    excludeSessionId: existing.id,
+    excludeHost: existing.host,
+  });
 
   protoSel?.addEventListener("change", () => {
     const isRdp = protoSel.value === "rdp";
@@ -3718,8 +3992,8 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
         : null
       : existing.deviceKeyId ?? null;
     const shellVal = shellSel?.value || "default";
-    const pjVal = (host.querySelector<HTMLInputElement>("#ch-proxy-jump")?.value ?? "").trim() || null;
-    const idOnlyVal = !!host.querySelector<HTMLInputElement>("#ch-identities-only")?.checked;
+    const pjVal = (host.querySelector<HTMLInputElement>("#ch-pj-input")?.value ?? "").trim() || null;
+    const idOnlyVal = !!host.querySelector<HTMLInputElement>("#ch-pj-id-only")?.checked;
     const fbVal = (host.querySelector<HTMLSelectElement>("#ch-fallback")?.value ?? "").trim() || null;
     try {
       const snap = await invoke<VaultSnapshot>("vault_save_session", {
@@ -3763,19 +4037,154 @@ async function openAddOrEditSessionModal(existing: SavedSession | null) {
   });
 }
 
+function adhocTunnelHistKey(s: TermSession): string {
+  return `rt_tunnel_hist::${s.host.trim().toLowerCase()}:${s.port}:${s.username || ""}`;
+}
+
+function loadAdhocTunnelHistory(s: TermSession): TunnelTemplate[] {
+  try {
+    const raw = localStorage.getItem(adhocTunnelHistKey(s));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAdhocTunnelHistory(s: TermSession, list: TunnelTemplate[]) {
+  try {
+    localStorage.setItem(adhocTunnelHistKey(s), JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function shortDomainHead(raw: string): string {
+  const low = raw.trim().toLowerCase();
+  if (!low || !low.includes(".") || /^\d+(\.\d+){3}$/.test(low) || low.includes(":")) {
+    return "";
+  }
+  return low.split(".")[0] || "";
+}
+
 function findSavedSessionForTerm(s: TermSession): SavedSession | undefined {
   const list = callbacks?.getVault()?.sessions ?? [];
   if (s.savedSessionId) {
     const byId = list.find((x) => x.id === s.savedSessionId);
     if (byId) return byId;
   }
-  return list.find(
+  const sHost = s.host.trim().toLowerCase();
+  const sHn = (s.hostname || "").trim().toLowerCase();
+  const sUser = (s.username || "").trim().toLowerCase();
+  const sshAccts = list.filter((x) => x.protocol === "ssh" && !isChannelEndpointSession(x));
+
+  // 1. Exact host + port + username
+  const exact = sshAccts.find(
     (x) =>
-      x.protocol === "ssh" &&
-      x.host === s.host &&
+      x.host.trim().toLowerCase() === sHost &&
       x.port === s.port &&
-      (x.username || "") === (s.username || "")
+      (x.username || "").trim().toLowerCase() === sUser
   );
+  if (exact) return exact;
+
+  // 2. Peer / hostname / linkedHost / short-domain assisted match with same port & user
+  const peers = callbacks?.getPeers() ?? [];
+  const peer = peers.find(
+    (p) =>
+      p.tailscaleIp.trim().toLowerCase() === sHost ||
+      (sHn && p.hostname.trim().toLowerCase() === sHn) ||
+      (shortDomainHead(sHn) && p.hostname.trim().toLowerCase() === shortDomainHead(sHn))
+  );
+  const pHn = peer?.hostname.trim().toLowerCase() ?? "";
+  const pIp = peer?.tailscaleIp.trim().toLowerCase() ?? "";
+  const sShort = shortDomainHead(sHn) || shortDomainHead(sHost);
+
+  const byOwner = sshAccts
+    .filter((x) => x.port === s.port && (x.username || "").trim().toLowerCase() === sUser)
+    .filter((x) => {
+      const xh = x.host.trim().toLowerCase();
+      const xhn = (x.hostname || "").trim().toLowerCase();
+      const xlk = (x.linkedHost || "").trim().toLowerCase();
+      return (
+        (sHn && (xhn === sHn || xlk === sHn || xh === sHn)) ||
+        (pHn && (xhn === pHn || xlk === pHn)) ||
+        (pIp && xh === pIp) ||
+        (sShort && (xhn === sShort || xlk === sShort))
+      );
+    })
+    .sort((a, b) => {
+      const at = (a.tunnelTemplates?.length ?? 0) > 0 ? 1 : 0;
+      const bt = (b.tunnelTemplates?.length ?? 0) > 0 ? 1 : 0;
+      return bt - at || (b.updatedAt || 0) - (a.updatedAt || 0);
+    })[0];
+  if (byOwner) return byOwner;
+
+  // 3. Fallback: same host + port (prefer sessions with tunnel templates)
+  return sshAccts
+    .filter((x) => x.host.trim().toLowerCase() === sHost && x.port === s.port)
+    .sort((a, b) => {
+      const at = (a.tunnelTemplates?.length ?? 0) > 0 ? 1 : 0;
+      const bt = (b.tunnelTemplates?.length ?? 0) > 0 ? 1 : 0;
+      return bt - at || (b.updatedAt || 0) - (a.updatedAt || 0);
+    })[0];
+}
+
+async function ensureSavedSessionForTerm(s: TermSession): Promise<SavedSession | undefined> {
+  const existing = findSavedSessionForTerm(s);
+  if (existing) return existing;
+  const vault = callbacks?.getVault();
+  if (vault?.status.unlocked === false) {
+    callbacks?.showToast(t("vault.status_locked"), true);
+    return undefined;
+  }
+  const ownership = resolveHostOwnership(s.host, s.port, s.hostname || s.host, null);
+  const adhoc = loadAdhocTunnelHistory(s);
+  const resolvedLabel = formatAutoLabel(s.username, s.host, ownership.hostname, s.port, 22);
+  try {
+    const snap = await invoke<VaultSnapshot>("vault_save_session", {
+      session: {
+        id: "",
+        host: s.host,
+        hostname: ownership.hostname,
+        protocol: "ssh",
+        port: s.port,
+        username: s.username,
+        label: s.label || resolvedLabel,
+        authType: s.reconnectReq?.authType || "auto",
+        credentialId: s.reconnectReq?.credentialId || null,
+        deviceKeyId: s.reconnectReq?.deviceKeyId || null,
+        isCustomHost: ownership.isCustomHost,
+        linkedHost: ownership.linkedHost,
+        startupShell: s.reconnectReq?.startupShell || null,
+        osHint: null,
+        proxyJump: s.reconnectReq?.proxyJump || null,
+        identitiesOnly: Boolean(s.reconnectReq?.identitiesOnly),
+        tunnelTemplates: adhoc,
+        fallbackSessionId: null,
+        updatedAt: 0,
+      },
+    });
+    callbacks?.setVault(snap);
+    const saved = snap.sessions.find(
+      (x) =>
+        x.protocol === "ssh" &&
+        !isChannelEndpointSession(x) &&
+        x.host === s.host &&
+        x.port === s.port &&
+        (x.username || "") === (s.username || "")
+    );
+    if (saved) {
+      s.savedSessionId = saved.id;
+      if (s.reconnectReq) s.reconnectReq.savedSessionId = saved.id;
+      renderHomePane();
+      callbacks?.showToast(t("term.tunnels_session_saved"));
+      return saved;
+    }
+  } catch (err) {
+    callbacks?.showToast(String(err), true);
+  }
+  return undefined;
 }
 
 async function autoStartSessionTunnels(s: TermSession) {
@@ -3836,49 +4245,117 @@ async function openTunnelsModal() {
     remotePort: x.remotePort,
     label: x.label,
   }));
+  const vaultUnlocked = callbacks?.getVault()?.status.unlocked !== false;
   const savedSess = findSavedSessionForTerm(s);
-  const templates = savedSess?.tunnelTemplates ?? [];
-  const tplRowsHtml = !savedSess
-    ? `<div class="sftp-empty" style="padding:8px">${esc(t("term.tunnels_templates_empty"))}</div>`
-    : templates.length === 0
-    ? `<div class="sftp-empty" style="padding:8px">${esc(t("term.tunnels_empty"))}</div>`
-    : templates
-        .map(
-          (tpl) => `
+  const templates: TunnelTemplate[] = savedSess
+    ? savedSess.tunnelTemplates ?? []
+    : loadAdhocTunnelHistory(s);
+
+  const findActiveForTpl = (tpl: TunnelTemplate) =>
+    tunnels.find(
+      (x) =>
+        x.localPort === tpl.localPort &&
+        x.remoteHost === tpl.remoteHost &&
+        x.remotePort === tpl.remotePort
+    );
+
+  const upsertTemplate = async (
+    targetSess: SavedSession,
+    entry: { localPort: number; remoteHost: string; remotePort: number; label: string; autoStart: boolean }
+  ): Promise<SavedSession | undefined> => {
+    const existingList = targetSess.tunnelTemplates ?? [];
+    const prev = existingList.find((x) => x.localPort === entry.localPort);
+    const nextTemplates: TunnelTemplate[] = [
+      ...existingList.filter((x) => x.localPort !== entry.localPort),
+      {
+        id: prev?.id || `tpl-${Date.now()}-${entry.localPort}`,
+        localPort: entry.localPort,
+        remoteHost: entry.remoteHost,
+        remotePort: entry.remotePort,
+        label: entry.label || `${entry.remoteHost}:${entry.remotePort}`,
+        autoStart: entry.autoStart,
+      },
+    ];
+    const snap = await invoke<VaultSnapshot>("vault_save_session", {
+      session: { ...targetSess, tunnelTemplates: nextTemplates },
+    });
+    callbacks?.setVault(snap);
+    return snap.sessions.find((x) => x.id === targetSess.id);
+  };
+
+  const unsavedBannerHtml = !savedSess
+    ? `<div class="lock-hint-row" style="padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--warn) 10%,transparent);border:1px solid color-mix(in srgb,var(--warn) 30%,transparent)">
+        <span style="font-size:11.5px;color:var(--text-muted)">${esc(t("term.tunnels_unsaved_hint"))}</span>
+        ${
+          vaultUnlocked
+            ? `<button type="button" class="btn btn-sm" id="tun-save-session">${esc(t("term.tunnels_save_session_btn"))}</button>`
+            : `<button type="button" class="btn btn-sm" id="tun-open-vault">${esc(t("vault.btn_open_settings"))}</button>`
+        }
+      </div>`
+    : "";
+
+  const tplRowsHtml =
+    templates.length === 0
+      ? `<div class="sftp-empty" style="padding:8px">${esc(t("term.tunnels_history_empty"))}</div>`
+      : templates
+          .map((tpl) => {
+            const running = findActiveForTpl(tpl);
+            return `
           <div class="tunnel-row">
             <div>
               <strong>${esc(tpl.label || `${tpl.remoteHost}:${tpl.remotePort}`)}</strong>
               <div class="mono" style="font-size:11.5px;color:var(--text-muted)">127.0.0.1:${tpl.localPort} → ${esc(tpl.remoteHost)}:${tpl.remotePort}</div>
             </div>
-            <div class="toolbar" style="gap:6px">
-              <label class="check-row" style="margin:0;font-size:11.5px">
-                <input type="checkbox" data-tpl-auto="${esc(tpl.id)}" ${tpl.autoStart ? "checked" : ""} />
+            <div class="toolbar" style="gap:6px;flex-wrap:nowrap">
+              ${
+                running
+                  ? `<button type="button" class="btn btn-sm" data-tun-rm="${esc(running.tunnelId)}">${esc(t("term.tunnels_stop"))}</button>`
+                  : `<button type="button" class="btn btn-sm btn-primary" data-tpl-start="${esc(tpl.id)}">${esc(t("term.tunnels_start_btn"))}</button>`
+              }
+              <label class="check-row" style="margin:0;font-size:11.5px;white-space:nowrap">
+                <input type="checkbox" data-tpl-auto="${esc(tpl.id)}" ${savedSess && tpl.autoStart ? "checked" : ""} ${!savedSess && !vaultUnlocked ? "disabled" : ""} />
                 <span>${esc(t("term.tunnels_auto_start"))}</span>
               </label>
-              <button class="btn btn-sm" data-tpl-rm="${esc(tpl.id)}">${esc(t("term.ctx_delete"))}</button>
+              <button type="button" class="btn btn-sm" data-tpl-rm="${esc(tpl.id)}">${esc(t("term.ctx_delete"))}</button>
             </div>
-          </div>`
-        )
-        .join("");
+          </div>`;
+          })
+          .join("");
 
   const rowsHtml =
     tunnels.length === 0
       ? `<div class="sftp-empty" style="padding:10px">${esc(t("term.tunnels_empty"))}</div>`
       : tunnels
-          .map(
-            (tun) => `
+          .map((tun) => {
+            const alreadyTpl = Boolean(
+              savedSess?.tunnelTemplates?.some(
+                (x) =>
+                  x.localPort === tun.localPort &&
+                  x.remoteHost === tun.remoteHost &&
+                  x.remotePort === tun.remotePort &&
+                  x.autoStart
+              )
+            );
+            return `
           <div class="tunnel-row">
             <div>
               <strong>${esc(tun.label)}</strong>
               <div class="mono" style="font-size:11.5px;color:var(--text-muted)">127.0.0.1:${tun.localPort} → ${esc(tun.remoteHost)}:${tun.remotePort}</div>
             </div>
-            <button class="btn btn-sm" data-tun-rm="${esc(tun.tunnelId)}">${esc(t("term.tunnels_stop"))}</button>
-          </div>`
-          )
+            <div class="toolbar" style="gap:6px;flex-wrap:nowrap">
+              ${
+                !alreadyTpl && (savedSess || vaultUnlocked)
+                  ? `<button type="button" class="btn btn-sm" data-tun-save="${esc(tun.tunnelId)}">${esc(t("term.tunnels_save_as_tpl"))}</button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-sm" data-tun-rm="${esc(tun.tunnelId)}">${esc(t("term.tunnels_stop"))}</button>
+            </div>
+          </div>`;
+          })
           .join("");
 
   const host = showSubModal(`
-    <div class="modal-dialog" style="width:min(520px,calc(100vw - 32px))">
+    <div class="modal-dialog" style="width:min(560px,calc(100vw - 32px))">
       <div class="modal-head">
         <div>
           <h3 class="modal-title">${esc(t("term.tunnels_title"))}</h3>
@@ -3889,7 +4366,8 @@ async function openTunnelsModal() {
       <div class="modal-body">
         <div class="vault-list">${rowsHtml}</div>
         <div class="guide-box" style="display:flex;flex-direction:column;gap:6px">
-          <strong style="font-size:12.5px">${esc(t("term.tunnels_templates_title"))}</strong>
+          <strong style="font-size:12.5px">${esc(t("term.tunnels_templates_and_history"))}</strong>
+          ${unsavedBannerHtml}
           <div class="vault-list">${tplRowsHtml}</div>
         </div>
         <form id="tunnel-add-form" class="guide-box" style="display:flex;flex-direction:column;gap:8px">
@@ -3912,14 +4390,10 @@ async function openTunnelsModal() {
               <input id="tun-rport" type="number" min="1" max="65535" value="6006" required />
             </div>
           </div>
-          ${
-            savedSess
-              ? `<label class="check-row" style="margin:0;font-size:12px">
-                  <input type="checkbox" id="tun-save-tpl" />
-                  <span>${esc(t("term.tunnels_save_template"))}</span>
-                </label>`
-              : ""
-          }
+          <label class="check-row" style="margin:0;font-size:12px;${!savedSess && !vaultUnlocked ? "opacity:0.65" : ""}">
+            <input type="checkbox" id="tun-save-tpl" ${!savedSess && !vaultUnlocked ? "disabled" : ""} />
+            <span>${esc(t("term.tunnels_save_template"))}</span>
+          </label>
           <div class="toolbar">
             <button type="submit" class="btn btn-sm btn-primary">${esc(t("term.tunnels_start"))}</button>
           </div>
@@ -3928,6 +4402,16 @@ async function openTunnelsModal() {
     </div>
   `);
   if (!host) return;
+
+  host.querySelector("#tun-save-session")?.addEventListener("click", async () => {
+    const created = await ensureSavedSessionForTerm(s);
+    if (created) void openTunnelsModal();
+  });
+  host.querySelector("#tun-open-vault")?.addEventListener("click", () => {
+    closeSubModal(true);
+    callbacks?.openVaultSettings();
+  });
+
   host.querySelectorAll<HTMLElement>("[data-tun-rm]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.tunRm;
@@ -3941,40 +4425,105 @@ async function openTunnelsModal() {
       }
     });
   });
-  host.querySelectorAll<HTMLInputElement>("[data-tpl-auto]").forEach((cb) => {
-    cb.addEventListener("change", async () => {
-      if (!savedSess) return;
-      const tid = cb.dataset.tplAuto;
-      const nextTemplates: TunnelTemplate[] = (savedSess.tunnelTemplates ?? []).map((x) =>
-        x.id === tid ? { ...x, autoStart: cb.checked } : x
-      );
-      try {
-        const snap = await invoke<VaultSnapshot>("vault_save_session", {
-          session: { ...savedSess, tunnelTemplates: nextTemplates },
-        });
-        callbacks?.setVault(snap);
-      } catch (err) {
-        callbacks?.showToast(String(err), true);
-      }
-    });
-  });
-  host.querySelectorAll<HTMLElement>("[data-tpl-rm]").forEach((btn) => {
+
+  host.querySelectorAll<HTMLElement>("[data-tun-save]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!savedSess) return;
-      const tid = btn.dataset.tplRm;
-      const nextTemplates = (savedSess.tunnelTemplates ?? []).filter((x) => x.id !== tid);
+      const id = btn.dataset.tunSave;
+      const tun = tunnels.find((x) => x.tunnelId === id);
+      if (!tun) return;
       try {
-        const snap = await invoke<VaultSnapshot>("vault_save_session", {
-          session: { ...savedSess, tunnelTemplates: nextTemplates },
+        const targetSess = savedSess ?? (await ensureSavedSessionForTerm(s));
+        if (!targetSess) return;
+        await upsertTemplate(targetSess, {
+          localPort: tun.localPort,
+          remoteHost: tun.remoteHost,
+          remotePort: tun.remotePort,
+          label: tun.label,
+          autoStart: true,
         });
-        callbacks?.setVault(snap);
-        callbacks?.showToast(t("term.tunnels_template_removed"));
+        callbacks?.showToast(t("term.tunnels_template_saved"));
         void openTunnelsModal();
       } catch (err) {
         callbacks?.showToast(String(err), true);
       }
     });
   });
+
+  host.querySelectorAll<HTMLElement>("[data-tpl-start]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const tid = btn.dataset.tplStart;
+      const tpl = templates.find((x) => x.id === tid);
+      if (!tpl) return;
+      try {
+        const info = await invoke<SshTunnelInfo>("ssh_add_tunnel", {
+          sessionId: s.id,
+          localPort: tpl.localPort,
+          remoteHost: tpl.remoteHost,
+          remotePort: tpl.remotePort,
+          label: tpl.label || null,
+        });
+        callbacks?.showToast(
+          t("term.tunnels_started", {
+            local: info.localPort,
+            remote: `${info.remoteHost}:${info.remotePort}`,
+          })
+        );
+        void openTunnelsModal();
+      } catch (err) {
+        callbacks?.showToast(String(err), true);
+      }
+    });
+  });
+
+  host.querySelectorAll<HTMLInputElement>("[data-tpl-auto]").forEach((cb) => {
+    cb.addEventListener("change", async () => {
+      const tid = cb.dataset.tplAuto;
+      const targetTpl = templates.find((x) => x.id === tid);
+      if (!targetTpl) return;
+      try {
+        const targetSess = savedSess ?? (await ensureSavedSessionForTerm(s));
+        if (!targetSess) {
+          cb.checked = false;
+          return;
+        }
+        await upsertTemplate(targetSess, {
+          localPort: targetTpl.localPort,
+          remoteHost: targetTpl.remoteHost,
+          remotePort: targetTpl.remotePort,
+          label: targetTpl.label,
+          autoStart: cb.checked,
+        });
+        if (!savedSess) void openTunnelsModal();
+      } catch (err) {
+        callbacks?.showToast(String(err), true);
+      }
+    });
+  });
+
+  host.querySelectorAll<HTMLElement>("[data-tpl-rm]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const tid = btn.dataset.tplRm;
+      if (savedSess) {
+        const nextTemplates = (savedSess.tunnelTemplates ?? []).filter((x) => x.id !== tid);
+        try {
+          const snap = await invoke<VaultSnapshot>("vault_save_session", {
+            session: { ...savedSess, tunnelTemplates: nextTemplates },
+          });
+          callbacks?.setVault(snap);
+          callbacks?.showToast(t("term.tunnels_template_removed"));
+          void openTunnelsModal();
+        } catch (err) {
+          callbacks?.showToast(String(err), true);
+        }
+      } else {
+        const nextHist = loadAdhocTunnelHistory(s).filter((x) => x.id !== tid);
+        saveAdhocTunnelHistory(s, nextHist);
+        callbacks?.showToast(t("term.tunnels_template_removed"));
+        void openTunnelsModal();
+      }
+    });
+  });
+
   host.querySelector<HTMLFormElement>("#tunnel-add-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const label = (host.querySelector<HTMLInputElement>("#tun-label")?.value ?? "").trim();
@@ -3990,27 +4539,32 @@ async function openTunnelsModal() {
         remotePort,
         label: label || null,
       });
-      if (saveTpl && savedSess) {
-        const nextTemplates: TunnelTemplate[] = [
-          ...(savedSess.tunnelTemplates ?? []).filter((x) => x.localPort !== localPort),
-          {
-            id: `tpl-${Date.now()}`,
+      const targetSess = savedSess ?? (saveTpl ? await ensureSavedSessionForTerm(s) : undefined);
+      if (targetSess) {
+        try {
+          const prev = (targetSess.tunnelTemplates ?? []).find((x) => x.localPort === localPort);
+          await upsertTemplate(targetSess, {
             localPort,
             remoteHost,
             remotePort,
             label: label || `${remoteHost}:${remotePort}`,
-            autoStart: true,
-          },
-        ];
-        try {
-          const snap = await invoke<VaultSnapshot>("vault_save_session", {
-            session: { ...savedSess, tunnelTemplates: nextTemplates },
+            autoStart: saveTpl ? true : Boolean(prev?.autoStart),
           });
-          callbacks?.setVault(snap);
-          callbacks?.showToast(t("term.tunnels_template_saved"));
+          if (saveTpl) callbacks?.showToast(t("term.tunnels_template_saved"));
         } catch (err) {
           callbacks?.showToast(String(err), true);
         }
+      } else {
+        const hist = loadAdhocTunnelHistory(s).filter((x) => x.localPort !== localPort);
+        hist.push({
+          id: `hist-${Date.now()}-${localPort}`,
+          localPort,
+          remoteHost,
+          remotePort,
+          label: label || `${remoteHost}:${remotePort}`,
+          autoStart: false,
+        });
+        saveAdhocTunnelHistory(s, hist);
       }
       callbacks?.showToast(
         t("term.tunnels_started", { local: info.localPort, remote: `${info.remoteHost}:${info.remotePort}` })
@@ -4203,19 +4757,6 @@ function renderConnectModal() {
         </div>
       `;
 
-  const jumpQuickOpts = [
-    `<option value="">${esc(t("term.proxy_jump_picker_none"))}</option>`,
-    ...(vault?.sessions ?? [])
-      .filter((s) => s.protocol === "ssh" && s.id !== pendingPrefill.savedSessionId)
-      .map(
-        (s) =>
-          `<option value="session:${esc(s.id)}">${esc(s.label || `${s.username ? `${s.username}@` : ""}${s.host}:${s.port}`)}</option>`
-      ),
-    ...(callbacks?.getPeers() ?? [])
-      .filter((p) => p.online && p.tailscaleIp !== pendingPrefill.host)
-      .map((p) => `<option value="${esc(p.hostname)}">${esc(p.hostname)} (${esc(p.tailscaleIp)})</option>`),
-  ].join("");
-
   const fallbackCandidate = (() => {
     const allSsh = (vault?.sessions ?? []).filter(
       (s) => s.protocol === "ssh" && s.id !== pendingPrefill.savedSessionId
@@ -4289,24 +4830,19 @@ function renderConnectModal() {
             <select id="ssh-shell">${buildShellOptionsHtml(pendingPrefill.targetOs, shellVal)}</select>
           </div>
         </div>
+        ${renderProxyJumpSectionHtml({
+          idPrefix: "ssh-pj",
+          value: pendingPrefill.proxyJump,
+          identitiesOnly: pendingPrefill.identitiesOnly,
+          excludeSessionId: pendingPrefill.savedSessionId,
+          excludeHost: pendingPrefill.host,
+        })}
         <div class="auth-seg-tabs" role="tablist">
           <button type="button" class="auth-seg-btn ${mode === "auto" ? "active" : ""}" data-auth-tab="auto">${esc(t("term.auth_tab_auto"))}</button>
           <button type="button" class="auth-seg-btn ${mode === "key" ? "active" : ""}" data-auth-tab="key">${esc(t("term.auth_tab_key"))}</button>
           <button type="button" class="auth-seg-btn ${mode === "password" ? "active" : ""}" data-auth-tab="password">${esc(t("term.auth_tab_password"))}</button>
         </div>
         ${sshAuthBodyHtml}
-        <details class="adv-dl-details" ${pendingPrefill.proxyJump || pendingPrefill.identitiesOnly ? "open" : ""}>
-          <summary style="font-size:12px">${esc(t("term.proxy_jump"))}</summary>
-          <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">
-            <select id="ssh-proxy-jump-pick">${jumpQuickOpts}</select>
-            <input id="ssh-proxy-jump" type="text" value="${esc(pendingPrefill.proxyJump)}" placeholder="${esc(t("term.proxy_jump_placeholder"))}" />
-            <label class="check-row" style="margin:0;font-size:12px">
-              <input type="checkbox" id="ssh-identities-only" ${pendingPrefill.identitiesOnly ? "checked" : ""} />
-              <span>${esc(t("term.identities_only"))}</span>
-            </label>
-            <div style="font-size:11.5px;color:var(--text-muted)">${esc(t("term.proxy_jump_hint"))}</div>
-          </div>
-        </details>
       `;
 
   modal.innerHTML = `
@@ -4388,9 +4924,7 @@ function renderConnectModal() {
   };
   modal.querySelector("#term-modal-close")?.addEventListener("click", closeModal);
   modal.querySelector("#term-modal-cancel")?.addEventListener("click", closeModal);
-  modal.querySelector("#term-modal-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "term-modal-backdrop") closeModal();
-  });
+  bindBackdropClose(modal.querySelector<HTMLElement>("#term-modal-backdrop"), closeModal);
 
   const hostPickerSel = modal.querySelector<HTMLSelectElement>("#connect-host-picker");
   const hostInp = modal.querySelector<HTMLInputElement>("#ssh-host");
@@ -4402,17 +4936,17 @@ function renderConnectModal() {
   const credSel = modal.querySelector<HTMLSelectElement>("#ssh-vault-cred");
   const keySourceSel = modal.querySelector<HTMLSelectElement>("#ssh-key-source");
   const quickCredSel = modal.querySelector<HTMLSelectElement>("#ssh-quick-cred");
-  const pjInp = modal.querySelector<HTMLInputElement>("#ssh-proxy-jump");
-  const pjPickSel = modal.querySelector<HTMLSelectElement>("#ssh-proxy-jump-pick");
-  const idOnlyCb = modal.querySelector<HTMLInputElement>("#ssh-identities-only");
+  const pjInp = modal.querySelector<HTMLInputElement>("#ssh-pj-input");
+  const idOnlyCb = modal.querySelector<HTMLInputElement>("#ssh-pj-id-only");
 
-  pjPickSel?.addEventListener("change", () => {
-    const picked = pjPickSel.value;
-    if (!picked || !pjInp) return;
-    const cur = pjInp.value.trim();
-    pjInp.value = cur ? `${cur},${picked}` : picked;
-    pendingPrefill.proxyJump = pjInp.value.trim();
-    pjPickSel.value = "";
+  wireProxyJumpSection(modal, {
+    idPrefix: "ssh-pj",
+    excludeSessionId: pendingPrefill.savedSessionId,
+    excludeHost: pendingPrefill.host,
+    onChange: (val, idOnly) => {
+      pendingPrefill.proxyJump = val;
+      pendingPrefill.identitiesOnly = idOnly;
+    },
   });
 
   modal.querySelector("#ssh-try-fallback")?.addEventListener("click", () => {
@@ -4886,6 +5420,14 @@ function renderConnectModal() {
             },
           });
           callbacks?.setVault(snap);
+          const resolvedSaved = snap.sessions.find(
+            (x) =>
+              (existingSaved?.id && x.id === existingSaved.id) ||
+              (x.protocol === "ssh" && x.host === host && x.port === port && x.username === username)
+          );
+          if (resolvedSaved) {
+            req.savedSessionId = resolvedSaved.id;
+          }
           if (ownership.isCustomHost) callbacks?.onProbeEndpoints();
         } catch {
           // Non-fatal if vault is locked
@@ -6241,7 +6783,8 @@ export async function openTerminalConnectModal(prefill?: {
       [hint, allKeys] = await Promise.all([
         invoke<SshConfigHint>("get_ssh_config_hint", { hostIp: host, hostname }),
         invoke<string[]>("list_local_ssh_keys"),
-      ]);
+        refreshSshConfigAliases(),
+      ]).then((res) => [res[0], res[1]] as [SshConfigHint, string[]]);
     } catch {
       // Ignore hint lookup errors
     }

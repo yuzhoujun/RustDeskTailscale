@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6-beta.2-win-linux] - 2026-12-30
+
+### Added
+- **Shared Multi-Hop `ProxyJump` Chip Picker & `~/.ssh/config` Alias Listing** (#5): Added `list_ssh_config_aliases` backend command and extracted a shared ProxyJump picker used in both the **New Connection** modal (moved up above auth tabs) and **Edit Session** modal. Includes readable multi-hop chips (resolving `session:<id>` to friendly labels), `<optgroup>` candidates for saved SSH sessions / `~/.ssh/config` aliases / online Tailscale nodes, safe replace-by-default selection with an explicit **+ Next Hop** append button, and clear background-chaining guidance (no need to manually open a jump host tab or configure port forwards first).
+- **Per-Session Tunnel History & Enhanced Template Controls** (#5): Upgraded the Tunnels modal to show **Start / Stop**, **Auto-start**, and **Delete** on every history/template row, **Save as Template** on running tunnels, local ad-hoc history fallback for unsaved sessions, and a one-click **Save Session for Persistent Templates** button when the session is not yet in the vault.
+
+### Changed
+- **Hardened `ProxyJump` Backend Resolution & Diagnostics** (#5): Tailscale peer jump hops now back-lookup matching Vault SSH sessions, `~/.ssh/config` entries, and bound Vault device keys before falling back to the target session user. Added `HostName` and short-label (`.local` / FQDN) matching in `resolve_ssh_config_alias_for_user`, downgraded password-only hop sessions without a saved credential ID to `auto`, added local key fallback when a jump hop's password fails (unless `IdentitiesOnly` is set), and included jump source and auth mode in error prefixes.
+- **Multi-Tier Linux Display Probe with Source Details** (#7): Upgraded `POSIX_DISPLAY_CHECK_SCRIPT` to fall back from DRM sysfs -> active X11 (`xrandr --query` with automatic user `XAUTHORITY` discovery and `timeout 2`) -> active Wayland session (`wlr-randr` / `kscreen-doctor` / socket check), and updated Windows WMI markers with source tags (`wmi-monitor` / `wmi-video` / `wmi-none`). Surfaces probe source detail (`drm`, `xrandr :1 1920x1080`, `wayland wayland-0`, etc.) in `SshDisplayStateEvent`, diagnostic logs, and the headless badge tooltip.
+
+### Fixed
+- **Modal Backdrop Drag-Selection Accidental Close** (#6): Added shared `bindBackdropClose` helper (`src/modal_utils.ts`) verifying both `pointerdown` and `click` occur on the backdrop itself, and applied it across all 11 modal backdrops in `src/terminal.ts`, `src/main.ts`, and `src/transfer.ts` so dragging text selection outside a dialog never discards edits or skips file conflicts.
+- **Tunnel Template Session Matching & `savedSessionId` Propagation** (#5): Relaxed `findSavedSessionForTerm` to assist matching by `hostname`, `linkedHost`, Tailscale peer, and short domain label, and ensured newly saved SSH sessions propagate `req.savedSessionId` into `createSessionPane`.
+
 ## [0.6.6-beta.1-win-linux] - 2026-12-29
 
 ### Added

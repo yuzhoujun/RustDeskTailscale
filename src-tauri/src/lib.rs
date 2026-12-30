@@ -541,6 +541,7 @@ pub fn run() {
             commands::probe_tcp_endpoints,
             commands::probe_tcp_endpoints_detailed,
             commands::get_ssh_config_hint,
+            commands::list_ssh_config_aliases,
             commands::list_local_ssh_keys,
             commands::ssh_connect,
             commands::ssh_write,

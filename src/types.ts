@@ -283,6 +283,7 @@ export interface SshJumpHop {
   credentialId?: string | null;
   deviceKeyId?: string | null;
   identitiesOnly?: boolean;
+  sourceHint?: string | null;
 }
 
 export interface TunnelTemplate {
@@ -430,6 +431,7 @@ export interface SshDisplayStateEvent {
   host: string;
   label: string | null;
   headless: boolean;
+  detail?: string | null;
 }
 
 export interface SshTunnelInfo {

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
+import { bindBackdropClose } from "./modal_utils";
 import type {
   ActiveSshSessionSummary,
   LocalFsEntry,
@@ -822,9 +823,7 @@ function openChannelPickerModal(host: MergedTransferHost, initialProto?: "sftp" 
     if (document.body.contains(wrap)) renderPicker();
   };
 
-  wrap.addEventListener("click", (e) => {
-    if (e.target === wrap) wrap.remove();
-  });
+  bindBackdropClose(wrap, () => wrap.remove());
   root.appendChild(wrap);
   renderPicker();
   void runLatencyTests();
@@ -892,9 +891,7 @@ function openNewTransferModal() {
     </div>
   `;
 
-  wrap.addEventListener("click", (e) => {
-    if (e.target === wrap) wrap.remove();
-  });
+  bindBackdropClose(wrap, () => wrap.remove());
   wrap.querySelectorAll<HTMLElement>("[data-ftm-close]").forEach((b) => {
     b.addEventListener("click", () => wrap.remove());
   });
@@ -966,9 +963,7 @@ function askConflictModal(
       wrap.remove();
       resolve(choice);
     };
-    wrap.addEventListener("click", (e) => {
-      if (e.target === wrap) finish("skip");
-    });
+    bindBackdropClose(wrap, () => finish("skip"));
     wrap.querySelectorAll<HTMLElement>("[data-act]").forEach((btn) => {
       btn.addEventListener("click", () => finish(btn.dataset.act as "overwrite" | "rename" | "skip"));
     });

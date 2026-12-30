@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getActiveLocaleCode, loadLocale, loadLocalesList, t } from "./i18n";
+import { bindBackdropClose } from "./modal_utils";
 import {
   activateActiveSshSession,
   adoptDetachedSession,
@@ -173,6 +174,7 @@ interface UiState {
   } | null;
   userAccessApplying: boolean;
   headlessConfirmPeer: PeerInfo | null;
+  displayProbeDetails: Record<string, string>;
   dashboardPicker: { kind: "rdp" | "ssh" | "transfer"; peer: PeerInfo } | null;
   aliasModal: { key: string; original: string } | null;
   vaultModal: null | "cred" | "key" | "enableMaster" | "changeMaster" | "disableMaster" | "exportBackup" | "importBackup";
@@ -200,6 +202,7 @@ const state: UiState = {
   diagJsMode: "new",
   pingMap: {},
   probeMap: {},
+  displayProbeDetails: {},
   endpointProbeMap: {},
   endpointLatencyMap: {},
   retestingHosts: {},
@@ -1027,6 +1030,9 @@ async function autoProbeDisplaysViaSsh(peers: PeerInfo[]) {
             deviceKeyId: state.vault.status.canLaunchSaved ? savedSsh?.deviceKeyId ?? null : null,
           },
         });
+        if (res.detail) {
+          state.displayProbeDetails[p.hostname] = res.detail;
+        }
         if (res.state === "headless" || res.state === "connected") {
           const isHeadless = res.state === "headless";
           if (state.config.headlessPeers?.[p.hostname] !== isHeadless) {
@@ -1744,8 +1750,12 @@ function renderDashboard(env: EnvOverview): string {
             const rdReady = p.online && (probe ? probe.rustdeskOpen : true);
             const rdpReady = p.online && !!probe?.rdpOpen;
             const directCls = rdReady ? (isHeadless ? "btn-warn-outline" : "btn-primary") : "";
+            const displayProbeDetail = state.displayProbeDetails[p.hostname];
+            const headlessBadgeTip = displayProbeDetail
+              ? `${t("dashboard.headless_direct_tip")} (${displayProbeDetail})`
+              : t("dashboard.headless_direct_tip");
             const directTip = isHeadless
-              ? t("dashboard.headless_direct_tip")
+              ? headlessBadgeTip
               : `RustDesk ${port}`;
             const rdpCls = rdpReady ? "btn-primary" : "";
             const hasSavedSsh = Boolean(
@@ -1788,7 +1798,7 @@ function renderDashboard(env: EnvOverview): string {
                     <button type="button" class="host-alias-btn" data-edit-alias-key="${escapeHtml(p.hostname)}" data-edit-alias-orig="${escapeHtml(p.hostname)}" title="${escapeHtml(t("host.alias_edit_tip"))}">${ICONS.edit}</button>
                     ${
                       isHeadless
-                        ? `<span class="headless-chip" title="${escapeHtml(t("dashboard.headless_direct_tip"))}">${escapeHtml(t("dashboard.headless_badge"))}</span>`
+                        ? `<span class="headless-chip" title="${escapeHtml(headlessBadgeTip)}">${escapeHtml(t("dashboard.headless_badge"))}</span>`
                         : ""
                     }
                   </div>
@@ -3793,7 +3803,7 @@ function renderSettings(): string {
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-title">${escapeHtml(t("settings.about.title"))}</h2>
-          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.6-beta.1")} • AGPL-3.0</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted)">v${escapeHtml(state.runtime?.version ?? "0.6.6-beta.2")} • AGPL-3.0</span>
         </div>
         <p class="panel-desc">${escapeHtml(t("settings.about.body"))}</p>
         <div class="toolbar">
@@ -4612,7 +4622,7 @@ function renderSidebar() {
         <div class="brand-mark">RT</div>
         <div class="brand-text">
           <div class="brand-name">${escapeHtml(t("app.title"))}</div>
-          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.6-beta.1")}</div>
+          <div class="brand-ver">v${escapeHtml(state.runtime?.version ?? "0.6.6-beta.2")}</div>
         </div>
       </div>
       <button class="icon-btn" data-action="toggle-sidebar" title="Toggle sidebar">${collapsed ? ICONS.expand : ICONS.collapse}</button>
@@ -5000,11 +5010,9 @@ function bindEvents() {
     });
   });
 
-  document.getElementById("diag-preview-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "diag-preview-backdrop") {
-      state.diagPreviewReport = null;
-      render();
-    }
+  bindBackdropClose(document.getElementById("diag-preview-backdrop"), () => {
+    state.diagPreviewReport = null;
+    render();
   });
 
   const setRdpQuality = document.getElementById("set-rdp-quality") as HTMLSelectElement | null;
@@ -5335,11 +5343,9 @@ function bindEvents() {
   });
 
   // Host alias modal actions
-  document.getElementById("alias-modal-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "alias-modal-backdrop") {
-      state.aliasModal = null;
-      render();
-    }
+  bindBackdropClose(document.getElementById("alias-modal-backdrop"), () => {
+    state.aliasModal = null;
+    render();
   });
   document.querySelectorAll<HTMLElement>("[data-alias-close]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -5364,11 +5370,9 @@ function bindEvents() {
   });
 
   // Dashboard quick history picker modal
-  document.getElementById("picker-modal-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "picker-modal-backdrop") {
-      state.dashboardPicker = null;
-      render();
-    }
+  bindBackdropClose(document.getElementById("picker-modal-backdrop"), () => {
+    state.dashboardPicker = null;
+    render();
   });
   document.querySelectorAll<HTMLElement>("[data-picker-close]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -5499,11 +5503,9 @@ function bindEvents() {
   });
 
   // Headless click-guard modal actions
-  document.getElementById("headless-modal-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "headless-modal-backdrop") {
-      state.headlessConfirmPeer = null;
-      render();
-    }
+  bindBackdropClose(document.getElementById("headless-modal-backdrop"), () => {
+    state.headlessConfirmPeer = null;
+    render();
   });
   document.querySelectorAll<HTMLElement>("[data-headless-act]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -5678,13 +5680,11 @@ function bindEvents() {
     });
   });
 
-  document.getElementById("vault-modal-backdrop")?.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).id === "vault-modal-backdrop") {
-      state.vaultModal = null;
-      state.vaultEditId = null;
-      state.vaultError = "";
-      render();
-    }
+  bindBackdropClose(document.getElementById("vault-modal-backdrop"), () => {
+    state.vaultModal = null;
+    state.vaultEditId = null;
+    state.vaultError = "";
+    render();
   });
 
   document.querySelectorAll<HTMLElement>("[data-vault-edit-cred]").forEach((btn) => {
@@ -6050,12 +6050,9 @@ function bindEvents() {
     render();
   });
 
-  const guideBackdrop = document.getElementById("guide-modal-backdrop");
-  guideBackdrop?.addEventListener("click", (e) => {
-    if (e.target === guideBackdrop) {
-      state.showOnboardingGuide = false;
-      render();
-    }
+  bindBackdropClose(document.getElementById("guide-modal-backdrop"), () => {
+    state.showOnboardingGuide = false;
+    render();
   });
 
   document.querySelectorAll<HTMLElement>("#main-mount [data-action], #modal-mount [data-action]").forEach((el) => {
@@ -6843,12 +6840,15 @@ async function bootstrap() {
   });
 
   void listen<SshDisplayStateEvent>("ssh-display-state", async (ev) => {
-    const { host, label, headless } = ev.payload;
+    const { host, label, headless, detail } = ev.payload;
     const peer = state.overview?.tailscale.peers.find(
       (p) => p.tailscaleIp === host || (label && p.hostname === label)
     );
     const key = peer?.hostname || label || host;
     if (!key) return;
+    if (detail) {
+      state.displayProbeDetails[key] = detail;
+    }
     if (state.config.headlessPeers?.[key] !== headless) {
       const next = { ...(state.config.headlessPeers ?? {}), [key]: headless };
       await saveConfig({ ...state.config, headlessPeers: next });

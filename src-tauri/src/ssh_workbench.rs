@@ -23,9 +23,9 @@ use tokio::sync::{mpsc, Mutex};
 
 const MONITOR_SCRIPT: &str = r#"sh -c 'echo "HOST:$(hostname 2>/dev/null)"; head -n 1 /proc/stat 2>/dev/null | sed "s/^/CPU:/"; grep -E "^(MemTotal|MemAvailable):" /proc/meminfo 2>/dev/null | sed "s/^/MEM:/"; cat /proc/net/dev 2>/dev/null | awk -F: "NR>2 && \$1 !~ /lo/{split(\$2,a,\" \"); rx+=a[1]; tx+=a[9]} END{printf \"NET:%0.0f %0.0f\n\", rx, tx}"; cut -d" " -f1 /proc/uptime 2>/dev/null | sed "s/^/UP:/"; who 2>/dev/null | awk "{c[\$1]++} END{for(u in c){printf \"%s%s \", u, (c[u]>1?\" (x\"c[u]\")\":\"\")}}" | sed "s/^/USR:/"; echo ""; df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk "NR>1 && \$1 ~ /^\//{print \"DSK:\" \$6 \" \" \$5}"'"#;
 
-const POSIX_DISPLAY_CHECK_SCRIPT: &str = r#"sh -c 'OS=$(uname -s 2>/dev/null); if [ "$OS" = "Darwin" ]; then if system_profiler SPDisplaysDataType 2>/dev/null | grep -qiE "Resolution:|Online: Yes"; then echo "DRM:CONNECTED"; else echo "DRM:HEADLESS"; fi; elif ls /sys/class/drm/*/status >/dev/null 2>&1; then if grep -q "^connected$" /sys/class/drm/*/status 2>/dev/null; then echo "DRM:CONNECTED"; else echo "DRM:HEADLESS"; fi; else echo "DRM:UNKNOWN"; fi'"#;
+const POSIX_DISPLAY_CHECK_SCRIPT: &str = r#"sh -c 'OS=$(uname -s 2>/dev/null); if [ "$OS" = "Darwin" ]; then if system_profiler SPDisplaysDataType 2>/dev/null | grep -qiE "Resolution:|Online: Yes"; then echo "DRM:CONNECTED:macos"; else echo "DRM:HEADLESS:macos"; fi; exit 0; fi; HAS_DRM=0; if ls /sys/class/drm/*/status >/dev/null 2>&1; then HAS_DRM=1; if grep -q "^connected$" /sys/class/drm/*/status 2>/dev/null; then echo "DRM:CONNECTED:drm"; exit 0; fi; fi; UID_NUM=$(id -u 2>/dev/null); if command -v xrandr >/dev/null 2>&1 && ls /tmp/.X11-unix/X* >/dev/null 2>&1; then TO=""; if command -v timeout >/dev/null 2>&1; then TO="timeout 2"; fi; XORG_AUTH=$(ps -u "$UID_NUM" -o args= 2>/dev/null | sed -n "s/.*-auth \([^ ]*\).*/\1/p" | head -n 1); for sock in /tmp/.X11-unix/X*; do [ -S "$sock" ] || continue; D=":$(basename "$sock" | sed "s/^X//")"; XOUT=""; for af in "$XORG_AUTH" "/run/user/$UID_NUM/gdm/Xauthority" "$HOME/.Xauthority" ""; do if [ -n "$af" ]; then [ -r "$af" ] || continue; XOUT=$(DISPLAY="$D" XAUTHORITY="$af" $TO xrandr --query 2>/dev/null); else XOUT=$(DISPLAY="$D" $TO xrandr --query 2>/dev/null); fi; [ -n "$XOUT" ] && break; done; MODE=$(printf "%s\n" "$XOUT" | awk "/ connected / { for(i=1;i<=NF;i++) if (\$i ~ /^[0-9]+x[0-9]+[+][0-9]+[+][0-9]+/) { print \$i; exit } }"); if [ -n "$MODE" ]; then RES=$(printf "%s" "$MODE" | cut -d+ -f1); echo "DRM:CONNECTED:xrandr $D $RES"; exit 0; fi; done; fi; if [ -n "$UID_NUM" ] && [ -d "/run/user/$UID_NUM" ]; then for ws in /run/user/"$UID_NUM"/wayland-*; do [ -S "$ws" ] || continue; case "$ws" in *.lock) continue;; esac; WNAME=$(basename "$ws"); if command -v wlr-randr >/dev/null 2>&1; then if WAYLAND_DISPLAY="$WNAME" XDG_RUNTIME_DIR="/run/user/$UID_NUM" wlr-randr 2>/dev/null | grep -qi "Enabled: yes"; then echo "DRM:CONNECTED:wayland $WNAME"; exit 0; fi; elif command -v kscreen-doctor >/dev/null 2>&1; then if WAYLAND_DISPLAY="$WNAME" XDG_RUNTIME_DIR="/run/user/$UID_NUM" kscreen-doctor -o 2>/dev/null | grep -qi "enabled"; then echo "DRM:CONNECTED:wayland $WNAME"; exit 0; fi; else echo "DRM:CONNECTED:wayland $WNAME"; exit 0; fi; done; fi; if [ "$HAS_DRM" = "1" ]; then echo "DRM:HEADLESS:none"; else echo "DRM:UNKNOWN:none"; fi'"#;
 
-const WINDOWS_DISPLAY_PS_SCRIPT: &str = r#"$m = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue; if ($m) { 'DRM:CONNECTED' } else { $v = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.CurrentHorizontalResolution -gt 0 }; if ($v) { 'DRM:CONNECTED' } else { 'DRM:HEADLESS' } }"#;
+const WINDOWS_DISPLAY_PS_SCRIPT: &str = r#"$m = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue; if ($m) { 'DRM:CONNECTED:wmi-monitor' } else { $v = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.CurrentHorizontalResolution -gt 0 }; if ($v) { 'DRM:CONNECTED:wmi-video' } else { 'DRM:HEADLESS:wmi-none' } }"#;
 
 fn build_windows_display_cmd() -> String {
     let utf16_bytes: Vec<u8> = WINDOWS_DISPLAY_PS_SCRIPT
@@ -56,11 +56,28 @@ async fn exec_short(handle: &Arc<Handle<WorkbenchHandler>>, cmd: &str, timeout_s
     }
 }
 
-fn parse_display_probe_marker(output: &str) -> Option<bool> {
+pub(crate) fn parse_display_probe_result(output: &str) -> Option<(bool, Option<String>)> {
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("DRM:HEADLESS:") {
+            let d = rest.trim();
+            return Some((true, if d.is_empty() { None } else { Some(d.to_string()) }));
+        }
+        if line == "DRM:HEADLESS" {
+            return Some((true, None));
+        }
+        if let Some(rest) = line.strip_prefix("DRM:CONNECTED:") {
+            let d = rest.trim();
+            return Some((false, if d.is_empty() { None } else { Some(d.to_string()) }));
+        }
+        if line == "DRM:CONNECTED" {
+            return Some((false, None));
+        }
+    }
     if output.contains("DRM:HEADLESS") {
-        Some(true)
+        Some((true, None))
     } else if output.contains("DRM:CONNECTED") {
-        Some(false)
+        Some((false, None))
     } else {
         None
     }
@@ -69,22 +86,22 @@ fn parse_display_probe_marker(output: &str) -> Option<bool> {
 async fn probe_remote_display_over_handle(
     handle: &Arc<Handle<WorkbenchHandler>>,
     os_hint: Option<&str>,
-) -> Option<bool> {
+) -> Option<(bool, Option<String>)> {
     let is_win = os_hint
         .map(|s| s.to_ascii_lowercase().contains("win"))
         .unwrap_or(false);
     if is_win {
         let win_cmd = build_windows_display_cmd();
-        if let Some(out) = exec_short(handle, &win_cmd, 5).await {
-            if let Some(state) = parse_display_probe_marker(&out) {
+        if let Some(out) = exec_short(handle, &win_cmd, 7).await {
+            if let Some(state) = parse_display_probe_result(&out) {
                 return Some(state);
             }
         }
         return None;
     }
 
-    if let Some(out) = exec_short(handle, POSIX_DISPLAY_CHECK_SCRIPT, 5).await {
-        if let Some(state) = parse_display_probe_marker(&out) {
+    if let Some(out) = exec_short(handle, POSIX_DISPLAY_CHECK_SCRIPT, 7).await {
+        if let Some(state) = parse_display_probe_result(&out) {
             return Some(state);
         }
         if out.contains("DRM:UNKNOWN") {
@@ -94,8 +111,8 @@ async fn probe_remote_display_over_handle(
 
     // Fallback: target might be Windows without an OS hint
     let win_cmd = build_windows_display_cmd();
-    if let Some(out) = exec_short(handle, &win_cmd, 5).await {
-        return parse_display_probe_marker(&out);
+    if let Some(out) = exec_short(handle, &win_cmd, 7).await {
+        return parse_display_probe_result(&out);
     }
     None
 }
@@ -785,25 +802,20 @@ pub(crate) fn parse_proxy_jump_spec(spec: &str) -> Vec<ParsedJumpSpec> {
     out
 }
 
-pub fn resolve_ssh_config_alias(raw_config: &str, alias: &str) -> Option<SshConfigCandidate> {
-    let target = alias.trim().to_ascii_lowercase();
-    if target.is_empty() || target == "*" {
-        return None;
-    }
+#[derive(Default)]
+struct SshConfigBlock {
+    patterns: Vec<String>,
+    host_name: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    identity_file: Option<String>,
+    proxy_jump: Option<String>,
+    identities_only: bool,
+}
 
-    #[derive(Default)]
-    struct Block {
-        patterns: Vec<String>,
-        host_name: Option<String>,
-        user: Option<String>,
-        port: Option<u16>,
-        identity_file: Option<String>,
-        proxy_jump: Option<String>,
-        identities_only: bool,
-    }
-
-    let mut current: Option<Block> = None;
-    let mut blocks: Vec<Block> = Vec::new();
+fn parse_ssh_config_blocks(raw_config: &str) -> Vec<SshConfigBlock> {
+    let mut current: Option<SshConfigBlock> = None;
+    let mut blocks: Vec<SshConfigBlock> = Vec::new();
     for line in raw_config.lines() {
         let stripped = line.split('#').next().unwrap_or("").trim();
         if stripped.is_empty() {
@@ -819,7 +831,7 @@ pub fn resolve_ssh_config_alias(raw_config: &str, alias: &str) -> Option<SshConf
             if let Some(b) = current.take() {
                 blocks.push(b);
             }
-            current = Some(Block {
+            current = Some(SshConfigBlock {
                 patterns: val.split_whitespace().map(|s| s.to_string()).collect(),
                 ..Default::default()
             });
@@ -850,33 +862,134 @@ pub fn resolve_ssh_config_alias(raw_config: &str, alias: &str) -> Option<SshConf
     if let Some(b) = current {
         blocks.push(b);
     }
+    blocks
+}
 
-    for b in blocks {
-        if b.patterns.iter().any(|p| p == "*") {
-            continue;
-        }
-        if b.patterns
+fn block_to_candidate(b: &SshConfigBlock, alias_override: Option<&str>) -> SshConfigCandidate {
+    SshConfigCandidate {
+        alias: alias_override
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| b.patterns.first().cloned().unwrap_or_default()),
+        host_name: b.host_name.clone(),
+        user: b.user.clone(),
+        port: b.port,
+        identity_file: b.identity_file.clone(),
+        proxy_jump: b.proxy_jump.clone(),
+        identities_only: b.identities_only,
+    }
+}
+
+pub fn parse_all_ssh_config_aliases(raw_config: &str) -> Vec<SshConfigCandidate> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for b in parse_ssh_config_blocks(raw_config) {
+        if let Some(alias) = b
+            .patterns
             .iter()
-            .any(|p| p.trim().eq_ignore_ascii_case(&target))
+            .find(|p| !p.contains('*') && !p.contains('?') && !p.trim().is_empty())
         {
-            return Some(SshConfigCandidate {
-                alias: b.patterns.first().cloned().unwrap_or_default(),
-                host_name: b.host_name,
-                user: b.user,
-                port: b.port,
-                identity_file: b.identity_file,
-                proxy_jump: b.proxy_jump,
-                identities_only: b.identities_only,
-            });
+            let key = alias.trim().to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(block_to_candidate(&b, Some(alias.trim())));
+            }
         }
     }
+    out
+}
+
+pub fn list_ssh_config_aliases() -> Vec<SshConfigCandidate> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(home.join(".ssh").join("config")) else {
+        return Vec::new();
+    };
+    parse_all_ssh_config_aliases(&raw)
+}
+
+fn pick_matching_block<'a>(
+    blocks: &'a [SshConfigBlock],
+    preferred_user: Option<&str>,
+    matcher: impl Fn(&SshConfigBlock) -> bool,
+) -> Option<&'a SshConfigBlock> {
+    let matches: Vec<&SshConfigBlock> = blocks.iter().filter(|b| matcher(b)).collect();
+    if matches.is_empty() {
+        return None;
+    }
+    if let Some(pu) = preferred_user.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(exact) = matches.iter().copied().find(|b| {
+            b.user
+                .as_deref()
+                .map(|u| u.trim().eq_ignore_ascii_case(pu))
+                .unwrap_or(false)
+        }) {
+            return Some(exact);
+        }
+    }
+    matches.into_iter().next()
+}
+
+pub fn resolve_ssh_config_alias_for_user(
+    raw_config: &str,
+    alias_or_host: &str,
+    preferred_user: Option<&str>,
+) -> Option<SshConfigCandidate> {
+    let target = alias_or_host.trim().to_ascii_lowercase();
+    if target.is_empty() || target == "*" {
+        return None;
+    }
+    let blocks: Vec<SshConfigBlock> = parse_ssh_config_blocks(raw_config)
+        .into_iter()
+        .filter(|b| !b.patterns.iter().any(|p| p == "*"))
+        .collect();
+
+    // Pass 1: exact Host pattern match
+    if let Some(b) = pick_matching_block(&blocks, preferred_user, |b| {
+        b.patterns
+            .iter()
+            .any(|p| p.trim().eq_ignore_ascii_case(&target))
+    }) {
+        return Some(block_to_candidate(b, None));
+    }
+
+    // Pass 2: exact HostName match
+    if let Some(b) = pick_matching_block(&blocks, preferred_user, |b| {
+        b.host_name
+            .as_deref()
+            .map(|h| h.trim().eq_ignore_ascii_case(&target))
+            .unwrap_or(false)
+    }) {
+        return Some(block_to_candidate(b, None));
+    }
+
+    // Pass 3: short hostname label match for FQDNs / .local domains (e.g. bastion.local -> Host bastion)
+    if target.contains('.') && target.parse::<std::net::IpAddr>().is_err() {
+        if let Some(short) = target.split('.').next().filter(|s| !s.is_empty()) {
+            if let Some(b) = pick_matching_block(&blocks, preferred_user, |b| {
+                b.patterns
+                    .iter()
+                    .any(|p| p.trim().eq_ignore_ascii_case(short))
+            }) {
+                return Some(block_to_candidate(b, None));
+            }
+        }
+    }
+
     None
 }
 
-pub fn read_ssh_config_alias(alias: &str) -> Option<SshConfigCandidate> {
+#[cfg(test)]
+pub fn resolve_ssh_config_alias(raw_config: &str, alias: &str) -> Option<SshConfigCandidate> {
+    resolve_ssh_config_alias_for_user(raw_config, alias, None)
+}
+
+pub fn read_ssh_config_alias_for_user(
+    alias_or_host: &str,
+    preferred_user: Option<&str>,
+) -> Option<SshConfigCandidate> {
     let home = dirs::home_dir()?;
     let raw = fs::read_to_string(home.join(".ssh").join("config")).ok()?;
-    resolve_ssh_config_alias(&raw, alias)
+    resolve_ssh_config_alias_for_user(&raw, alias_or_host, preferred_user)
 }
 
 pub fn get_ssh_config_hint(host_ip: &str, hostname: &str) -> SshConfigHint {
@@ -1316,6 +1429,52 @@ async fn authenticate_ssh_handle(
         }
     }
 
+    // For jump hops saved as password-only without an explicit password (or whose password was rejected),
+    // try host-matched / local SSH keys before failing unless IdentitiesOnly is enabled.
+    if !authenticated && hop_prefix.is_some() && eff_mode == "password" && !identities_only {
+        let hint = get_ssh_config_hint(host, label_hint);
+        let fallback_keys: Vec<PathBuf> = hint.identity_files.into_iter().map(PathBuf::from).collect();
+        let passphrase = key_passphrase.filter(|s| !s.is_empty());
+        let mut key_err = String::new();
+        for kp in fallback_keys {
+            match load_secret_key(&kp, passphrase) {
+                Ok(key) => {
+                    let alg = if key.algorithm().is_rsa() {
+                        handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+                    } else {
+                        None
+                    };
+                    let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), alg);
+                    match handle.authenticate_publickey(username, key_with_alg).await {
+                        Ok(res) if res.success() => {
+                            authenticated = true;
+                            break;
+                        }
+                        Ok(res) => {
+                            if let Some(ms) = format_remaining_methods(&res) {
+                                allowed_methods = Some(ms);
+                            }
+                            key_err = format!("Key rejected: {}", kp.display());
+                        }
+                        Err(e) => {
+                            key_err = format!("Public key auth error: {}", e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    key_err = format!("Failed to load key {}: {}", kp.display(), e);
+                }
+            }
+        }
+        if !authenticated && !key_err.is_empty() {
+            last_auth_err = if last_auth_err.is_empty() {
+                format!("No password resolved; local key fallback failed ({})", key_err)
+            } else {
+                format!("{} Local key fallback failed ({})", last_auth_err, key_err)
+            };
+        }
+    }
+
     if !authenticated {
         let base = if last_auth_err.is_empty() {
             "Authentication failed: provide a valid password or SSH private key.".to_string()
@@ -1379,7 +1538,35 @@ impl SshManager {
             if hop_host.is_empty() {
                 return Err(format!("Jump hop #{} has an empty host.", idx + 1));
             }
-            let hop_prefix = format!("Jump hop #{} ({}:{})", idx + 1, hop_host, hop_port);
+            let eff_auth_label = if hop.auth_type.trim().is_empty() {
+                "auto"
+            } else {
+                hop.auth_type.trim()
+            };
+            let hop_prefix = match hop
+                .source_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(src) => format!(
+                    "Jump hop #{} ({}@{}:{}, source={}, auth={})",
+                    idx + 1,
+                    hop_user,
+                    hop_host,
+                    hop_port,
+                    src,
+                    eff_auth_label
+                ),
+                None => format!(
+                    "Jump hop #{} ({}@{}:{}, auth={})",
+                    idx + 1,
+                    hop_user,
+                    hop_host,
+                    hop_port,
+                    eff_auth_label
+                ),
+            };
             let (hop_handler, _, hop_banner) = WorkbenchHandler::new();
             let mut hop_handle = if let Some(prev) = jump_handles.last() {
                 let ch = tokio::time::timeout(
@@ -1729,7 +1916,18 @@ impl SshManager {
         let label_drm = req.label.clone();
         let handle_drm = handle.clone();
         tokio::spawn(async move {
-            if let Some(headless) = probe_remote_display_over_handle(&handle_drm, None).await {
+            if let Some((headless, detail)) =
+                probe_remote_display_over_handle(&handle_drm, None).await
+            {
+                crate::diag_log::info(
+                    "ssh",
+                    format!(
+                        "Display probe ({}): headless={} detail={}",
+                        host_drm,
+                        headless,
+                        detail.as_deref().unwrap_or("-")
+                    ),
+                );
                 let _ = app_drm.emit(
                     "ssh-display-state",
                     SshDisplayStateEvent {
@@ -1737,6 +1935,7 @@ impl SshManager {
                         host: host_drm,
                         label: label_drm,
                         headless,
+                        detail,
                     },
                 );
             }
@@ -1892,17 +2091,37 @@ impl SshManager {
             .await;
 
         match probed {
-            Some(true) => SshDisplayProbeResult {
-                state: "headless".to_string(),
-                detail: None,
-            },
-            Some(false) => SshDisplayProbeResult {
-                state: "connected".to_string(),
-                detail: None,
-            },
+            Some((true, detail)) => {
+                crate::diag_log::info(
+                    "ssh",
+                    format!(
+                        "Silent display probe ({}): headless detail={}",
+                        host,
+                        detail.as_deref().unwrap_or("-")
+                    ),
+                );
+                SshDisplayProbeResult {
+                    state: "headless".to_string(),
+                    detail,
+                }
+            }
+            Some((false, detail)) => {
+                crate::diag_log::info(
+                    "ssh",
+                    format!(
+                        "Silent display probe ({}): connected detail={}",
+                        host,
+                        detail.as_deref().unwrap_or("-")
+                    ),
+                );
+                SshDisplayProbeResult {
+                    state: "connected".to_string(),
+                    detail,
+                }
+            }
             None => SshDisplayProbeResult {
                 state: "unknown".to_string(),
-                detail: None,
+                detail: Some("none".to_string()),
             },
         }
     }
@@ -3629,6 +3848,63 @@ Host multi-hop
         assert_eq!(h2[1].host, "2001:db8::1");
         assert_eq!(h2[1].port, Some(2200));
         assert_eq!(h2[2].session_id.as_deref(), Some("sess-42"));
+    }
+
+    #[test]
+    fn parses_display_probe_results_with_tier_details() {
+        assert_eq!(
+            parse_display_probe_result("DRM:CONNECTED:drm\n"),
+            Some((false, Some("drm".to_string())))
+        );
+        assert_eq!(
+            parse_display_probe_result("DRM:CONNECTED:xrandr :1 1920x1080\r\n"),
+            Some((false, Some("xrandr :1 1920x1080".to_string())))
+        );
+        assert_eq!(
+            parse_display_probe_result("DRM:CONNECTED:wayland wayland-0\n"),
+            Some((false, Some("wayland wayland-0".to_string())))
+        );
+        assert_eq!(
+            parse_display_probe_result("DRM:HEADLESS:none\n"),
+            Some((true, Some("none".to_string())))
+        );
+        assert_eq!(parse_display_probe_result("DRM:UNKNOWN:none\n"), None);
+        assert_eq!(parse_display_probe_result("DRM:CONNECTED\n"), Some((false, None)));
+        assert_eq!(parse_display_probe_result("DRM:HEADLESS\n"), Some((true, None)));
+    }
+
+    #[test]
+    fn lists_and_resolves_ssh_config_aliases_including_local_and_hostname() {
+        let cfg = r#"
+Host *
+    ServerAliveInterval 30
+
+Host bastion
+    HostName 198.51.100.10
+    User jump-user
+    Port 2222
+    IdentityFile ~/.ssh/id_bastion
+
+Host bastion
+    HostName 198.51.100.10
+    User alt-user
+
+Host wildcard-*
+    User nobody
+"#;
+        let all = parse_all_ssh_config_aliases(cfg);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].alias, "bastion");
+        assert_eq!(all[0].host_name.as_deref(), Some("198.51.100.10"));
+
+        // Exact HostName match + preferred_user tiebreak
+        let by_ip = resolve_ssh_config_alias_for_user(cfg, "198.51.100.10", Some("alt-user")).unwrap();
+        assert_eq!(by_ip.user.as_deref(), Some("alt-user"));
+
+        // Short label fallback for .local / FQDN
+        let by_local = resolve_ssh_config_alias_for_user(cfg, "bastion.local", Some("jump-user")).unwrap();
+        assert_eq!(by_local.alias, "bastion");
+        assert_eq!(by_local.port, Some(2222));
     }
 }
 
